@@ -15,6 +15,22 @@ function section(source, start, end) {
   return source.slice(first, last);
 }
 
+test('homepage consumes the public permission and navigation snapshot', () => {
+  const snapshot = section(index, 'function applyAuthorityIndexSnapshot(data){', 'function syncAuthTableFromAuthority(){');
+  const sync = section(index, 'function syncAuthTableFromAuthority(){', 'function loadScriptOnce(');
+  const build = section(index, 'function buildMainButtonsDOM(){', 'function resetButtonsForLogout(){');
+
+  assert.match(snapshot, /data && data\.permMatrix/);
+  assert.match(snapshot, /localStorage\.setItem\(PERM_MATRIX_KEY, next\)/);
+  assert.match(snapshot, /data && data\.navButtons/);
+  assert.match(snapshot, /inferHomeSourceId\(item, ''\)/);
+  assert.match(sync, /applyAuthorityIndexSnapshot\(json\.data\)/);
+  assert.match(sync, /if\(CURRENT_USER\) refreshButtonsForCurrentUser\(\)/);
+  assert.match(build, /Keep the authority-provided NAV_KEY order intact/);
+  assert.doesNotMatch(build, /localStorage\.setItem\(NAV_KEY/);
+  assert.match(index, /const CLOUD_KEYS = \[AUTH_KEY, NAV_KEY, ROUTE_KEY\]/);
+});
+
 test('homepage entries use only explicit permission-matrix grants', () => {
   const matrixReader = section(index, 'function getPermFromMatrix(', 'function scheduleCloudSave(');
   const navGuard = section(index, 'function refreshButtonsForCurrentUser(){', 'function onIndexConfigApplied(');
