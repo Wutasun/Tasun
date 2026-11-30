@@ -3310,33 +3310,6 @@ body:not(.locked) #loginOverlay{display:none!important;}
       let ROUTES = loadRoutes();
       let NAV_ARR = loadNavButtonsSeedIfMissing();
       let CURRENT_USER = null;
-      const __TASUN_NAV_DIAG_EVENTS__ = [];
-      function __tasunNavDiagRecord(event, detail){
-        try{
-          __TASUN_NAV_DIAG_EVENTS__.push({at:Date.now(),event:String(event||''),detail:detail||{}});
-          if(__TASUN_NAV_DIAG_EVENTS__.length>100) __TASUN_NAV_DIAG_EVENTS__.shift();
-        }catch(_e){}
-      }
-      window.__TASUN_NAV_DIAG__ = function(){
-        try{
-          const username=String(CURRENT_USER?.username||CURRENT_USER?.user||CURRENT_USER?.name||'').trim();
-          const role=String(CURRENT_USER?.level||CURRENT_USER?.role||'').trim().toLowerCase();
-          const row=(Array.isArray(AUTH_TABLE)?AUTH_TABLE:[]).find(r=>userKey(r?.username||r?.user||r?.name)===userKey(username))||null;
-          const pm=loadPermMatrixSafe(), mu=pm&&pm.users?pm.users[userKey(username)]:null, pp=mu&&mu[PAGE_FILE]?mu[PAGE_FILE]:null;
-          const live=navArea?Array.from(navArea.querySelectorAll('.nav-btn')):[];
-          const snap=b=>{const s=getComputedStyle(b),r=b.getBoundingClientRect();return{id:b.id||'',sourceId:b.dataset?.sourceId||'',label:String(b.innerText||'').trim(),inlineDisplay:b.style.display,display:s.display,visibility:s.visibility,opacity:s.opacity,hidden:!!b.hidden,connected:!!b.isConnected,rect:[r.x,r.y,r.width,r.height].map(Math.round)};};
-          return{
-            version:'nav-diag-20261130-1',at:new Date().toISOString(),
-            currentUser:{username,role,hasUser:!!CURRENT_USER},userBarText:String(userInfo?.textContent||'').trim(),
-            authority:{bodyLocked:!!document.body?.classList.contains('locked'),runtimeUiLocked:G.RUNTIME?.uiLocked??null,uiReady:G.RUNTIME?.uiReady??null,uiState:G.AUTHORITY?.uiState??null,reason:G.AUTHORITY?.reason??null},
-            authRow:row?{username:String(row.username||row.user||row.name||''),role:String(row.level||row.role||'').toLowerCase(),enabled:row.enabled??null,buttons:row.buttons??null,btn1:row.btn1??null,btn2:row.btn2??null,btn3:row.btn3??null,btn4:row.btn4??null,btn5:row.btn5??null}:null,
-            pagePermissionKeys:pp&&typeof pp==='object'?Object.keys(pp):[],
-            nav:{childCount:live.length,trackedCount:mainNavBtns.length,tracked:mainNavBtns.map(snap),live:live.map(snap),trackedAreLive:mainNavBtns.map(b=>({sourceId:b.dataset?.sourceId||'',connected:!!b.isConnected,contained:!!navArea?.contains(b)}))},
-            events:__TASUN_NAV_DIAG_EVENTS__.slice(-70)
-          };
-        }catch(e){return{error:String(e&&e.name||'Error')};}
-      };
-
       function applyUiAuthority(reason){
         try{
           G.RUNTIME = G.RUNTIME || {};
@@ -3510,7 +3483,6 @@ body:not(.locked) #loginOverlay{display:none!important;}
       }
 
       function buildMainButtonsDOM(){
-        __tasunNavDiagRecord('build:start',{hasUser:!!CURRENT_USER,tracked:mainNavBtns.length,live:navArea?.querySelectorAll('.nav-btn').length||0});
         ROUTES = loadRoutes();
         NAV_ARR = loadNavButtonsSeedIfMissing();
         const navMap = new Map((Array.isArray(NAV_ARR) ? NAV_ARR : []).map(x => [String(x?.sourceId || '').trim(), x]));
@@ -3570,10 +3542,8 @@ body:not(.locked) #loginOverlay{display:none!important;}
           navArea.appendChild(a);
           mainNavBtns.push(a);
         });
-        __tasunNavDiagRecord('build:complete',{hasUser:!!CURRENT_USER,tracked:mainNavBtns.length,live:navArea.querySelectorAll('.nav-btn').length});
       }
       function resetButtonsForLogout(){
-        __tasunNavDiagRecord('reset',{hasUser:!!CURRENT_USER,role:String(CURRENT_USER?.level||CURRENT_USER?.role||'').toLowerCase()});
         mainNavBtns.forEach(btn => btn.style.display = 'none');
         navArea.classList.remove('stack','grid2','grid3','sides','phone-compact-stack','phone-compact-right','phone-compact-glass');
         navArea.style.removeProperty('--stackMaxW');
@@ -3600,64 +3570,73 @@ body:not(.locked) #loginOverlay{display:none!important;}
         return null;
       }
       function refreshButtonsForCurrentUser(){
-        if(!CURRENT_USER){__tasunNavDiagRecord('refresh:skip-no-user',{tracked:mainNavBtns.length,live:navArea?.querySelectorAll('.nav-btn').length||0});return;}
-        __tasunNavDiagRecord('refresh:start',{username:String(CURRENT_USER.username||CURRENT_USER.user||CURRENT_USER.name||''),role:String(CURRENT_USER.level||CURRENT_USER.role||'').toLowerCase(),tracked:mainNavBtns.length,live:navArea?.querySelectorAll('.nav-btn').length||0});
-        ROUTES = loadRoutes();
+        if(!CURRENT_USER) return;
         const level = String(CURRENT_USER.level || CURRENT_USER.role || '').trim().toLowerCase();
-        const pm = loadPermMatrixSafe();
         const username = userKey(CURRENT_USER.username || CURRENT_USER.user || CURRENT_USER.name);
-        const authRow = (Array.isArray(AUTH_TABLE) ? AUTH_TABLE : []).find(row =>
-          userKey(row?.username || row?.user || row?.name) === username
-        ) || CURRENT_USER;
-        const permissionNav = (Array.isArray(NAV_ARR) ? NAV_ARR : [])
-          .filter(item => !isAuthLikeButtonCfg(item));
+        let authRow = CURRENT_USER;
+        let pm = null;
+        let permissionNav = [];
+        try{
+          authRow = (Array.isArray(AUTH_TABLE) ? AUTH_TABLE : []).find(row =>
+            userKey(row?.username || row?.user || row?.name) === username
+          ) || CURRENT_USER;
+        }catch(e){}
+        try{ pm = loadPermMatrixSafe(); }catch(e){}
+        try{
+          permissionNav = (Array.isArray(NAV_ARR) ? NAV_ARR : []).filter(item => {
+            const sourceId = String(item?.sourceId || '').trim().toLowerCase();
+            const label = String(item?.label || '').replace(/\s+/g,'').trim();
+            return sourceId !== 'auth' && !/系統[\/／]?權限|權限表/.test(label);
+          });
+        }catch(e){ permissionNav = []; }
+
         mainNavBtns.forEach((btn, index) => {
-          const cfg = BTN_CONFIGS[index];
-          const isAuth = isAuthLikeButtonCfg(cfg);
-          const permissionIndex = isAuth ? -1 : permissionNav.findIndex(item =>
-            String(item?.sourceId || '').trim() === String(cfg?.sourceId || '').trim()
-          );
-          const matrixPermission = permissionIndex >= 0
-            ? getPermFromMatrix(pm, username, PAGE_FILE, `btn${permissionIndex+1}`)
-            : null;
-          // Respect an explicit permission for this button. Fall back to the existing
-          // role policy only when this specific button has no permission entry.
-          const rosterPermission = getPermissionFromAuthRow(authRow, index);
-          // The auth authority snapshot carries btn1..btn5 for the homepage.
-          // Use its explicit per-button grant when no page-specific matrix entry exists.
-          // Admin keeps the established homepage access policy. Stale or
-          // absent per-button grants must not hide the five entries from Admin.
-          // For other roles, honor an explicit page/roster grant, then use the
-          // existing role policy only when no explicit value is available.
-          const rolePermission = isAllowedByAuth(CURRENT_USER, cfg);
-          const shouldShow = level === 'admin'
-            ? rolePermission
-            : (matrixPermission !== null
-                ? matrixPermission
-                : (rosterPermission !== null ? rosterPermission : rolePermission));
-          __tasunNavDiagRecord('refresh:decision',{index,sourceId:String(cfg?.sourceId||''),role:level,matrixPermission,rosterPermission,rolePermission,shouldShow});
-          btn.hidden = !shouldShow;
-          btn.style.display = shouldShow ? 'flex' : 'none';
-          btn.style.visibility = shouldShow ? 'visible' : 'hidden';
-          btn.style.opacity = shouldShow ? '1' : '0';
-          btn.style.pointerEvents = shouldShow ? 'auto' : 'none';
-          btn.style.zIndex = shouldShow ? '88' : '0';
-          const finalHref = resolveHref(cfg, ROUTES);
-          btn.setAttribute('href', hrefToDom(finalHref));
-          if(cfg.target){
-            btn.target = cfg.target;
-            if(cfg.target === '_blank') btn.rel = 'noopener noreferrer';
-            else btn.removeAttribute('rel');
-          }else{
-            btn.removeAttribute('target');
-            btn.removeAttribute('rel');
+          const cfg = BTN_CONFIGS[index] || {};
+          const sourceId = String(cfg.sourceId || btn?.dataset?.sourceId || '').trim().toLowerCase();
+          const label = String(cfg.label || '').replace(/\s+/g,'').trim();
+          const isAuth = sourceId === 'auth' || String(btn?.id || '') === 'systemBtn' || /系統[\/／]?權限|權限表/.test(label);
+          const rolePermission = isAuth ? level === 'admin' : ['admin','write','read'].includes(level);
+          // Set the safe role-based state first so a malformed optional permission
+          // record cannot leave a freshly built button stuck at inline display:none.
+          let shouldShow = rolePermission;
+          if(!isAuth && level !== 'admin'){
+            try{
+              const rosterPermission = getPermissionFromAuthRow(authRow, index);
+              const permissionIndex = permissionNav.findIndex(item =>
+                String(item?.sourceId || '').trim().toLowerCase() === sourceId
+              );
+              const matrixPermission = permissionIndex >= 0
+                ? getPermFromMatrix(pm, username, PAGE_FILE, 'btn' + (permissionIndex + 1))
+                : null;
+              if(matrixPermission !== null) shouldShow = matrixPermission;
+              else if(rosterPermission !== null) shouldShow = rosterPermission;
+            }catch(e){}
           }
+
+          try{
+            btn.hidden = !shouldShow;
+            btn.style.display = shouldShow ? 'flex' : 'none';
+            btn.style.visibility = shouldShow ? 'visible' : 'hidden';
+            btn.style.opacity = shouldShow ? '1' : '0';
+            btn.style.pointerEvents = shouldShow ? 'auto' : 'none';
+            btn.style.zIndex = shouldShow ? '88' : '0';
+          }catch(e){}
+          try{
+            const finalHref = resolveHref(cfg, ROUTES || {});
+            btn.setAttribute('href', hrefToDom(finalHref));
+            if(cfg.target){
+              btn.target = cfg.target;
+              if(cfg.target === '_blank') btn.rel = 'noopener noreferrer';
+              else btn.removeAttribute('rel');
+            }else{
+              btn.removeAttribute('target');
+              btn.removeAttribute('rel');
+            }
+          }catch(e){}
         });
-        __tasunNavDiagRecord('refresh:complete',{tracked:mainNavBtns.length,live:navArea?.querySelectorAll('.nav-btn').length||0,visible:getVisibleButtons().length});
-        scheduleAll();
+        try{ scheduleAll(); }catch(e){}
       }
       function onIndexConfigApplied(){
-        __tasunNavDiagRecord('config:start',{hasUser:!!CURRENT_USER,tracked:mainNavBtns.length,live:navArea?.querySelectorAll('.nav-btn').length||0});
         try{
           
           ROUTES = loadRoutes();
@@ -3674,7 +3653,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
             }
             else forceLogoutAndShowLogin('使用者已不存在，請重新登入');
           }else resetButtonsForLogout();
-        }catch(e){__tasunNavDiagRecord('config:error',{name:String(e?.name||'Error')});}
+        }catch(e){}
       }
 
       function forceLogoutAndShowLogin(msg){
@@ -3694,7 +3673,6 @@ body:not(.locked) #loginOverlay{display:none!important;}
       }
       function applyUser(user, opts){
         const o = opts || {};
-        __tasunNavDiagRecord('applyUser:start',{username:String(user?.username||user?.user||user?.name||''),role:String(user?.level||user?.role||'').toLowerCase(),tracked:mainNavBtns.length,live:navArea?.querySelectorAll('.nav-btn').length||0});
         releaseBootUI();
         setUiLockState(false, 'applyUser');
         try{ if(loginBootInline) loginBootInline.hidden = true; }catch(e){}
@@ -3706,7 +3684,6 @@ body:not(.locked) #loginOverlay{display:none!important;}
         const t = `目前使用者：${user.username} (${user.level})`;
         if(userInfo){ userInfo.textContent = t; userInfo.setAttribute('data-text', t); }
         refreshButtonsForCurrentUser();
-        __tasunNavDiagRecord('applyUser:after-refresh',{visible:getVisibleButtons().length,tracked:mainNavBtns.length,live:navArea?.querySelectorAll('.nav-btn').length||0});
         updateReleaseButtonVisibility();
         scheduleExport('login:applyUser');
         const __tasunAppliedUsername = userKey(user.username || user.user || user.name);
@@ -4541,7 +4518,6 @@ body:not(.locked) #loginOverlay{display:none!important;}
       }
 
       function runStableCalibrator(reason){
-        __tasunNavDiagRecord('calibrator',{reason:String(reason||''),hasUser:!!CURRENT_USER,visible:getVisibleButtons().length,tracked:mainNavBtns.length});
         try{
           applyUiAuthority(reason || 'stable-calibrator');
           // Re-apply the existing permission matrix before the first layout pass.
@@ -4688,7 +4664,6 @@ body:not(.locked) #loginOverlay{display:none!important;}
           if(document.body && document.body.classList.contains('locked')) return;
           const visible = getVisibleButtons();
           if(!visible.length){
-            __tasunNavDiagRecord('guard:empty',{hasUser:!!CURRENT_USER,role:String(CURRENT_USER?.level||CURRENT_USER?.role||'').toLowerCase(),tracked:mainNavBtns.length,live:navArea?.querySelectorAll('.nav-btn').length||0});
             if(CURRENT_USER) scheduleNavVisibilityRetry();
             return;
           }
@@ -4920,7 +4895,6 @@ body:not(.locked) #loginOverlay{display:none!important;}
       btnExport.addEventListener('click', () => { exportBackupNow('manual:button', { download:true }); });
       if(btnRelease) btnRelease.addEventListener('click', triggerAdminRelease);
       function recalibrateNavOnViewportChange(){
-        __tasunNavDiagRecord('viewport',{hasUser:!!CURRENT_USER,visible:getVisibleButtons().length,tracked:mainNavBtns.length});
         if(CURRENT_USER && !(document.body && document.body.classList.contains('locked')) && !getVisibleButtons().length){
           cancelNavVisibilityRetry(true);
           try{ refreshButtonsForCurrentUser(); }catch(_e){}
