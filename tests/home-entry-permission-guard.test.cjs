@@ -45,14 +45,19 @@ test('homepage entries use only explicit permission-matrix grants', () => {
   assert.doesNotMatch(navGuard, /getPermissionFromAuthRow|rolePermission/);
 });
 
-test('homepage repairs detached entry nodes and only counts links mounted in the live nav', () => {
+test('homepage rebinds replaced nav containers and repairs detached entry nodes', () => {
   const integritySource = section(index, 'function hasMountedHomeButtons(', 'function repairHomeButtonDOM(){');
+  const liveAreaSource = section(index, 'function syncLiveHomeNavArea(){', 'function repairHomeButtonDOM(){');
+  const repairSource = section(index, 'function repairHomeButtonDOM(){', 'function explicitPermissionValue(');
   const visibility = section(index, 'function getVisibleButtons(){', 'function fitButtonTextPhone(');
   const refresh = section(index, 'function refreshButtonsForCurrentUser(){', 'function onIndexConfigApplied(');
   const guard = section(index, 'function guardNavButtonsVisible(){', 'let scheduleLayout =');
   const observer = section(index, 'function bindHomeButtonDomGuard(){', 'repairKnownAuthSecrets();');
-  const hasMountedHomeButtons = new Function(integritySource + '; return hasMountedHomeButtons;')();
+  let liveArea;
+  const document = { getElementById(){ return liveArea; } };
+  const hasMountedHomeButtons = new Function('document', integritySource + '; return hasMountedHomeButtons;')(document);
   const area = { isConnected:true, children:[] };
+  liveArea = area;
   const buttons = Array.from({ length:5 }, () => ({
     isConnected:true,
     parentElement:area,
@@ -66,12 +71,23 @@ test('homepage repairs detached entry nodes and only counts links mounted in the
   area.children = buttons.slice(0, 4);
   assert.equal(hasMountedHomeButtons(area, buttons, 5), false);
 
+  const replacement = { isConnected:true, children:[] };
+  liveArea = replacement;
+  assert.equal(hasMountedHomeButtons(area, buttons, 5), false);
+  const syncLiveArea = new Function('document', 'initialArea',
+    'let navArea=initialArea;' + liveAreaSource + '; return syncLiveHomeNavArea;'
+  )(document, area);
+  assert.equal(syncLiveArea(), replacement);
+
+  assert.match(repairSource, /const liveArea = syncLiveHomeNavArea\(\)/);
   assert.match(refresh, /repairHomeButtonDOM\(\)/);
+  assert.match(refresh, /syncLiveHomeNavArea\(\)/);
   assert.match(visibility, /btn\.isConnected/);
   assert.match(visibility, /btn\.parentElement !== navArea/);
   assert.match(visibility, /getComputedStyle\(btn\)/);
   assert.match(guard, /hasMountedHomeButtons\(navArea, mainNavBtns/);
-  assert.match(observer, /observer\.observe\(navArea, \{ childList:true \}\)/);
+  assert.match(observer, /homeButtonDomObserver\.observe\(document\.body, \{ childList:true, subtree:true \}\)/);
+  assert.match(observer, /syncLiveHomeNavArea\(\)/);
   assert.match(observer, /refreshButtonsForCurrentUser\(\)/);
 });
 
