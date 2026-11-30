@@ -2463,6 +2463,8 @@ body:not(.locked) #loginOverlay{display:none!important;}
         '雲端檔案': 'https://www.dropbox.com/home/%E6%8D%B7%E9%81%8B%E6%B1%90%E6%AD%A2%E6%9D%B1%E6%B9%96%E7%B7%9A%E7%9B%A3%E9%80%A0%E5%B0%88%E6%A1%88'
       };
       const LEGACY_BUTTON_KEYS = ['btn1','btn2','btn3','btn4','btn5'];
+      const DEFAULT_HOME_PERMISSION_SOURCE_ORDER = ['metro','engdb','zhending','cloud'];
+      let AUTHORITY_PERMISSION_NAV = null;
 
       const bootCover    = document.getElementById('bootCover');
       const loginOverlay = $('#loginOverlay');
@@ -2545,7 +2547,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
 
       const CLOUD_RES_URL = 'tasun-resources.json';
       const CLOUD_RESOURCE_KEY = String(window.TASUN_INDEX_CLOUD_KEY || 'tasun-index-db').trim() || 'tasun-index-db';
-      const CLOUD_KEYS = [AUTH_KEY, NAV_KEY, ROUTE_KEY, PERM_MATRIX_KEY];
+      const CLOUD_KEYS = [AUTH_KEY, NAV_KEY, ROUTE_KEY];
       const CLOUD_KEY_SET = new Set(CLOUD_KEYS);
       let cloudCtrl = null;
       let cloudApplying = false;
@@ -2674,6 +2676,61 @@ body:not(.locked) #loginOverlay{display:none!important;}
         AUTH_TABLE = merged.map(row=>normalizeRowFromStorage(row, LEGACY_BUTTON_KEYS.length));
         return true;
       }
+      function getDefaultHomePermissionNav(){
+        const library = new Map(getHomeButtonLibrary().map(item=>[String(item.sourceId || ''), item]));
+        return DEFAULT_HOME_PERMISSION_SOURCE_ORDER
+          .map(sourceId=>library.get(sourceId))
+          .filter(Boolean);
+      }
+      function applyAuthorityIndexSnapshot(data){
+        const result = { permissionsChanged:false, navButtonsChanged:false };
+        AUTHORITY_PERMISSION_NAV = getDefaultHomePermissionNav();
+        try{
+          const matrix = data && data.permMatrix;
+          if(matrix && typeof matrix === 'object' && !Array.isArray(matrix) &&
+             matrix.users && typeof matrix.users === 'object' && !Array.isArray(matrix.users)){
+            const next = JSON.stringify(matrix);
+            if(localStorage.getItem(PERM_MATRIX_KEY) !== next){
+              localStorage.setItem(PERM_MATRIX_KEY, next);
+              result.permissionsChanged = true;
+            }
+          }
+        }catch(e){}
+        try{
+          const rows = data && data.navButtons;
+          if(Array.isArray(rows) && rows.length){
+            const library = new Map(getHomeButtonLibrary().map(item=>[String(item.sourceId || ''), item]));
+            const seen = new Set();
+            const normalized = [];
+            rows.forEach((item)=>{
+              const sourceId = inferHomeSourceId(item, '');
+              const lib = library.get(sourceId);
+              if(!lib || seen.has(sourceId)) return;
+              seen.add(sourceId);
+              normalized.push({
+                id:`btn${normalized.length+1}`,
+                sourceId,
+                label:String(item?.label || lib.label || '').trim(),
+                href:String(lib.href || '').trim(),
+                target:String(lib.target || '').trim(),
+                roles:Array.isArray(lib.roles) ? lib.roles.slice() : ['admin','write','read']
+              });
+            });
+            if(normalized.length){
+              AUTHORITY_PERMISSION_NAV = normalized.filter(item =>
+                String(item?.sourceId || '').trim().toLowerCase() !== 'auth' &&
+                !/系統[\/／]?權限|權限表/.test(String(item?.label || '').replace(/\s+/g,'').trim())
+              );
+              const next = JSON.stringify(normalized);
+              if(localStorage.getItem(NAV_KEY) !== next){
+                localStorage.setItem(NAV_KEY, next);
+                result.navButtonsChanged = true;
+              }
+            }
+          }
+        }catch(e){}
+        return result;
+      }
       function syncAuthTableFromAuthority(){
         if(authTableSyncPromise) return authTableSyncPromise;
         authTableSyncPromise = (async function(){
@@ -2695,12 +2752,19 @@ body:not(.locked) #loginOverlay{display:none!important;}
             if(!result || !result.ok) throw new Error('權責表讀取失敗：HTTP ' + String(result && result.status || '無回應'));
             const rows = json && json.ok === true && json.data && Array.isArray(json.data.auth) ? json.data.auth : null;
             if(!rows) throw new Error('權責表回應格式無效');
+            const indexSnapshot = applyAuthorityIndexSnapshot(json.data);
             if(!mergeAuthorityAuthToLocal(rows)) throw new Error('權責表資料無法套用');
             AUTH_TABLE = loadAuthTable(LEGACY_BUTTON_KEYS.length);
+            if(indexSnapshot.navButtonsChanged){
+              ROUTES = loadRoutes();
+              NAV_ARR = loadNavButtonsSeedIfMissing();
+              buildMainButtonsDOM();
+            }
             authTableAuthorityReady = true;
             authTableSyncedAt = Date.now();
             authTableSyncError = '';
             if(loginOverlay && loginOverlay.style.display === 'flex') populateUserSelect();
+            if(CURRENT_USER) refreshButtonsForCurrentUser();
             return true;
           }catch(e){
             authTableSyncError = String(e && e.message || e || '權責表讀取失敗');
@@ -3503,7 +3567,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
             roles: Array.isArray(lib.roles) ? lib.roles.slice() : ['admin','write','read']
           };
         }).filter(cfg => cfg.label && cfg.href);
-        try{ localStorage.setItem(NAV_KEY, JSON.stringify(BTN_CONFIGS.map((cfg, idx) => ({ id:`btn${idx+1}`, sourceId:cfg.sourceId, label:cfg.label, href:cfg.href, target:cfg.target, roles:cfg.roles })))); }catch(e){}
+        // Keep the authority-provided NAV_KEY order intact; permission btnN keys follow it.
         mirrorRoutesFromNav(BTN_CONFIGS);
         refreshIndexButtonTable(BTN_CONFIGS);
         mainNavBtns = [];
@@ -3583,11 +3647,9 @@ body:not(.locked) #loginOverlay{display:none!important;}
         let permissionNav = [];
         try{ pm = loadPermMatrixSafe(); }catch(e){}
         try{
-          permissionNav = (Array.isArray(NAV_ARR) ? NAV_ARR : []).filter(item => {
-            const sourceId = String(item?.sourceId || '').trim().toLowerCase();
-            const label = String(item?.label || '').replace(/\s+/g,'').trim();
-            return sourceId !== 'auth' && !/系統[\/／]?權限|權限表/.test(label);
-          });
+          permissionNav = Array.isArray(AUTHORITY_PERMISSION_NAV) && AUTHORITY_PERMISSION_NAV.length
+            ? AUTHORITY_PERMISSION_NAV
+            : getDefaultHomePermissionNav();
         }catch(e){ permissionNav = []; }
 
         mainNavBtns.forEach((btn, index) => {
@@ -3694,6 +3756,10 @@ body:not(.locked) #loginOverlay{display:none!important;}
           }
         }catch(e){}
         __tasunDeferredReady.then(async()=>{
+          // Restore the authoritative checkbox matrix before any cloud config pull can refresh the entry buttons.
+          if(!authTableAuthorityReady || Date.now() - authTableSyncedAt > AUTH_TABLE_SYNC_TTL_MS){
+            try{ await syncAuthTableFromAuthority(); }catch(_e){}
+          }
           // The cloud wrapper is loaded lazily by deferred boot. Wait for it before
           // mounting index permissions, otherwise a cold session can leave every
           // permitted entry hidden until a later focus or viewport event.
@@ -4967,6 +5033,10 @@ body:not(.locked) #loginOverlay{display:none!important;}
           return;
         }
         if(e.storageArea !== localStorage) return;
+        if(e.key === PERM_MATRIX_KEY){
+          if(CURRENT_USER) refreshButtonsForCurrentUser();
+          return;
+        }
         if(CLOUD_KEY_SET.has(String(e.key || ''))){ onIndexConfigApplied(); }
       });
       if(authChannel){
