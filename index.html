@@ -470,13 +470,20 @@
   filter: drop-shadow(0 1px 0 rgba(255,255,255,0.18)) drop-shadow(0 10px 18px rgba(74,42,8,0.16)) !important;
 }
 #navArea{
-  z-index: 88 !important;
+  position:absolute !important;
+  inset:0 !important;
+  width:100% !important;
+  height:100% !important;
+  min-height:0 !important;
+  box-sizing:border-box !important;
+  z-index:88 !important;
   display:block !important;
   overflow:visible !important;
+  pointer-events:none !important;
 }
 #navArea .nav-btn{
   position:absolute;
-  display:flex !important;
+  display:flex;
   align-items:center !important;
   justify-content:center !important;
   min-width:260px !important;
@@ -2784,7 +2791,12 @@ body:not(.locked) #loginOverlay{display:none!important;}
       }
             async function ensureCloudMounted(user){
         try{
-          if(cloudCtrl && typeof cloudCtrl.pullNow === 'function' && typeof cloudCtrl.saveMerged === 'function') return cloudCtrl;
+          if(cloudCtrl && typeof cloudCtrl.pullNow === 'function' && typeof cloudCtrl.saveMerged === 'function'){
+            // A mounted controller may hold a stale local permission matrix after a cold sign-in.
+            // Pull its latest page config before the post-login button refresh/layout.
+            try{ await cloudCtrl.pullNow(); }catch(_e){}
+            return cloudCtrl;
+          }
           const wrap = window.TasunCloudWrapV4 || null;
           if(!wrap) return null;
 
@@ -3298,7 +3310,6 @@ body:not(.locked) #loginOverlay{display:none!important;}
       let ROUTES = loadRoutes();
       let NAV_ARR = loadNavButtonsSeedIfMissing();
       let CURRENT_USER = null;
-
       function applyUiAuthority(reason){
         try{
           G.RUNTIME = G.RUNTIME || {};
@@ -3341,7 +3352,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
         return sid === 'auth' || /系統[\/／]?權限|權限表/.test(label) || /權限表\.html$/i.test(href);
       }
       function isAllowedByAuth(user, cfg){
-        const level = String(user?.level || '').trim().toLowerCase();
+        const level = String(user?.level || user?.role || '').trim().toLowerCase();
         if(isAuthLikeButtonCfg(cfg)) return level === 'admin';
         return ['admin','write','read'].includes(level);
       }
@@ -3539,52 +3550,92 @@ body:not(.locked) #loginOverlay{display:none!important;}
         updateReleaseButtonVisibility();
         scheduleAll();
       }
+      function explicitPermissionValue(value){
+        if(value === true || value === 1) return true;
+        if(value === false || value === 0) return false;
+        const normalized = String(value ?? '').trim().toLowerCase();
+        if(['1','true','yes','y'].includes(normalized)) return true;
+        if(['0','false','no','n'].includes(normalized)) return false;
+        return null;
+      }
+      function getPermissionFromAuthRow(row, buttonIndex){
+        if(!row) return null;
+        const buttons = Array.isArray(row.buttons) ? row.buttons : null;
+        if(buttons && buttonIndex < buttons.length){
+          const permission = explicitPermissionValue(buttons[buttonIndex]);
+          if(permission !== null) return permission;
+        }
+        const key = `btn${buttonIndex + 1}`;
+        if(Object.prototype.hasOwnProperty.call(row, key)) return explicitPermissionValue(row[key]);
+        return null;
+      }
       function refreshButtonsForCurrentUser(){
         if(!CURRENT_USER) return;
-        ROUTES = loadRoutes();
-        const level = String(CURRENT_USER.level || '').trim().toLowerCase();
-        const showAuth = (level === 'admin');
-        const pm = loadPermMatrixSafe();
+        const level = String(CURRENT_USER.level || CURRENT_USER.role || '').trim().toLowerCase();
         const username = userKey(CURRENT_USER.username || CURRENT_USER.user || CURRENT_USER.name);
-        const userPermissions = pm && pm.users && pm.users[username];
-        const indexPermissions = userPermissions && userPermissions[PAGE_FILE];
-        const hasExplicitIndexPermissions = !!(
-          indexPermissions &&
-          typeof indexPermissions === 'object' &&
-          Object.keys(indexPermissions).some(key => /^btn\d+$/i.test(key))
-        );
-        const permissionNav = (Array.isArray(NAV_ARR) ? NAV_ARR : [])
-          .filter(item => !isAuthLikeButtonCfg(item));
+        let authRow = CURRENT_USER;
+        let pm = null;
+        let permissionNav = [];
+        try{
+          authRow = (Array.isArray(AUTH_TABLE) ? AUTH_TABLE : []).find(row =>
+            userKey(row?.username || row?.user || row?.name) === username
+          ) || CURRENT_USER;
+        }catch(e){}
+        try{ pm = loadPermMatrixSafe(); }catch(e){}
+        try{
+          permissionNav = (Array.isArray(NAV_ARR) ? NAV_ARR : []).filter(item => {
+            const sourceId = String(item?.sourceId || '').trim().toLowerCase();
+            const label = String(item?.label || '').replace(/\s+/g,'').trim();
+            return sourceId !== 'auth' && !/系統[\/／]?權限|權限表/.test(label);
+          });
+        }catch(e){ permissionNav = []; }
+
         mainNavBtns.forEach((btn, index) => {
-          const cfg = BTN_CONFIGS[index];
-          const isAuth = isAuthLikeButtonCfg(cfg);
-          const permissionIndex = isAuth ? -1 : permissionNav.findIndex(item =>
-            String(item?.sourceId || '').trim() === String(cfg?.sourceId || '').trim()
-          );
-          const matrixPermission = permissionIndex >= 0
-            ? getPermFromMatrix(pm, username, PAGE_FILE, `btn${permissionIndex+1}`)
-            : null;
-          const shouldShow = isAuth
-            ? showAuth
-            : (level === 'admin' || (hasExplicitIndexPermissions && matrixPermission === true));
-          btn.hidden = !shouldShow;
-          btn.style.display = shouldShow ? 'flex' : 'none';
-          btn.style.visibility = shouldShow ? 'visible' : 'hidden';
-          btn.style.opacity = shouldShow ? '1' : '0';
-          btn.style.pointerEvents = shouldShow ? 'auto' : 'none';
-          btn.style.zIndex = shouldShow ? '88' : '0';
-          const finalHref = resolveHref(cfg, ROUTES);
-          btn.setAttribute('href', hrefToDom(finalHref));
-          if(cfg.target){
-            btn.target = cfg.target;
-            if(cfg.target === '_blank') btn.rel = 'noopener noreferrer';
-            else btn.removeAttribute('rel');
-          }else{
-            btn.removeAttribute('target');
-            btn.removeAttribute('rel');
+          const cfg = BTN_CONFIGS[index] || {};
+          const sourceId = String(cfg.sourceId || btn?.dataset?.sourceId || '').trim().toLowerCase();
+          const label = String(cfg.label || '').replace(/\s+/g,'').trim();
+          const isAuth = sourceId === 'auth' || String(btn?.id || '') === 'systemBtn' || /系統[\/／]?權限|權限表/.test(label);
+          const rolePermission = isAuth ? level === 'admin' : ['admin','write','read'].includes(level);
+          // Set the role-based state first. Explicit page or roster grants may
+          // override it, including a Write grant for System/Permissions; without
+          // an explicit grant, that entry remains Admin-only.
+          let shouldShow = rolePermission;
+          if(level !== 'admin'){
+            try{
+              const rosterPermission = getPermissionFromAuthRow(authRow, index);
+              const permissionIndex = permissionNav.findIndex(item =>
+                String(item?.sourceId || '').trim().toLowerCase() === sourceId
+              );
+              const matrixPermission = permissionIndex >= 0
+                ? getPermFromMatrix(pm, username, PAGE_FILE, 'btn' + (permissionIndex + 1))
+                : null;
+              if(matrixPermission !== null) shouldShow = matrixPermission;
+              else if(rosterPermission !== null) shouldShow = rosterPermission;
+            }catch(e){}
           }
+
+          try{
+            btn.hidden = !shouldShow;
+            btn.style.display = shouldShow ? 'flex' : 'none';
+            btn.style.visibility = shouldShow ? 'visible' : 'hidden';
+            btn.style.opacity = shouldShow ? '1' : '0';
+            btn.style.pointerEvents = shouldShow ? 'auto' : 'none';
+            btn.style.zIndex = shouldShow ? '88' : '0';
+          }catch(e){}
+          try{
+            const finalHref = resolveHref(cfg, ROUTES || {});
+            btn.setAttribute('href', hrefToDom(finalHref));
+            if(cfg.target){
+              btn.target = cfg.target;
+              if(cfg.target === '_blank') btn.rel = 'noopener noreferrer';
+              else btn.removeAttribute('rel');
+            }else{
+              btn.removeAttribute('target');
+              btn.removeAttribute('rel');
+            }
+          }catch(e){}
         });
-        scheduleAll();
+        try{ scheduleAll(); }catch(e){}
       }
       function onIndexConfigApplied(){
         try{
@@ -3596,7 +3647,11 @@ body:not(.locked) #loginOverlay{display:none!important;}
           buildMainButtonsDOM();
           if(CURRENT_USER){
             const refreshed = AUTH_TABLE.find(r => String(r.username||'') === String(CURRENT_USER.username||''));
-            if(refreshed){ CURRENT_USER = refreshed; refreshButtonsForCurrentUser(); }
+            if(refreshed){
+              const refreshedRole = String(refreshed.level || refreshed.role || 'read').trim().toLowerCase();
+              CURRENT_USER = Object.assign({}, CURRENT_USER, refreshed, { level:refreshedRole, role:refreshedRole });
+              refreshButtonsForCurrentUser();
+            }
             else forceLogoutAndShowLogin('使用者已不存在，請重新登入');
           }else resetButtonsForLogout();
         }catch(e){}
@@ -3632,13 +3687,36 @@ body:not(.locked) #loginOverlay{display:none!important;}
         refreshButtonsForCurrentUser();
         updateReleaseButtonVisibility();
         scheduleExport('login:applyUser');
-        ensureCloudMounted(user).catch(()=>{});
+        const __tasunAppliedUsername = userKey(user.username || user.user || user.name);
+        const __tasunAppliedLevel = String(user.level || user.role || '').trim().toLowerCase();
+        let __tasunDeferredReady = Promise.resolve();
         try{
           if(window.__TASUN_DEFERRED_BOOT__ && typeof window.__TASUN_DEFERRED_BOOT__.startNow === 'function'){
             const p = window.__TASUN_DEFERRED_BOOT__.startNow();
-            if(p && typeof p.catch === 'function') p.catch(()=>{});
+            if(p && typeof p.then === 'function') __tasunDeferredReady = p.catch(()=>false);
+          }else if(typeof window.__TASUN_DEFERRED_CORE_LOAD__ === 'function'){
+            __tasunDeferredReady = Promise.resolve(window.__TASUN_DEFERRED_CORE_LOAD__()).catch(()=>false);
           }
         }catch(e){}
+        __tasunDeferredReady.then(async()=>{
+          // The cloud wrapper is loaded lazily by deferred boot. Wait for it before
+          // mounting index permissions, otherwise a cold session can leave every
+          // permitted entry hidden until a later focus or viewport event.
+          for(let attempt=0; attempt<40 && !window.TasunCloudWrapV4; attempt++){
+            await new Promise(resolve=>setTimeout(resolve,100));
+          }
+          const current = CURRENT_USER;
+          if(!current ||
+             userKey(current.username || current.user || current.name) !== __tasunAppliedUsername ||
+             String(current.level || current.role || '').trim().toLowerCase() !== __tasunAppliedLevel) return;
+          await ensureCloudMounted(current);
+          const latest = CURRENT_USER;
+          if(!latest ||
+             userKey(latest.username || latest.user || latest.name) !== __tasunAppliedUsername ||
+             String(latest.level || latest.role || '').trim().toLowerCase() !== __tasunAppliedLevel) return;
+          refreshButtonsForCurrentUser();
+          runStableCalibrator('cloud-ready-after-login');
+        }).catch(()=>{});
         scheduleAll();
         if(!o.skipBroadcast){ broadcastAuthState('state', { user: user.username, role: String(user.level||'').toLowerCase() }); }
       }
@@ -4022,28 +4100,19 @@ body:not(.locked) #loginOverlay{display:none!important;}
 
         navArea.classList.add('sides');
 
-        const leftZen = document.getElementById('zwLeft');
-        const rightZen = document.getElementById('zwRight');
-        const leftZenRect = leftZen ? leftZen.getBoundingClientRect() : null;
-        const rightZenRect = rightZen ? rightZen.getBoundingClientRect() : null;
-
         const cx = W * 0.50;
         const lotusW = Math.min(W * 0.52, H * 0.82);
         const lotusLeft = cx - lotusW * 0.50;
         const lotusRight = cx + lotusW * 0.50;
 
         const edgePad = clamp(Math.round(W * Number(navCfg.EDGE_PAD_RATIO || 0.006)), 8, 18);
-        const zenGap = clamp(Math.round(W * Number(navCfg.ZEN_GAP_RATIO || 0.006)), 10, 18);
         const lotusGap = clamp(Math.round(W * Number(navCfg.LOTUS_GAP_RATIO || 0.012)), 14, 26);
 
-        const leftInnerByLotus = lotusLeft - lotusGap;
-        const rightInnerByLotus = lotusRight + lotusGap;
-        const leftInnerByZen = leftZenRect ? ((leftZenRect.left - rect.left) - zenGap) : leftInnerByLotus;
-        const rightInnerByZen = rightZenRect ? ((rightZenRect.right - rect.left) + zenGap) : rightInnerByLotus;
-
-        const leftInner = Math.min(leftInnerByLotus, leftInnerByZen);
-        const rightInner = Math.max(rightInnerByLotus, rightInnerByZen);
-
+        // Anchor desktop columns to the lotus bounds. Zen text boxes can be
+        // displaced by font loading or viewport scaling, which pulled the
+        // right-hand buttons back over the lotus on the production homepage.
+        const leftInner = lotusLeft - lotusGap;
+        const rightInner = lotusRight + lotusGap;
         const availableLeft = Math.max(220, leftInner - edgePad);
         const availableRight = Math.max(220, (W - edgePad) - rightInner);
 
@@ -4452,6 +4521,12 @@ body:not(.locked) #loginOverlay{display:none!important;}
       function runStableCalibrator(reason){
         try{
           applyUiAuthority(reason || 'stable-calibrator');
+          // Re-apply the existing permission matrix before the first layout pass.
+          // A rebuilt nav can start with inline display:none; calibration must not
+          // depend on a later scroll or resize event to restore authorized entries.
+          if(CURRENT_USER && !(document.body && document.body.classList.contains('locked'))){
+            refreshButtonsForCurrentUser();
+          }
           syncZenWordScale();
           layoutButtons();
           guardNavButtonsVisible();
@@ -4516,13 +4591,15 @@ body:not(.locked) #loginOverlay{display:none!important;}
           const topSafe = Math.max(130, userBar ? (userBar.getBoundingClientRect().bottom - rect.top) + 24 : 130);
           const bottomSafe = Math.max(topSafe + 140, zwBottomLine ? (zwBottomLine.getBoundingClientRect().top - rect.top) - 28 : H - 120);
           const avail = Math.max(1, bottomSafe - topSafe);
-          const leftZenRect = document.getElementById('zwLeft') ? document.getElementById('zwLeft').getBoundingClientRect() : null;
-          const rightZenRect = document.getElementById('zwRight') ? document.getElementById('zwRight').getBoundingClientRect() : null;
           const gap = clamp(Math.round(W * 0.020), 24, 44);
+          const lotusGap = clamp(Math.round(W * 0.012), 14, 26);
           const btnW = clamp(Math.round(W * 0.17), 250, 340);
           const btnH = clamp(Math.round(H * 0.10), 70, 92);
-          const leftX = leftZenRect ? Math.max(24, Math.round(leftZenRect.left - rect.left - btnW - gap)) : 24;
-          const rightX = rightZenRect ? Math.min(W - btnW - 24, Math.round(rightZenRect.right - rect.left + gap)) : (W - btnW - 24);
+          const lotusW = Math.min(W * 0.52, H * 0.82);
+          const lotusLeft = (W - lotusW) / 2;
+          const lotusRight = lotusLeft + lotusW;
+          const leftX = Math.max(24, Math.round(lotusLeft - btnW - gap - lotusGap));
+          const rightX = Math.min(W - btnW - 24, Math.round(lotusRight + gap + lotusGap));
           const leftBtns = [], rightBtns = [];
           btns.forEach((btn, i) => (i % 2 === 0 ? leftBtns : rightBtns).push(btn));
           function place(list, x){
@@ -4551,14 +4628,47 @@ body:not(.locked) #loginOverlay{display:none!important;}
           place(rightBtns, rightX);
         }catch(e){}
       }
+      let navVisibilityRetryTimer = 0;
+      let navVisibilityRetryCount = 0;
+      let navVisibilityRetryActive = false;
+      function cancelNavVisibilityRetry(resetCount){
+        if(navVisibilityRetryTimer){
+          clearTimeout(navVisibilityRetryTimer);
+          navVisibilityRetryTimer = 0;
+        }
+        if(resetCount !== false) navVisibilityRetryCount = 0;
+      }
+      function scheduleNavVisibilityRetry(){
+        if(!CURRENT_USER || navVisibilityRetryTimer || navVisibilityRetryActive || navVisibilityRetryCount >= 24) return;
+        navVisibilityRetryTimer = setTimeout(()=>{
+          navVisibilityRetryTimer = 0;
+          if(!CURRENT_USER || (document.body && document.body.classList.contains('locked'))){
+            cancelNavVisibilityRetry(true);
+            return;
+          }
+          navVisibilityRetryCount++;
+          navVisibilityRetryActive = true;
+          try{ refreshButtonsForCurrentUser(); }catch(_e){}
+          finally{ navVisibilityRetryActive = false; }
+          if(getVisibleButtons().length){
+            cancelNavVisibilityRetry(true);
+            requestAnimationFrame(()=>{
+              try{ syncZenWordScale(); layoutButtons(); guardNavButtonsVisible(); }catch(_e){}
+            });
+            return;
+          }
+          if(navVisibilityRetryCount < 24) scheduleNavVisibilityRetry();
+        }, 300);
+      }
       function guardNavButtonsVisible(){
         try{
           if(document.body && document.body.classList.contains('locked')) return;
           const visible = getVisibleButtons();
           if(!visible.length){
-            if(CURRENT_USER) refreshButtonsForCurrentUser();
+            if(CURRENT_USER) scheduleNavVisibilityRetry();
             return;
           }
+          cancelNavVisibilityRetry(true);
           let offscreen = false;
           visible.forEach((btn)=>{
             const r = btn.getBoundingClientRect();
@@ -4656,8 +4766,12 @@ body:not(.locked) #loginOverlay{display:none!important;}
               body: JSON.stringify({ username:user, password:pass }),
               ...(controller ? { signal:controller.signal } : {})
             });
-            if(!response.ok) return { ok:false, status:response.status, error:'LOGIN_REJECTED' };
             body = await response.json().catch(() => ({}));
+            if(!response.ok){
+              const errorCode = String(body?.error || 'LOGIN_REJECTED').trim().toUpperCase();
+              const knownErrors = ['BAD_CRED','NO_USER','BAD_INPUT','AUTH_CONFIGURATION'];
+              return { ok:false, status:response.status, error:knownErrors.includes(errorCode) ? errorCode : 'LOGIN_REJECTED' };
+            }
           }finally{
             if(timeout) clearTimeout(timeout);
           }
@@ -4699,13 +4813,13 @@ body:not(.locked) #loginOverlay{display:none!important;}
         e.preventDefault();
 
         const username = (usernameSel && usernameSel.value ? String(usernameSel.value) : '').trim();
-        const password = String(passwordInput ? passwordInput.value : '').trim();
+        const password = String(passwordInput ? passwordInput.value : '');
 
         if(!username){
           loginError.textContent = '請選擇使用者';
           return;
         }
-        if(!password){
+        if(!password.trim()){
           loginError.textContent = '請輸入密碼';
           return;
         }
@@ -4732,9 +4846,15 @@ body:not(.locked) #loginOverlay{display:none!important;}
           }
           const workerAuth = await __tasunBridgeWorkerTokenNow(username, password);
           if(!workerAuth.ok){
-            loginError.textContent = workerAuth.error === 'LOGIN_UNAVAILABLE'
-              ? '登入服務暫時無法使用，請稍後重試'
-              : '帳號或密碼錯誤，或帳號未啟用';
+            const loginErrorMessages = {
+              LOGIN_UNAVAILABLE:'登入服務暫時無法使用，請稍後重試',
+              BAD_CRED:'登入服務回報密碼驗證不符（BAD_CRED）；密碼會依輸入內容原樣送出。',
+              NO_USER:'登入服務查無可登入帳號（NO_USER）；請核對權責資料與啟用狀態。',
+              AUTH_CONFIGURATION:'登入服務設定尚未就緒（AUTH_CONFIGURATION）。',
+              BAD_INPUT:'登入資料格式不完整（BAD_INPUT）。',
+              LOGIN_REJECTED:'登入服務拒絕此次登入（LOGIN_REJECTED）。'
+            };
+            loginError.textContent = loginErrorMessages[workerAuth.error] || '登入服務暫時無法使用，請稍後重試';
             return;
           }
           const finalRole = workerAuth.role;
@@ -4775,8 +4895,20 @@ body:not(.locked) #loginOverlay{display:none!important;}
       if(btnLogout) btnLogout.addEventListener('click', () => { clearSession(); try{ localStorage.removeItem(CURRENT_KEY); }catch(e){} CURRENT_USER = null; showLogin(); try{ if(loginBootInline) loginBootInline.hidden = true; }catch(e){} scheduleExport('logout'); scheduleAll(); });
       btnExport.addEventListener('click', () => { exportBackupNow('manual:button', { download:true }); });
       if(btnRelease) btnRelease.addEventListener('click', triggerAdminRelease);
-      window.addEventListener('resize', () => scheduleAll(), { passive:true });
-      if(window.visualViewport) window.visualViewport.addEventListener('resize', () => scheduleAll(), { passive:true });
+      function recalibrateNavOnViewportChange(){
+        if(CURRENT_USER && !(document.body && document.body.classList.contains('locked')) && !getVisibleButtons().length){
+          cancelNavVisibilityRetry(true);
+          try{ refreshButtonsForCurrentUser(); }catch(_e){}
+        }
+        scheduleAll();
+      }
+      window.addEventListener('resize', recalibrateNavOnViewportChange, { passive:true });
+      window.addEventListener('scroll', recalibrateNavOnViewportChange, { passive:true });
+      document.addEventListener('scroll', recalibrateNavOnViewportChange, { passive:true, capture:true });
+      if(window.visualViewport){
+        window.visualViewport.addEventListener('resize', recalibrateNavOnViewportChange, { passive:true });
+        window.visualViewport.addEventListener('scroll', recalibrateNavOnViewportChange, { passive:true });
+      }
       let __visibleRefreshBusy = false;
       let __visibleRefreshTs = 0;
       function isLoginStageActive(){
@@ -5001,12 +5133,8 @@ body:not(.locked) #loginOverlay{display:none!important;}
     transform:none!important;
     min-width:0!important;
     min-height:0!important;
-    display:flex!important;
     align-items:center!important;
     justify-content:center!important;
-    visibility:visible!important;
-    opacity:1!important;
-    pointer-events:auto!important;
     border-radius:999px!important;
     box-sizing:border-box!important;
   }
