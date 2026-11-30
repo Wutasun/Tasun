@@ -5,6 +5,7 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const index = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+const worker = fs.readFileSync(path.join(ROOT, 'tasun-api', 'worker_tasun.js'), 'utf8');
 
 function section(source, start, end) {
   const first = source.indexOf(start);
@@ -35,8 +36,20 @@ test('production and Staging pages cannot be redirected by a stale browser API o
   );
 });
 
-test('account roster sync timeout covers the observed production Worker response time', () => {
-  assert.match(index, /const AUTH_TABLE_SYNC_TIMEOUT_MS = 15000;/);
-  assert.match(index, /The production public snapshot can take several seconds end-to-end/);
-  assert.match(index, /if\(host === 'wutasun\.github\.io'\)\s*\{\s*return 'https:\/\/tasun-worker\.wutasun\.workers\.dev';\s*\}/);
+test('account roster sync tolerates measured cold Worker latency without changing authority', () => {
+  assert.match(index, /const AUTH_TABLE_SYNC_TIMEOUT_MS = 30000;/);
+  assert.match(index, /D1 reads are now batched/);
+  assert.ok(index.includes("return 'https://tasun-worker.wutasun.workers.dev'"));
+});
+
+test('auth snapshot and cold initialization batch D1 round trips', () => {
+  const snapshot = section(worker, 'async function buildAuthTableData(env) {', 'async function saveAuthTableData');
+  const schema = section(worker, 'async function ensureSchema(env) {', 'async function seedDefaultUsers(env) {');
+  const seed = section(worker, 'async function seedDefaultUsers(env) {', 'async function requireReleaseAdmin');
+  assert.ok(snapshot.includes('await env.DB.batch(['));
+  assert.ok(snapshot.includes('STORE_KEYS.permMatrix'));
+  assert.ok(snapshot.includes('readStoreSnapshot(permMatrixResult'));
+  assert.ok(!snapshot.includes('storeGetJson(env, STORE_KEYS.'));
+  assert.ok(schema.includes('await env.DB.batch(['));
+  assert.ok(seed.includes('await env.DB.batch(statements)'));
 });

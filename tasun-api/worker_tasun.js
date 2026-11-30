@@ -337,49 +337,51 @@ async function ensureSchema(env) {
   // Cache only the completed state, never an in-flight Promise. A module-global
   // Promise can cross Cloudflare request contexts and fail with
   // "promise was created by a request that has since ended".
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS tasun_users (
-      username TEXT PRIMARY KEY,
-      pass_hash TEXT,
-      role TEXT DEFAULT 'read',
-      enabled INTEGER DEFAULT 1,
-      createdAt INTEGER DEFAULT 0,
-      updatedAt INTEGER DEFAULT 0
-    )
-  `).run();
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS tasun_auth (
-      username TEXT PRIMARY KEY,
-      role TEXT DEFAULT 'read',
-      btn1 INTEGER DEFAULT 0,
-      btn2 INTEGER DEFAULT 0,
-      btn3 INTEGER DEFAULT 0,
-      btn4 INTEGER DEFAULT 0,
-      btn5 INTEGER DEFAULT 0,
-      updatedAt INTEGER DEFAULT 0
-    )
-  `).run();
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS tasun_rows (
-      resourceKey TEXT NOT NULL,
-      uid TEXT NOT NULL,
-      data TEXT,
-      updatedAt INTEGER DEFAULT 0,
-      rev INTEGER DEFAULT 0,
-      deleted INTEGER DEFAULT 0,
-      PRIMARY KEY (resourceKey, uid)
-    )
-  `).run();
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS tasun_store (
-      id TEXT PRIMARY KEY,
-      json TEXT,
-      updatedAt TEXT,
-      rev TEXT
-    )
-  `).run();
-  await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_tasun_rows_resource_updated ON tasun_rows(resourceKey, updatedAt)`).run();
-  await env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_tasun_rows_resource_deleted ON tasun_rows(resourceKey, deleted)`).run();
+  await env.DB.batch([
+    env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS tasun_users (
+        username TEXT PRIMARY KEY,
+        pass_hash TEXT,
+        role TEXT DEFAULT 'read',
+        enabled INTEGER DEFAULT 1,
+        createdAt INTEGER DEFAULT 0,
+        updatedAt INTEGER DEFAULT 0
+      )
+    `),
+    env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS tasun_auth (
+        username TEXT PRIMARY KEY,
+        role TEXT DEFAULT 'read',
+        btn1 INTEGER DEFAULT 0,
+        btn2 INTEGER DEFAULT 0,
+        btn3 INTEGER DEFAULT 0,
+        btn4 INTEGER DEFAULT 0,
+        btn5 INTEGER DEFAULT 0,
+        updatedAt INTEGER DEFAULT 0
+      )
+    `),
+    env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS tasun_rows (
+        resourceKey TEXT NOT NULL,
+        uid TEXT NOT NULL,
+        data TEXT,
+        updatedAt INTEGER DEFAULT 0,
+        rev INTEGER DEFAULT 0,
+        deleted INTEGER DEFAULT 0,
+        PRIMARY KEY (resourceKey, uid)
+      )
+    `),
+    env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS tasun_store (
+        id TEXT PRIMARY KEY,
+        json TEXT,
+        updatedAt TEXT,
+        rev TEXT
+      )
+    `),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_tasun_rows_resource_updated ON tasun_rows(resourceKey, updatedAt)`),
+    env.DB.prepare(`CREATE INDEX IF NOT EXISTS idx_tasun_rows_resource_deleted ON tasun_rows(resourceKey, deleted)`)
+  ]);
   await seedDefaultUsers(env);
   schemaReady = true;
   return true;
@@ -394,18 +396,20 @@ async function seedDefaultUsers(env) {
     { username: 'tasun', role: 'write', flags: [1,1,1,1,1] },
     { username: 'wu', role: 'read', flags: [1,0,0,0,0] },
   ];
+  const statements = [];
   for (const item of defaults) {
-    await env.DB.prepare(`
+    statements.push(env.DB.prepare(`
       INSERT INTO tasun_users(username, pass_hash, role, enabled, createdAt, updatedAt)
       VALUES(?, ?, ?, 1, ?, ?)
       ON CONFLICT(username) DO NOTHING
-    `).bind(item.username, passHash, item.role, now, now).run();
-    await env.DB.prepare(`
+    `).bind(item.username, passHash, item.role, now, now));
+    statements.push(env.DB.prepare(`
       INSERT INTO tasun_auth(username, role, btn1, btn2, btn3, btn4, btn5, updatedAt)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(username) DO NOTHING
-    `).bind(item.username, item.role, item.flags[0], item.flags[1], item.flags[2], item.flags[3], item.flags[4], now).run();
+    `).bind(item.username, item.role, item.flags[0], item.flags[1], item.flags[2], item.flags[3], item.flags[4], now));
   }
+  await env.DB.batch(statements);
 }
 
 
@@ -490,16 +494,35 @@ function isAuthorizedLoginAccount(user, authRow) {
 }
 
 async function buildAuthTableData(env) {
-  const usersRs = await env.DB.prepare(`
-    SELECT username, pass_hash, role, enabled, createdAt, updatedAt
-    FROM tasun_users
-    ORDER BY username
-  `).all();
-  const authRs = await env.DB.prepare(`
-    SELECT username, role, btn1, btn2, btn3, btn4, btn5, updatedAt
-    FROM tasun_auth
-    ORDER BY username
-  `).all();
+  // Read the complete authority snapshot in one D1 round trip so cold Worker
+  // starts do not spend the frontend's timeout waiting on serial queries.
+  const [usersRs, authRs, navButtonsResult, routesResult, btnMetaResult, permMatrixResult, entrySelectedResult, entryRegistryResult] =
+    await env.DB.batch([
+      env.DB.prepare(`
+        SELECT username, pass_hash, role, enabled, createdAt, updatedAt
+        FROM tasun_users
+        ORDER BY username
+      `),
+      env.DB.prepare(`
+        SELECT username, role, btn1, btn2, btn3, btn4, btn5, updatedAt
+        FROM tasun_auth
+        ORDER BY username
+      `),
+      env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind(STORE_KEYS.navButtons),
+      env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind(STORE_KEYS.routes),
+      env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind(STORE_KEYS.btnMeta),
+      env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind(STORE_KEYS.permMatrix),
+      env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind(STORE_KEYS.entrySelected),
+      env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind(STORE_KEYS.entryRegistry)
+    ]);
+  const readStoreSnapshot = (result, fallback) => {
+    try{
+      const row = result && Array.isArray(result.results) ? result.results[0] : null;
+      return row && row.json != null ? JSON.parse(String(row.json)) : fallback;
+    }catch(_e){
+      return fallback;
+    }
+  };
 
   const authMap = new Map((authRs.results || []).map(r => [String(r.username), r]));
   const userMap = new Map((usersRs.results || []).map(r => [String(r.username), r]));
@@ -534,12 +557,12 @@ async function buildAuthTableData(env) {
 
   return {
     auth,
-    navButtons: await storeGetJson(env, STORE_KEYS.navButtons, []),
-    routes: await storeGetJson(env, STORE_KEYS.routes, {}),
-    btnMeta: await storeGetJson(env, STORE_KEYS.btnMeta, []),
-    permMatrix: await storeGetJson(env, STORE_KEYS.permMatrix, { users: {} }),
-    entrySelected: await storeGetJson(env, STORE_KEYS.entrySelected, 'index.html'),
-    entryRegistry: await storeGetJson(env, STORE_KEYS.entryRegistry, []),
+    navButtons: readStoreSnapshot(navButtonsResult, []),
+    routes: readStoreSnapshot(routesResult, {}),
+    btnMeta: readStoreSnapshot(btnMetaResult, []),
+    permMatrix: readStoreSnapshot(permMatrixResult, { users: {} }),
+    entrySelected: readStoreSnapshot(entrySelectedResult, 'index.html'),
+    entryRegistry: readStoreSnapshot(entryRegistryResult, []),
   };
 }
 
