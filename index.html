@@ -2756,9 +2756,15 @@ body:not(.locked) #loginOverlay{display:none!important;}
       function loadPermMatrixSafe(){ return safeJsonParse(localStorage.getItem(PERM_MATRIX_KEY) || 'null', null) || null; }
       function getPermFromMatrix(pm, username, page, btnId){
         try{
-          const u = pm && pm.users && pm.users[userKey(username)];
-          const pg = u && u[String(page || 'index.html')];
-          if(pg && Object.prototype.hasOwnProperty.call(pg, btnId)) return !!pg[btnId];
+          const users = pm && pm.users;
+          const wantedUser = userKey(username).toLowerCase();
+          if(!users || !wantedUser) return null;
+          const storedUser = Object.keys(users).find(key => userKey(key).toLowerCase() === wantedUser);
+          const userPermissions = storedUser ? users[storedUser] : null;
+          const pagePermissions = userPermissions && userPermissions[String(page || 'index.html')];
+          if(pagePermissions && Object.prototype.hasOwnProperty.call(pagePermissions, btnId)){
+            return explicitPermissionValue(pagePermissions[btnId]);
+          }
         }catch(e){}
         return null;
       }
@@ -3573,14 +3579,8 @@ body:not(.locked) #loginOverlay{display:none!important;}
         if(!CURRENT_USER) return;
         const level = String(CURRENT_USER.level || CURRENT_USER.role || '').trim().toLowerCase();
         const username = userKey(CURRENT_USER.username || CURRENT_USER.user || CURRENT_USER.name);
-        let authRow = CURRENT_USER;
         let pm = null;
         let permissionNav = [];
-        try{
-          authRow = (Array.isArray(AUTH_TABLE) ? AUTH_TABLE : []).find(row =>
-            userKey(row?.username || row?.user || row?.name) === username
-          ) || CURRENT_USER;
-        }catch(e){}
         try{ pm = loadPermMatrixSafe(); }catch(e){}
         try{
           permissionNav = (Array.isArray(NAV_ARR) ? NAV_ARR : []).filter(item => {
@@ -3595,23 +3595,18 @@ body:not(.locked) #loginOverlay{display:none!important;}
           const sourceId = String(cfg.sourceId || btn?.dataset?.sourceId || '').trim().toLowerCase();
           const label = String(cfg.label || '').replace(/\s+/g,'').trim();
           const isAuth = sourceId === 'auth' || String(btn?.id || '') === 'systemBtn' || /系統[\/／]?權限|權限表/.test(label);
-          const rolePermission = isAuth ? level === 'admin' : ['admin','write','read'].includes(level);
-          // Set the role-based state first. Explicit page or roster grants may
-          // override it, including a Write grant for System/Permissions; without
-          // an explicit grant, that entry remains Admin-only.
-          let shouldShow = rolePermission;
-          if(level !== 'admin'){
-            try{
-              const rosterPermission = getPermissionFromAuthRow(authRow, index);
-              const permissionIndex = permissionNav.findIndex(item =>
-                String(item?.sourceId || '').trim().toLowerCase() === sourceId
-              );
-              const matrixPermission = permissionIndex >= 0
-                ? getPermFromMatrix(pm, username, PAGE_FILE, 'btn' + (permissionIndex + 1))
-                : null;
-              if(matrixPermission !== null) shouldShow = matrixPermission;
-              else if(rosterPermission !== null) shouldShow = rosterPermission;
-            }catch(e){}
+          let shouldShow = isAuth && level === 'admin';
+          if(!isAuth){
+            const permissionIndex = permissionNav.findIndex(item =>
+              String(item?.sourceId || '').trim().toLowerCase() === sourceId
+            );
+            const matrixPermission = permissionIndex >= 0
+              ? getPermFromMatrix(pm, username, PAGE_FILE, 'btn' + (permissionIndex + 1))
+              : null;
+            // Permission-table checkboxes are authoritative. Missing, invalid,
+            // or false values stay hidden; role defaults and legacy roster flags
+            // must not grant a homepage entry.
+            shouldShow = permissionIndex >= 0 && matrixPermission === true;
           }
 
           try{
