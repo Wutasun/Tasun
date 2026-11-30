@@ -24,6 +24,8 @@ test('homepage consumes the public permission and navigation snapshot', () => {
   assert.match(snapshot, /localStorage\.setItem\(PERM_MATRIX_KEY, next\)/);
   assert.match(snapshot, /data && data\.navButtons/);
   assert.match(snapshot, /inferHomeSourceId\(item, ''\)/);
+  assert.match(snapshot, /AUTHORITY_PERMISSION_NAV = normalized\.filter/);
+  assert.match(index, /DEFAULT_HOME_PERMISSION_SOURCE_ORDER = \['metro','engdb','zhending','cloud'\]/);
   assert.match(sync, /applyAuthorityIndexSnapshot\(json\.data\)/);
   assert.match(sync, /if\(CURRENT_USER\) refreshButtonsForCurrentUser\(\)/);
   assert.match(build, /Keep the authority-provided NAV_KEY order intact/);
@@ -34,6 +36,7 @@ test('homepage consumes the public permission and navigation snapshot', () => {
 test('homepage entries use only explicit permission-matrix grants', () => {
   const matrixReader = section(index, 'function getPermFromMatrix(', 'function scheduleCloudSave(');
   const navGuard = section(index, 'function refreshButtonsForCurrentUser(){', 'function onIndexConfigApplied(');
+  assert.match(navGuard, /permissionNav = Array\.isArray\(AUTHORITY_PERMISSION_NAV\)/);
 
   assert.match(matrixReader, /Object\.keys\(users\)\.find/);
   assert.match(matrixReader, /explicitPermissionValue\(pagePermissions\[btnId\]\)/);
