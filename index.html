@@ -3620,6 +3620,22 @@ body:not(.locked) #loginOverlay{display:none!important;}
         updateReleaseButtonVisibility();
         scheduleAll();
       }
+      function hasMountedHomeButtons(area, buttons, expectedCount){
+        if(!area || area.isConnected === false || !Array.isArray(buttons) || buttons.length !== expectedCount) return false;
+        const children = Array.from(area.children || []).filter(btn =>
+          btn && btn.classList && btn.classList.contains('nav-btn')
+        );
+        if(children.length !== expectedCount) return false;
+        return buttons.every((btn, index) =>
+          !!btn && btn.isConnected !== false && btn.parentElement === area && children[index] === btn
+        );
+      }
+      function repairHomeButtonDOM(){
+        const expectedCount = getHomeButtonLibrary().length;
+        if(hasMountedHomeButtons(navArea, mainNavBtns, expectedCount)) return false;
+        buildMainButtonsDOM();
+        return true;
+      }
       function explicitPermissionValue(value){
         if(value === true || value === 1) return true;
         if(value === false || value === 0) return false;
@@ -3641,6 +3657,10 @@ body:not(.locked) #loginOverlay{display:none!important;}
       }
       function refreshButtonsForCurrentUser(){
         if(!CURRENT_USER) return;
+        // Rebuild if a late page/config refresh detached the anchors from #navArea.
+        // The previous visibility guard only inspected the cached array, so detached
+        // nodes could look "visible" forever while the live homepage stayed empty.
+        repairHomeButtonDOM();
         const level = String(CURRENT_USER.level || CURRENT_USER.role || '').trim().toLowerCase();
         const username = userKey(CURRENT_USER.username || CURRENT_USER.user || CURRENT_USER.name);
         let pm = null;
@@ -3949,7 +3969,15 @@ body:not(.locked) #loginOverlay{display:none!important;}
         setTimeout(() => { try{ if(usernameSel) usernameSel.focus(); }catch(e){} }, 0);
       }
       function getVVBottomInset(){ try{ const vv = window.visualViewport; if(!vv) return 0; return Math.max(0, window.innerHeight - (vv.height + vv.offsetTop)); }catch(e){ return 0; } }
-      function getVisibleButtons(){ return mainNavBtns.filter(b => b.style.display !== 'none'); }
+      function getVisibleButtons(){
+        return mainNavBtns.filter(btn => {
+          if(!btn || !btn.isConnected || btn.parentElement !== navArea || btn.hidden || btn.style.display === 'none') return false;
+          try{
+            const style = getComputedStyle(btn);
+            return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0;
+          }catch(_e){ return false; }
+        });
+      }
       function fitButtonTextPhone(btns){
         try{
           for(const btn of btns){
@@ -4724,6 +4752,9 @@ body:not(.locked) #loginOverlay{display:none!important;}
       function guardNavButtonsVisible(){
         try{
           if(document.body && document.body.classList.contains('locked')) return;
+          if(CURRENT_USER && !hasMountedHomeButtons(navArea, mainNavBtns, getHomeButtonLibrary().length)){
+            refreshButtonsForCurrentUser();
+          }
           const visible = getVisibleButtons();
           if(!visible.length){
             if(CURRENT_USER) scheduleNavVisibilityRetry();
@@ -4748,9 +4779,24 @@ body:not(.locked) #loginOverlay{display:none!important;}
       try{ window.__TASUN_SYNC_ZEN_WORDS__ = syncZenWordScale; window.__TASUN_LAYOUT_NAV__ = layoutButtons; window.__TASUN_GUARD_NAV__ = guardNavButtonsVisible; }catch(e){}
       scheduleLayout = rafDebounce(layoutButtons);
 
+      function bindHomeButtonDomGuard(){
+        try{
+          G.RUNTIME = G.RUNTIME || {};
+          if(!navArea || !window.MutationObserver || G.RUNTIME.homeButtonDomGuardBound) return;
+          G.RUNTIME.homeButtonDomGuardBound = true;
+          const observer = new MutationObserver(function(){
+            if(!CURRENT_USER || (document.body && document.body.classList.contains('locked'))) return;
+            if(hasMountedHomeButtons(navArea, mainNavBtns, getHomeButtonLibrary().length)) return;
+            refreshButtonsForCurrentUser();
+          });
+          observer.observe(navArea, { childList:true });
+        }catch(_e){}
+      }
+
       repairKnownAuthSecrets();
       AUTH_TABLE = loadAuthTable(LEGACY_BUTTON_KEYS.length);
       buildMainButtonsDOM();
+      bindHomeButtonDomGuard();
       updateReleaseButtonVisibility();
       bindStableCalibrator();
       if(!tryRestoreLogin() && !tryRestoreExistingWorkerSession()) showLogin();
