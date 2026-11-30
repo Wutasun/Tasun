@@ -45,6 +45,36 @@ test('homepage entries use only explicit permission-matrix grants', () => {
   assert.doesNotMatch(navGuard, /getPermissionFromAuthRow|rolePermission/);
 });
 
+test('homepage repairs detached entry nodes and only counts links mounted in the live nav', () => {
+  const integritySource = section(index, 'function hasMountedHomeButtons(', 'function repairHomeButtonDOM(){');
+  const visibility = section(index, 'function getVisibleButtons(){', 'function fitButtonTextPhone(');
+  const refresh = section(index, 'function refreshButtonsForCurrentUser(){', 'function onIndexConfigApplied(');
+  const guard = section(index, 'function guardNavButtonsVisible(){', 'let scheduleLayout =');
+  const observer = section(index, 'function bindHomeButtonDomGuard(){', 'repairKnownAuthSecrets();');
+  const hasMountedHomeButtons = new Function(integritySource + '; return hasMountedHomeButtons;')();
+  const area = { isConnected:true, children:[] };
+  const buttons = Array.from({ length:5 }, () => ({
+    isConnected:true,
+    parentElement:area,
+    classList:{ contains(name){ return name === 'nav-btn'; } }
+  }));
+  area.children = buttons;
+
+  assert.equal(hasMountedHomeButtons(area, buttons, 5), true);
+  assert.equal(hasMountedHomeButtons(area, buttons.slice(0, 4), 5), false);
+  assert.equal(hasMountedHomeButtons(area, buttons, 4), false);
+  area.children = buttons.slice(0, 4);
+  assert.equal(hasMountedHomeButtons(area, buttons, 5), false);
+
+  assert.match(refresh, /repairHomeButtonDOM\(\)/);
+  assert.match(visibility, /btn\.isConnected/);
+  assert.match(visibility, /btn\.parentElement !== navArea/);
+  assert.match(visibility, /getComputedStyle\(btn\)/);
+  assert.match(guard, /hasMountedHomeButtons\(navArea, mainNavBtns/);
+  assert.match(observer, /observer\.observe\(navArea, \{ childList:true \}\)/);
+  assert.match(observer, /refreshButtonsForCurrentUser\(\)/);
+});
+
 test('permission page blocks non-admin direct opens and auth bridges', () => {
   const guard = section(permissions, 'function denyAdminOnly(s){', 'function registerHeal(){');
 
