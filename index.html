@@ -2561,10 +2561,15 @@ body:not(.locked) #loginOverlay{display:none!important;}
       // D1 reads are now batched; keep margin for cold starts and slow links.
       const AUTH_TABLE_SYNC_TIMEOUT_MS = 30000;
       const AUTH_TABLE_SYNC_TTL_MS = 30000;
+      // Recover brief browser/edge request failures without changing the authority source.
+      const AUTH_TABLE_SYNC_RETRY_DELAYS_MS = [400, 1200, 3000];
+      const AUTH_TABLE_RECOVERY_RETRY_DELAY_MS = 5000;
       let authTableAuthorityReady = false;
       let authTableSyncedAt = 0;
       let authTableSyncError = '';
       let authTableSyncPromise = null;
+      let authTableRecoveryRetryTimer = 0;
+      let authTableRecoveryRetryUsed = false;
       function isStagingPagesHost(hostname){
         const host = String(hostname || location.hostname || '').trim().toLowerCase();
         return [
@@ -2739,23 +2744,44 @@ body:not(.locked) #loginOverlay{display:none!important;}
         }catch(e){}
         return result;
       }
+      function isRetryableAuthTableFetchError(error){
+        return !!(error && error.authTableRetryable) || error instanceof TypeError;
+      }
+      async function fetchAuthTableSnapshotWithRetry(fetchSnapshot){
+        let lastError = null;
+        for(let attempt = 0; attempt <= AUTH_TABLE_SYNC_RETRY_DELAYS_MS.length; attempt++){
+          try{
+            const result = await fetchSnapshot();
+            const status = Number(result && result.status || 0);
+            if(status >= 500 && status <= 599){
+              const error = new Error('權責表服務暫時無法使用：HTTP ' + status);
+              error.authTableRetryable = true;
+              throw error;
+            }
+            return result;
+          }catch(error){
+            lastError = error;
+            if(!isRetryableAuthTableFetchError(error) || attempt >= AUTH_TABLE_SYNC_RETRY_DELAYS_MS.length) throw error;
+            await new Promise(resolve => setTimeout(resolve, AUTH_TABLE_SYNC_RETRY_DELAYS_MS[attempt]));
+          }
+        }
+        throw lastError || new Error('權責表讀取失敗');
+      }
+      function scheduleAuthTableRecoveryRetry(){
+        if(authTableAuthorityReady || authTableRecoveryRetryTimer || authTableRecoveryRetryUsed) return;
+        authTableRecoveryRetryUsed = true;
+        authTableRecoveryRetryTimer = setTimeout(function(){
+          authTableRecoveryRetryTimer = 0;
+          if(!authTableAuthorityReady) void syncAuthTableFromAuthority();
+        }, AUTH_TABLE_RECOVERY_RETRY_DELAY_MS);
+      }
       function syncAuthTableFromAuthority(){
         if(authTableSyncPromise) return authTableSyncPromise;
         authTableSyncPromise = (async function(){
           try{
-            let result;
-            for(let attempt = 0; attempt < 2; attempt++){
-              try{
-                result = await d1GetPublicJson(D1_AUTH_TABLE_ENDPOINT_PUB);
-                break;
-              }catch(fetchError){
-                if(attempt === 0 && fetchError instanceof TypeError){
-                  await new Promise(resolve=>setTimeout(resolve, 250));
-                  continue;
-                }
-                throw fetchError;
-              }
-            }
+            const result = await fetchAuthTableSnapshotWithRetry(
+              () => d1GetPublicJson(D1_AUTH_TABLE_ENDPOINT_PUB)
+            );
             const json = result && result.json;
             if(!result || !result.ok) throw new Error('權責表讀取失敗：HTTP ' + String(result && result.status || '無回應'));
             const rows = json && json.ok === true && json.data && Array.isArray(json.data.auth) ? json.data.auth : null;
@@ -2771,12 +2797,18 @@ body:not(.locked) #loginOverlay{display:none!important;}
             authTableAuthorityReady = true;
             authTableSyncedAt = Date.now();
             authTableSyncError = '';
+            authTableRecoveryRetryUsed = false;
+            if(authTableRecoveryRetryTimer){
+              clearTimeout(authTableRecoveryRetryTimer);
+              authTableRecoveryRetryTimer = 0;
+            }
             if(loginOverlay && loginOverlay.style.display === 'flex') populateUserSelect();
             if(CURRENT_USER) refreshButtonsForCurrentUser();
             return true;
           }catch(e){
             authTableSyncError = String(e && e.message || e || '權責表讀取失敗');
             console.warn('auth authority roster sync failed', e);
+            if(isRetryableAuthTableFetchError(e)) scheduleAuthTableRecoveryRetry();
             return false;
           }finally{
             authTableSyncPromise = null;
@@ -2784,6 +2816,15 @@ body:not(.locked) #loginOverlay{display:none!important;}
         })();
         return authTableSyncPromise;
       }
+      window.addEventListener('online', function(){
+        if(authTableAuthorityReady) return;
+        authTableRecoveryRetryUsed = false;
+        if(authTableRecoveryRetryTimer){
+          clearTimeout(authTableRecoveryRetryTimer);
+          authTableRecoveryRetryTimer = 0;
+        }
+        void syncAuthTableFromAuthority();
+      }, { passive:true });
       function loadScriptOnce(src){
         return new Promise((resolve)=>{
           try{
