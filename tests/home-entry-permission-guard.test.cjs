@@ -36,7 +36,10 @@ test('homepage consumes the public permission and navigation snapshot', () => {
 test('homepage entries use only explicit permission-matrix grants', () => {
   const matrixReader = section(index, 'function getPermFromMatrix(', 'function scheduleCloudSave(');
   const navGuard = section(index, 'function refreshButtonsForCurrentUser(){', 'function onIndexConfigApplied(');
+  const pageConstants = section(index, 'const PERM_MATRIX_KEY = C.PERM_MATRIX_KEY;', 'const BACKUP_RING_KEY = C.BACKUP_RING_KEY;');
   assert.match(navGuard, /permissionNav = Array\.isArray\(AUTHORITY_PERMISSION_NAV\)/);
+  assert.match(pageConstants, /const PAGE_FILE = String\(C\.PAGE_FILE \|\| 'index\.html'\);/);
+  assert.match(navGuard, /getPermFromMatrix\(pm, username, PAGE_FILE,/);
 
   assert.match(matrixReader, /Object\.keys\(users\)\.find/);
   assert.match(matrixReader, /explicitPermissionValue\(pagePermissions\[btnId\]\)/);
