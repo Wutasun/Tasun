@@ -43,12 +43,12 @@ function runFloor({ startSubject, text }) {
   return { px: context.r1127SubjectCapacityFloorPx(header, [cell], 12), header, measured };
 }
 
-test('subject width floor measures the actual rendered line and only 0.05cm per side', () => {
+test('subject width floor measures the actual rendered line and zero left and 0.05cm right body inset', () => {
   const result = runFloor({ startSubject: false, text: 'A1234567890123456789B' });
   assert.equal(result.header.dataset.r1127SubjectCapacityLimit, '20');
   assert.equal(result.header.dataset.r1127SubjectCapacityChars, '20');
   assert.equal(result.header.dataset.r1127SubjectCapacityMode, 'stage-actual-line-px-capped-20');
-  assert.equal(result.px, Math.ceil(Math.max(measureWidth('主旨'), measureWidth('A1234567890123456789')) + (96 / 2.54) * .1 + 2));
+  assert.equal(result.px, Math.ceil(Math.max(measureWidth('主旨') + (96 / 2.54) * .1, measureWidth('A1234567890123456789') + (96 / 2.54) * .05) + 2));
   assert.ok(!result.measured.includes('國'.repeat(20)), 'full-width surrogate must not inflate mixed-script cells');
 });
 
@@ -58,11 +58,11 @@ test('start subject keeps the 15-grapheme cap when measuring natural content wid
   assert.equal(result.header.dataset.r1127SubjectCapacityLimit, '15');
   assert.equal(result.header.dataset.r1127SubjectCapacityChars, '15');
   assert.equal(result.header.dataset.r1127SubjectCapacityMode, 'start-actual-line-px-capped-15');
-  assert.equal(result.px, Math.ceil(Math.max(measureWidth('主旨'), measureWidth(value)) + (96 / 2.54) * .1 + 2));
+  assert.equal(result.px, Math.ceil(Math.max(measureWidth('主旨') + (96 / 2.54) * .1, measureWidth(value) + (96 / 2.54) * .05) + 2));
 });
 
 
-test('subject self-heal checks every zone at 0.05cm without forcing layout reads', () => {
+test('subject self-heal checks every zone at zero left and 0.05cm right without forcing layout reads', () => {
   const start = page.indexOf('add("officialDocsR1012Subject15ExactNoClip"');
   const end = page.indexOf('},()=>{const t=document.getElementById("officialDocumentTable")', start);
   assert.ok(start >= 0 && end > start, 'subject no-clip self-heal must exist');
@@ -70,8 +70,10 @@ test('subject self-heal checks every zone at 0.05cm without forcing layout reads
   assert.match(check, /headers\.every/);
   assert.match(check, /r990SubjectLimit\(th\)===15\|\|r990SubjectLimit\(th\)===20/);
   assert.match(check, /r993TargetPaddingEachSideCm==="0\.05"/);
-  assert.match(check, /r933SubjectLeftPaddingCm==="0\.05"/);
+  assert.match(check, /r933SubjectLeftPaddingCm==="0"/);
   assert.match(check, /r933SubjectRightPaddingCm==="0\.05"/);
+  assert.match(check, /getPropertyValue\("padding-left"\)==="0px"/);
+  assert.match(check, /getPropertyValue\("padding-inline-start"\)==="0px"/);
   assert.doesNotMatch(check, /getComputedStyle|scrollWidth|clientWidth/);
 });
 
@@ -83,7 +85,7 @@ test('already formatted subject cells bypass DOM rewrites and layout reads', () 
   assert.ok(fastPath >= 0 && applyStart > fastPath && applyEnd > applyStart);
   const check = page.slice(fastPath, fastPathEnd);
   const apply = page.slice(applyStart, applyEnd);
-  assert.match(check, /r933SubjectLeftPaddingCm!=="0\.05"/);
+  assert.match(check, /r933SubjectLeftPaddingCm!=="0"/);
   assert.match(check, /r933SubjectRightPaddingCm!=="0\.05"/);
   assert.match(check, /r936BodyWrapSignature===signature/);
   assert.match(check, /subject:ltr-contained-block-r1192/);
@@ -98,4 +100,9 @@ test('already formatted subject cells bypass DOM rewrites and layout reads', () 
   assert.match(wrap, /setProperty\("display","block","important"\)/);
   assert.match(wrap, /setProperty\("width","100%","important"\)/);
   assert.match(wrap, /ltr-contained-block-r1192/);
+});
+
+test('empty subject retains centered header width and header padding', () => {
+  const result = runFloor({ startSubject: true, text: '' });
+  assert.equal(result.px, Math.max(28, Math.ceil(measureWidth('主旨') + (96 / 2.54) * .1 + 2)));
 });
