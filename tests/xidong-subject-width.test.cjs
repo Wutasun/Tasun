@@ -106,3 +106,31 @@ test('empty subject retains centered header width and header padding', () => {
   const result = runFloor({ startSubject: true, text: '' });
   assert.equal(result.px, Math.max(28, Math.ceil(measureWidth('主旨') + (96 / 2.54) * .1 + 2)));
 });
+
+test('supervisor subject lists have no nested inset, preserve item order and leave other fields numbered', () => {
+  const start=page.indexOf('function r1226IsDash(');
+  const end=page.indexOf('\n',page.indexOf('function r1226ApplyListLayout(',start));
+  assert.ok(start>=0&&end>start);
+  const context=vm.createContext({});
+  vm.runInContext(page.slice(start,end),context);
+  const style=()=>{const props=new Map();return {setProperty:(k,v)=>props.set(k,v),getPropertyValue:k=>props.get(k)||''};};
+  const makeList=subject=>({dataset:subject?{r1230SubjectList:'1'}:{},style:style(),children:['第一筆主旨','第二筆主旨','—'].map(textContent=>({textContent,style:style(),querySelectorAll:()=>[]}))});
+  const subject=makeList(true),other=makeList(false);
+  for(const list of [subject,other])context.r1226ApplyListLayout(list);
+  assert.equal(context.r1226ListReserveEm(subject),0);
+  assert.equal(subject.style.getPropertyValue('padding-left'),'0px');
+  assert.equal(subject.style.getPropertyValue('padding-inline-start'),'0px');
+  assert.equal(context.r1230VerifySupervisorSubjectList({querySelector:()=>subject}),true);
+  assert.deepEqual(subject.children.map(item=>item.textContent),['第一筆主旨','第二筆主旨','—']);
+  assert.ok(subject.children.every(item=>item.style.getPropertyValue('list-style-type')==='none'));
+  assert.equal(context.r1226ListReserveEm(other),1.6);
+  assert.equal(other.style.getPropertyValue('padding-left'),'1.6em');
+  assert.equal(other.children[0].style.getPropertyValue('list-style-type'),'decimal');
+  assert.equal(other.children[2].style.getPropertyValue('list-style-type'),'none');
+  subject.style.setProperty('padding-left','1.6em');
+  assert.equal(context.r1230VerifySupervisorSubjectList({querySelector:()=>subject}),false);
+  context.r1226ApplyListLayout(subject);
+  assert.equal(context.r1230VerifySupervisorSubjectList({querySelector:()=>subject}),true);
+  assert.match(page,/if\(field==="主旨"\)list\.dataset\.r1230SubjectList="1"/);
+  assert.match(page,/r1230VerifySupervisorSubjectList\(td\)/);
+});
