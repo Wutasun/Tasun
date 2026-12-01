@@ -49,6 +49,7 @@ test('homepage rebinds replaced nav containers and repairs detached entry nodes'
   const integritySource = section(index, 'function hasMountedHomeButtons(', 'function repairHomeButtonDOM(){');
   const liveAreaSource = section(index, 'function syncLiveHomeNavArea(){', 'function repairHomeButtonDOM(){');
   const repairSource = section(index, 'function repairHomeButtonDOM(){', 'function explicitPermissionValue(');
+  const buildSource = section(index, 'function buildMainButtonsDOM(){', 'function resetButtonsForLogout(){');
   const visibility = section(index, 'function getVisibleButtons(){', 'function fitButtonTextPhone(');
   const refresh = section(index, 'function refreshButtonsForCurrentUser(){', 'function onIndexConfigApplied(');
   const guard = section(index, 'function guardNavButtonsVisible(){', 'let scheduleLayout =');
@@ -88,7 +89,12 @@ test('homepage rebinds replaced nav containers and repairs detached entry nodes'
   assert.match(guard, /hasMountedHomeButtons\(navArea, mainNavBtns/);
   assert.match(observer, /homeButtonDomObserver\.observe\(document\.body, \{ childList:true, subtree:true \}\)/);
   assert.match(observer, /syncLiveHomeNavArea\(\)/);
+  assert.match(observer, /const mounted = hasMountedHomeButtons\(liveArea, mainNavBtns, getHomeButtonLibrary\(\)\.length\)/);
+  assert.match(observer, /if\(mounted && getVisibleButtons\(\)\.length\) return/);
   assert.match(observer, /refreshButtonsForCurrentUser\(\)/);
+  assert.match(buildSource, /Newly built anchors start hidden until their permission state is/);
+  assert.match(buildSource, /navArea === document\.getElementById\('navArea'\)/);
+  assert.match(buildSource, /refreshButtonsForCurrentUser\(\)/);
 });
 
 test('permission page blocks non-admin direct opens and auth bridges', () => {
