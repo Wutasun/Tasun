@@ -11,7 +11,8 @@ test('subject headers stay centered while subject values keep the 15/20 grapheme
   assert.ok(subjectWidthStart >= 0 && subjectWidthEnd > subjectWidthStart);
   const subjectWidth = page.slice(subjectWidthStart, subjectWidthEnd);
   assert.match(subjectWidth, /const start=r990IsStartSubjectColumn\(header\),limit=.*start\?15:20/);
-  assert.match(subjectWidth, /paddingPx=\(96\/2\.54\)\*\.1/);
+  assert.match(subjectWidth, /headerPaddingPx=\(96\/2\.54\)\*\.1/);
+  assert.match(subjectWidth, /bodyPaddingPx=\(96\/2\.54\)\*\.05/);
   assert.match(subjectWidth, /widestRenderedLinePx/);
   assert.match(page, /function r1127RenderedLineMaxPx\(cell\)/);
   assert.match(subjectWidth, /r1127RenderedLineMaxPx\(cell\)/);

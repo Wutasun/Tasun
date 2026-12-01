@@ -53,14 +53,17 @@ test('current SelfHeal registration retains bounded abortable controls',()=>{
  for(const {options:o} of registrations){assert.ok(o.coolDownMs>0);assert.ok(o.maxRetry>0&&o.maxRetry<=4);assert.ok(o.abortController);assert.equal(o.noInfinitePolling,true);}
 });
 test('actual R990 BFCache pageshow handler only rebinds committed UI',()=>{
- const {c,window}=fixture();let handler,rebound=0,rendered=0,synced=0;
+ const {c,window}=fixture();let handler,rebound=0,rendered=0,synced=0,vertical=0,projected=null,aria=0;
  window.addEventListener=(type,fn)=>{assert.equal(type,'pageshow');handler=fn;};
- Object.assign(c,{scrollers:()=>({stage:{},rail:{}}),bindStage:()=>rebound++,projectGlobalPosition:()=>{},r1080EffectiveHorizontalPosition:()=>0,updateRailAria:()=>{},updateVerticalGeometry:()=>{},renderTable:()=>rendered++,authoritySync:()=>synced++});
+ const x={stage:{clientWidth:400},rail:{clientWidth:300},dataTrack:{},headerTrack:{},table:{dataset:{r823StableWidths:'200,300,500'}}};
+ const horizontalState={fullWidth:0,position:900,max:0,dragCommitPosition:0};
+ Object.assign(c,{horizontalState,scrollers:()=>x,bindStage:()=>rebound++,updateGeometry:(el,full)=>{assert.equal(el,x);assert.equal(full,1000);horizontalState.max=full-x.stage.clientWidth;},clamp:(v,min,max)=>Math.max(min,Math.min(max,v)),projectGlobalPosition:p=>{projected=p;},updateRailAria:()=>aria++,updateVerticalGeometry:()=>vertical++,renderTable:()=>rendered++,authoritySync:()=>synced++});
+ vm.runInContext(declaration(html,'r1229ResumeScrollBounds'),c);
  const start=html.indexOf('window.addEventListener("pageshow",event=>{if(event?.persisted!==true)return;try{r1122LifecycleTransition("ACTIVE","r990-pageshow-bfcache")');assert.ok(start>=0);
  const end=html.indexOf('},{passive:true});',start)+'},{passive:true});'.length;
  vm.runInContext(html.slice(start,end),c);
  const old=c.r1113BeginRenderTicket('before');c.r1122LifecycleTransition('BF_CACHE_SUSPENDED','test');handler({persisted:true});
- assert.equal(rebound,1);assert.equal(rendered,0);assert.equal(synced,0);assert.equal(c.r1113CommitRenderTicket(old),false);
+ assert.equal(rebound,1);assert.equal(horizontalState.position,600);assert.equal(horizontalState.dragCommitPosition,600);assert.equal(projected,600);assert.equal(aria,1);assert.equal(vertical,1);assert.equal(rendered,0);assert.equal(synced,0);assert.equal(c.r1113CommitRenderTicket(old),false);
  assert.equal(window.__TASUN_R1113_BFCACHE_REBIND_ONLY__.renderRequested,false);
  assert.equal(window.__TASUN_R1113_BFCACHE_REBIND_ONLY__.syncRequested,false);
 });
