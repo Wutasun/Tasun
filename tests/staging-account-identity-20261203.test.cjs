@@ -14,7 +14,7 @@ test('normalized roster and signed login agree; duplicates never grant authority
   const env={AUTH_SECRET:'synthetic-test-secret-not-used-in-any-deployment',DB:{
     prepare(sql){return {sql, args:[],bind(...args){this.args=args;return this;},async all(){
       const rows=/FROM tasun_users/i.test(sql)?users:/FROM tasun_auth/i.test(sql)?auth:[];
-      return {results:rows.filter(row=>!this.args.length||(/TRIM\(username\)/i.test(sql)?row.username.trim():row.username)===this.args[0])};
+      return {results:rows.filter(row=>!this.args.length||(/TRIM\(username,/i.test(sql)?row.username.trim():row.username)===this.args[0])};
     },async first(){return (await this.all()).results[0]||null;}};},
     async batch(statements){return Promise.all(statements.map(s=>s.all()));}
   }};
