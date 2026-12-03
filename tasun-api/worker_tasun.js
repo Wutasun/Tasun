@@ -10,7 +10,7 @@
 //   DEFAULT_PASSWORD_HASH   -> optional bootstrap hash; configure securely before seeding default users
 
 const SERVICE_VERSION = 'v5.0-r501-official-documents-textplain-sessionbridge-sync-20260607';
-const WORKER_REVISION = 'auth-roster-readonly-20261203-r1';
+const WORKER_REVISION = 'auth-roster-session-authority-20261203-r2';
 
 const STORE_KEYS = {
   navButtons: 'auth-table:navButtons',
@@ -1160,7 +1160,9 @@ async function requireSession(request, env, opts = {}) {
       return { ok: false, error: 'UNAUTH' };
     }
     const auth = await getAuth(env, username);
-    authorizedMe = { ...me, u: username, r: normalizeRole(auth?.role || user.role || 'read') };
+    // Match login authority: a removed permission record invalidates existing sessions.
+    if (!isAuthorizedLoginAccount(user, auth)) return { ok: false, error: 'UNAUTH' };
+    authorizedMe = { ...me, u: username, r: normalizeRole(auth.role || 'read') };
   }
 
   if (opts.requireAdmin && normalizeRole(authorizedMe.r) !== 'admin') {
