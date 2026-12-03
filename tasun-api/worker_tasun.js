@@ -10,7 +10,7 @@
 //   DEFAULT_PASSWORD_HASH   -> optional bootstrap hash; configure securely before seeding default users
 
 const SERVICE_VERSION = 'v5.0-r501-official-documents-textplain-sessionbridge-sync-20260607';
-const WORKER_REVISION = 'auth-roster-session-identity-20261203-r3';
+const WORKER_REVISION = 'auth-roster-session-identity-cors-20261203-r4';
 
 const STORE_KEYS = {
   navButtons: 'auth-table:navButtons',
@@ -1518,7 +1518,10 @@ function isStagingPreviewCorsOriginAllowed(origin, env) {
     const parsed = new URL(origin);
     const hostname = parsed.hostname.toLowerCase();
     const suffix = '.' + projectDomain;
-    if (parsed.protocol !== 'https:' || parsed.origin !== origin || !hostname.endsWith(suffix)) return false;
+    if (parsed.protocol !== 'https:' || parsed.origin !== origin || parsed.port) return false;
+    // The configured Staging Pages project root and its single-label previews are allowed.
+    if (hostname === projectDomain) return true;
+    if (!hostname.endsWith(suffix)) return false;
     const previewLabel = hostname.slice(0, -suffix.length);
     return Boolean(previewLabel) && !previewLabel.includes('.');
   } catch (_) {
