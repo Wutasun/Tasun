@@ -10,6 +10,7 @@
 //   DEFAULT_PASSWORD_HASH   -> optional bootstrap hash; configure securely before seeding default users
 
 const SERVICE_VERSION = 'v5.0-r501-official-documents-textplain-sessionbridge-sync-20260607';
+const WORKER_REVISION = 'auth-roster-readonly-20261203-r1';
 
 const STORE_KEYS = {
   navButtons: 'auth-table:navButtons',
@@ -38,7 +39,14 @@ export default {
 
     try {
       if (path === '/api/tasun/health') {
-        return json({ ok: true, service: 'tasun-worker', version: SERVICE_VERSION, autoVersionRelease: true, releaseEndpoint: '/api/tasun/release-version', workflow: String(env.GITHUB_WORKFLOW_FILE || 'release-version.yml'), repo: String((env.GITHUB_OWNER || 'Wutasun') + '/' + (env.GITHUB_REPO || 'Tasun')), ts: Date.now() }, 200, cors);
+        return json({ ok: true, service: 'tasun-worker', version: SERVICE_VERSION, workerRevision: WORKER_REVISION, autoVersionRelease: true, releaseEndpoint: '/api/tasun/release-version', workflow: String(env.GITHUB_WORKFLOW_FILE || 'release-version.yml'), repo: String((env.GITHUB_OWNER || 'Wutasun') + '/' + (env.GITHUB_REPO || 'Tasun')), ts: Date.now() }, 200, cors);
+      }
+
+      // Public auth snapshot (no secrets)
+      if (path === '/api/auth/public') {
+        if (request.method !== 'GET') return json({ ok: false, error: 'METHOD' }, 405, cors);
+        const data = await buildAuthTableData(env);
+        return json({ ok: true, data }, 200, cors);
       }
 
       // r86：正式同步端點先自動確認 D1 基本表存在，避免 GitHub Pages 前端正常但雲端 read/merge 失敗。
@@ -77,13 +85,6 @@ export default {
           status: 200,
           headers: Object.assign({ 'content-type': 'application/json; charset=utf-8', 'set-cookie': cookieValue('tasun_session_v4', '', { maxAge: 0 }) }, cors)
         });
-      }
-
-      // Public auth snapshot (no secrets)
-      if (path === '/api/auth/public') {
-        if (request.method !== 'GET') return json({ ok: false, error: 'METHOD' }, 405, cors);
-        const data = await buildAuthTableData(env);
-        return json({ ok: true, data }, 200, cors);
       }
 
       // Full auth snapshot: Access session OR bearer token
