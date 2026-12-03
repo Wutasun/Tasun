@@ -33,7 +33,7 @@ test('homepage consumes the public permission and navigation snapshot', () => {
   assert.match(index, /const CLOUD_KEYS = \[AUTH_KEY, NAV_KEY, ROUTE_KEY\]/);
 });
 
-test('homepage entries use only explicit permission-matrix grants', () => {
+test('homepage entries use admin default and explicit non-admin permission-matrix grants', () => {
   const matrixReader = section(index, 'function getPermFromMatrix(', 'function scheduleCloudSave(');
   const navGuard = section(index, 'function refreshButtonsForCurrentUser(){', 'function onIndexConfigApplied(');
   const pageConstants = section(index, 'const PERM_MATRIX_KEY = C.PERM_MATRIX_KEY;', 'const BACKUP_RING_KEY = C.BACKUP_RING_KEY;');
@@ -43,7 +43,8 @@ test('homepage entries use only explicit permission-matrix grants', () => {
 
   assert.match(matrixReader, /Object\.keys\(users\)\.find/);
   assert.match(matrixReader, /explicitPermissionValue\(pagePermissions\[btnId\]\)/);
-  assert.match(navGuard, /shouldShow = isAuth && level === 'admin'/);
+  assert.match(navGuard, /shouldShow = level === 'admin'/);
+  assert.match(navGuard, /if\(!isAuth && level !== 'admin'\)/);
   assert.match(navGuard, /shouldShow = permissionIndex >= 0 && matrixPermission === true/);
   assert.doesNotMatch(navGuard, /getPermissionFromAuthRow|rolePermission/);
 });
@@ -109,4 +110,25 @@ test('permission page blocks non-admin direct opens and auth bridges', () => {
   assert.doesNotMatch(guard, /clearAuth\(\)/);
   assert.match(permissions, /repair:function\(\)\{var s=readSession\(\);if\(s&&trusted\(s\)\)\{if\(String\(s\.role\|\|s\.level\|\|""\)\.toLowerCase\(\)==="admin"\)allow\(s\);else denyAdminOnly\(s\)\}/);
   assert.match(permissions, /BRIDGE_LOGIN__=function\(\)\{var s=readSession\(\);return !!\(s&&trusted\(s\)&&String\(s\.role\|\|s\.level\|\|""\)\.toLowerCase\(\)==="admin"&&allow\(s\)\)\}/);
+});
+
+test('admin sees all five entries; write/read remain fail-closed by matrix', () => {
+  const refresh = section(index, 'function refreshButtonsForCurrentUser(){', 'function onIndexConfigApplied(');
+  const sources = ['metro','zhending','auth','engdb','cloud'];
+  const permissionNav = ['metro','engdb','zhending','cloud'].map(sourceId=>({sourceId}));
+  function run(level, grants) {
+    const buttons = sources.map(sourceId=>({dataset:{sourceId},style:{},setAttribute(){},removeAttribute(){}}));
+    const configs = sources.map(sourceId=>({sourceId,label:sourceId,href:sourceId}));
+    const names = ['CURRENT_USER','syncLiveHomeNavArea','repairHomeButtonDOM','userKey','loadPermMatrixSafe','AUTHORITY_PERMISSION_NAV','getDefaultHomePermissionNav','mainNavBtns','BTN_CONFIGS','PAGE_FILE','getPermFromMatrix','resolveHref','ROUTES','hrefToDom','scheduleAll'];
+    const values = [{username:'qa',level},()=>({isConnected:true}),()=>false,x=>x,()=>grants,permissionNav,()=>permissionNav,buttons,configs,'index.html',(pm,u,p,k)=>pm[k],cfg=>cfg.href,{},x=>x,()=>{}];
+    new Function(...names,refresh+';refreshButtonsForCurrentUser();')(...values);
+    return sources.filter((_,i)=>!buttons[i].hidden && buttons[i].style.display==='flex');
+  }
+  assert.deepEqual(run('admin',{}),sources);
+  assert.deepEqual(run('admin',{btn1:false,btn2:false,btn3:false,btn4:false}),sources);
+  for (const role of ['write','read']) {
+    assert.deepEqual(run(role,{}),[]);
+    assert.deepEqual(run(role,{btn1:true,btn2:false,btn3:false,btn4:false}),['metro']);
+    assert.deepEqual(run(role,{btn1:false,btn2:true,btn3:false,btn4:true}),['engdb','cloud']);
+  }
 });
