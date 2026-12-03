@@ -134,3 +134,42 @@ test('supervisor subject lists have no nested inset, preserve item order and lea
   assert.match(page,/if\(field==="主旨"\)list\.dataset\.r1230SubjectList="1"/);
   assert.match(page,/r1230VerifySupervisorSubjectList\(td\)/);
 });
+
+test('isolated R939 formatter uses the explicit main core bridge for supervisor subject helpers', () => {
+  const start=page.indexOf('function r1226IsDash(');
+  const end=page.indexOf('\n',page.indexOf('function r1226ApplyListLayout(',start));
+  const main=vm.createContext({});
+  vm.runInContext('(function(){'+page.slice(start,end)+';this.bridge=Object.freeze({isSupervisorSubjectList:r1230IsSupervisorSubjectList,verifySupervisorSubjectList:r1230VerifySupervisorSubjectList,listReserveEm:r1226ListReserveEm,applyListLayout:r1226ApplyListLayout});}).call(this);',main);
+  assert.match(page,/isSupervisorSubjectList:r1230IsSupervisorSubjectList,verifySupervisorSubjectList:r1230VerifySupervisorSubjectList/);
+  const marker='<script id="tasun-r939-all-table-cell-display-single-authority">';
+  const scriptStart=page.indexOf(marker)+marker.length,scriptEnd=page.indexOf('</script>',scriptStart);
+  assert.ok(scriptStart>=marker.length&&scriptEnd>scriptStart);
+  const script=page.slice(scriptStart,scriptEnd);
+  assert.doesNotMatch(script, /\br1230(?:IsSupervisorSubjectList|VerifySupervisorSubjectList)\(/);
+  const window={__TASUN_DETAIL_CORE_BRIDGE__:{...main.bridge,heavyLaneSchedule:()=>1,heavyLaneCancel:()=>true,heavyLanePriorities:{P4:4}}};
+  const context=vm.createContext({window,document:{readyState:'loading',addEventListener(){}},console});
+  vm.runInContext(script,context);
+  const style=()=>{const props=new Map();return {setProperty:(k,v)=>props.set(k,v),getPropertyValue:k=>props.get(k)||''};};
+  const list={dataset:{r1230SubjectList:'1'},style:style(),children:[],closest:()=>null,matches:selector=>selector==='ol.r908SupervisorAlignedList'};
+  const cell={tagName:'TD',dataset:{},querySelectorAll:()=>[list]};
+  assert.equal(window.__TASUN_R945_CELL_DISPLAY_AUTHORITY__.applyTextInsets(cell),true);
+  assert.equal(list.style.getPropertyValue('padding-left'),'0px');
+  assert.equal(list.style.getPropertyValue('padding-inline-start'),'0px');
+});
+
+for(const mode of ['row throws','commit throws','scheduler rejects','success'])test('cooperative startup render settles: '+mode,async()=>{
+  const start=page.indexOf('const R1103_RENDER_BUDGET_MS=R1113_RENDER_BUDGET_MS;');
+  const end=page.indexOf('async function r1103WaitForCurrentRender(',start);
+  assert.ok(start>=0&&end>start);
+  let queued,aborted='',cleared=0;
+  const window={__TASUN_R710_TABLE_RENDER_ACTIVE__:true};
+  const context=vm.createContext({window,document:{body:{removeAttribute(){}}},R1113_RENDER_BUDGET_MS:4,R1113_PRIORITY:{P2:2},r710RenderToken:1,r1113HeavyLaneCancel:()=>true,r1113CanCommitRender:()=>true,r1113HeavyLaneSchedule:(_owner,_p,_reason,_budget,fn)=>{if(mode==='scheduler rejects')return 0;queued=fn;return 1;},r710AppendRenderedRow:()=>{if(mode==='row throws')throw Error('synthetic row error');}});
+  vm.runInContext(page.slice(start,end)+';this.pendingRender=()=>r1103RenderState;',context);
+  const ok=context.r1103ScheduleCooperativeRows([{}],{replaceChildren(){cleared++;}},[],[],1,()=>{if(mode==='commit throws')throw Error('synthetic commit error');window.__TASUN_R710_TABLE_RENDER_ACTIVE__=false;window.__TASUN_R710_TABLE_RENDER_COMPLETE__=true;return true;},'startup',{},code=>{aborted=code;});
+  if(mode==='scheduler rejects'){assert.equal(ok,false);assert.equal(context.pendingRender(),null);assert.equal(aborted,'cooperative-start-schedule-rejected');return;}
+  const pending=context.pendingRender();assert.ok(pending);queued();
+  assert.equal(await pending.completion,mode==='success');
+  assert.equal(context.pendingRender(),null);
+  assert.equal(window.__TASUN_R710_TABLE_RENDER_ACTIVE__,false);
+  if(mode!=='success'){assert.equal(aborted,'cooperative-render-exception');assert.equal(cleared,1);assert.equal(window.__TASUN_R710_TABLE_RENDER_COMPLETE__,false);assert.match(window.__TASUN_R1103_COOPERATIVE_RENDER_ERROR__.message,/synthetic/);}
+});
