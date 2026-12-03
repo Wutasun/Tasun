@@ -173,3 +173,23 @@ for(const mode of ['row throws','commit throws','scheduler rejects','success'])t
   assert.equal(window.__TASUN_R710_TABLE_RENDER_ACTIVE__,false);
   if(mode!=='success'){assert.equal(aborted,'cooperative-render-exception');assert.equal(cleared,1);assert.equal(window.__TASUN_R710_TABLE_RENDER_COMPLETE__,false);assert.match(window.__TASUN_R1103_COOPERATIVE_RENDER_ERROR__.message,/synthetic/);}
 });
+
+
+test('notes use canonical intrinsic width and visible projection remeasurement', () => {
+  const from=page.indexOf('function r993ExactTargetDataWidthPx('),to=page.indexOf('\nfunction r994CompactHeaderFloorPx(',from);
+  assert.ok(from>=0&&to>from);
+  const header={dataset:{},text:'備註'},cell={text:'檢送修正圖說及相關文件',querySelector:()=>null};
+  const context=vm.createContext({
+    r990WidthFieldLabel:()=> '備註',r1226IsIncomingFile:()=>false,r1226IsDateDeadline:()=>false,
+    R828_REGULAR_WIDTH_CAP_CHARS:15,r757TextLines:v=>String(v).split('\n'),r990CellDisplayTextWithBreaks:v=>v.text,
+    r990ChunkDisplayLine:(v,n)=>Array.from({length:Math.ceil(v.length/n)},(_,i)=>v.slice(i*n,(i+1)*n)),
+    r993MeasureTextPx:(_c,v)=>measureWidth(v),r1012MeasureFinalProjectionTextPx:(_c,v)=>measureWidth(v),
+    r840IsDocNoLabel:()=>false,r1127RenderedLineMaxPx:c=>c===cell?130:20,r1127SubjectCapacityFloorPx:()=>0
+  });
+  vm.runInContext(page.slice(from,to),context);
+  assert.equal(context.r993ExactTargetDataWidthPx(header,[cell],16),Math.ceil(130+96/2.54*.1+3));
+  assert.equal(context.r993ExactTargetDataWidthPx(header,[],16),28);
+  assert.match(page,/rawPx=\(subject\|\|r990WidthFieldLabel\(header\)==="備註"/);
+  assert.match(page,/measureVisibleDocumentColumn:[^\n]+if\(label!=="備註"&&label!=="主旨"/);
+  assert.match(page,/subjectFloors=cells\.map\([^\n]+if\(label!=="備註"&&label!=="主旨"/);
+});
