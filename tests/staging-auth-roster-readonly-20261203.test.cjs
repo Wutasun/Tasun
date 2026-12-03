@@ -39,5 +39,5 @@ test('health reports revision without touching D1', async () => {
   const worker = await loadWorker();
   const response = await worker.fetch(new Request('https://example.invalid/api/tasun/health'), {});
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).workerRevision, 'auth-roster-readonly-20261203-r1');
+  assert.equal((await response.json()).workerRevision, 'auth-roster-session-authority-20261203-r2');
 });
