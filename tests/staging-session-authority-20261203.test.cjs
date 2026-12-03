@@ -14,9 +14,9 @@ test('signed session follows current D1 authority and fails closed after revocat
   let authority = {username, role:'admin', btn1:1, btn2:1, btn3:1, btn4:1, btn5:1};
   const env = {AUTH_SECRET:'synthetic-test-secret-not-used-in-any-deployment', DB:{
     prepare(sql) {
-      return {bind(){return this;}, async first(){
-        if (/FROM tasun_users/i.test(sql)) return user;
-        if (/FROM tasun_auth/i.test(sql)) return authority;
+      return {bind(){return this;}, async all(){
+        if (/FROM tasun_users/i.test(sql)) return {results:[user]};
+        if (/FROM tasun_auth/i.test(sql)) return {results:authority?[authority]:[]};
         throw new Error('Unexpected query');
       }};
     },
