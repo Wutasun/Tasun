@@ -223,3 +223,33 @@ for (const filename of ['汐東收發文明細表.html','汐東收發文登錄�
     assert.doesNotMatch(html,/R715_NO_DELETE_FIELDS=new Set\(\["版本"/);
   });
 }
+
+
+test('extension markers are derived per active stage and preserve source notes',()=>{
+  const begin=page.indexOf('function r1234HasExtension('),end=page.indexOf('function r820DetailCellDisplayValue(',begin);
+  assert.ok(begin>=0&&end>begin);
+  const ctx=vm.createContext({r706Text:v=>String(v??'').trim()});
+  vm.runInContext(page.slice(begin,end),ctx);
+  const row={'展延日期':'2026-12-20','備註':'原備註'};
+  assert.equal(ctx.r1234ExtensionNote(row,row['備註']),'原備註；展延');
+  assert.equal(row['備註'],'原備註');
+  assert.equal(ctx.r1234ExtensionNote(row,'原備註；展延'),'原備註；展延');
+  assert.equal(ctx.r1234ExtensionNote({'展延日期(統包)':'2026-12-20'},''),'展延');
+  for(const obj of [{},{'展延日期':'—'},{'展延日期':'2026-12-20',deleted:true}])assert.equal(ctx.r1234ExtensionNote(obj,'原備註'),'原備註');
+  const props={};const host={style:{setProperty:(k,v)=>props[k]=v},querySelectorAll:()=>[]};
+  ctx.r1234ExtensionStyle(host,row);assert.equal(props.color,'#d32f2f');assert.equal(props['font-weight'],'700');
+  assert.match(page,/r1234ExtensionStyle\(item,entry\)/);
+});
+
+test('register rebuild retains same-parent supervisor drafts and add button follows cards',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'..','汐東收發文登錄表.html'),'utf8');
+  assert.match(html,/if\(type===R706_STAGE_SUPERVISOR&&form.dataset.r706StageType===R706_STAGE_SUPERVISOR&&previousSource===oldSource\)preserve\[R908_SUPERVISOR_REPLIES_FIELD\]=r908CollectSupervisorReplyEntries\(form\)/);
+  assert.match(html,/editor.insertBefore\(card,add\);editor.dispatchEvent/);
+});
+
+test('durable edit reveal preempts stale interaction work and captures fresh projection before background sync',()=>{
+  const begin=page.indexOf('async function saveEdit(){'),end=page.indexOf('\n}',begin);
+  const save=page.slice(begin,end);
+  const preempt=save.indexOf('r1234-edit-save-preempt'),revision=save.indexOf('r1113BumpProjectionRevision("r1234-edit-save-visible-commit")'),reveal=save.indexOf('r1102ScheduleInteractionRender("r1116-edit-save-reveal",candidateDoc,0,r1136CaptureInteractionProjection'),sync=save.indexOf('r1111ScheduleEditSaveBackground(candidate,candidateDoc,sessionOk)');
+  assert.ok(preempt>=0&&revision>preempt&&reveal>revision&&sync>reveal);
+});
