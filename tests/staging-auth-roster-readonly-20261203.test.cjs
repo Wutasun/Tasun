@@ -39,5 +39,24 @@ test('health reports revision without touching D1', async () => {
   const worker = await loadWorker();
   const response = await worker.fetch(new Request('https://example.invalid/api/tasun/health'), {});
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).workerRevision, 'auth-roster-session-identity-20261203-r3');
+  assert.equal((await response.json()).workerRevision, 'auth-roster-session-identity-cors-20261203-r4');
+});
+
+test('Staging Pages root and single-label preview pass CORS; unrelated origins do not', async () => {
+  const worker = await loadWorker();
+  const domain = 'tasun-g3-pr104-preview.pages.dev';
+  const env = {STAGING_PREVIEW_CORS_PROJECT_DOMAIN:domain};
+  for (const origin of ['https://'+domain, 'https://qa.'+domain]) {
+    for (const method of ['GET','OPTIONS']) {
+      const response = await worker.fetch(new Request('https://example.invalid/api/tasun/health',{method,headers:{Origin:origin}}),env);
+      assert.equal(response.headers.get('Access-Control-Allow-Origin'),origin);
+    }
+  }
+  for (const origin of ['http://'+domain,'https://'+domain+':8443','https://'+domain+'.example.invalid','https://a.b.'+domain,'https://unrelated.pages.dev']) {
+    const response = await worker.fetch(new Request('https://example.invalid/api/tasun/health',{headers:{Origin:origin}}),env);
+    assert.notEqual(response.headers.get('Access-Control-Allow-Origin'),origin);
+  }
+  const origin='https://'+domain;
+  const productionLike = await worker.fetch(new Request('https://example.invalid/api/tasun/health',{headers:{Origin:origin}}),{});
+  assert.notEqual(productionLike.headers.get('Access-Control-Allow-Origin'),origin);
 });
