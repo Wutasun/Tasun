@@ -217,6 +217,9 @@ for (const filename of ['汐東收發文明細表.html','汐東收發文登錄�
     assert.deepEqual(Array.from(ctx.r802ImportStageFields('監造回覆',old.length+1,['上階文號',...old])),['上階文號',...old]);
     assert.deepEqual(Array.from(ctx.r802ImportStageFields('監造回覆',names.length+1,['上階文號',...names])),['上階文號',...names]);
     assert.match(html,/if\(field==="版本"&&\(entry\[field\]===undefined\|\|entry\[field\]===null\)\)return/);
-    assert.match(html,/allowDelete:r715FieldKey\(name\)==="版本"\?false/);
+    assert.match(html,/allowDelete:r715FieldKey\(name\)==="版本"&&opts.stageType===R706_STAGE_SUPERVISOR\?false/);
+    assert.match(html,/if\(r715FieldKey\(field\)==="版本"&&stageType===R706_STAGE_SUPERVISOR\)return r1233SupervisorVersionOptions\(\)/);
+    assert.match(html,/stageType:R706_STAGE_SUPERVISOR,prefix:prefix\+index/);
+    assert.doesNotMatch(html,/R715_NO_DELETE_FIELDS=new Set\(\["版本"/);
   });
 }
