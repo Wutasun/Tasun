@@ -193,3 +193,30 @@ test('notes use canonical intrinsic width and visible projection remeasurement',
   assert.match(page,/measureVisibleDocumentColumn:[^\n]+if\(label!=="備註"&&label!=="主旨"/);
   assert.match(page,/subjectFloors=cells\.map\([^\n]+if\(label!=="備註"&&label!=="主旨"/);
 });
+
+
+for (const filename of ['汐東收發文明細表.html','汐東收發文登錄表.html']) {
+  test(filename+' supervisor version is optional, ordered, deduplicated and legacy-import safe',()=>{
+    const html=fs.readFileSync(path.join(__dirname,'..',filename),'utf8');
+    const fields=html.match(/const R706_SUPERVISOR_FIELDS=([^;]+);/)[1];
+    const ctx=vm.createContext({
+      R901_REPLY_UNIT_FIELD:'回覆單位',R846_SUPERVISOR_ISSUE_DATE_FIELD:'發文日期',R902_CONTRACTOR_EXTENSION_DATE_FIELD:'展延日期',
+      R798_CONTRACTOR_REPLY_DUE_FIELD:'回覆期限',R798_CONTRACTOR_REPLY_DAYS_FIELD:'距今天數',R806_PARENT_DOCS_FIELD:'上階文號',
+      R706_STAGE_SUPERVISOR:'監造回覆',R706_STAGE_CONTRACTOR:'統包回覆',r706Text:v=>String(v??'').trim(),r715ValueKey:v=>v.toLowerCase(),
+      r706ActiveRows:()=>[{stages:[{ '階段類型':'監造回覆',entries:[{'版本':' A版 '},{'版本':'a版'},{'版本':'B版'},{'版本':'—'},{'版本':'C版',deleted:true},{}]},{'階段類型':'統包回覆',entries:[{'版本':'X版'}]}]}],
+      r706ActiveStages:r=>r.stages,r908SupervisorReplies:s=>s.entries.filter(e=>!e.deleted)
+    });
+    vm.runInContext('const R706_SUPERVISOR_FIELDS='+fields+';this.fields=R706_SUPERVISOR_FIELDS;',ctx);
+    const names=Array.from(ctx.fields);assert.equal(names[names.indexOf('主旨')+1],'版本');
+    const begin=html.indexOf('function r1233SupervisorVersionOptions('),end=html.indexOf('\nfunction r844FieldOptionValues(',begin);
+    vm.runInContext(html.slice(begin,end),ctx);assert.deepEqual(Array.from(ctx.r1233SupervisorVersionOptions()),['A版','B版']);
+    const importStart=html.indexOf('function r802ImportStageFields('),importEnd=html.indexOf('\n}',importStart);
+    const importSource=html.slice(importStart,html.indexOf('\n',importStart)).endsWith('}')?html.slice(importStart,html.indexOf('\n',importStart)):html.slice(importStart,importEnd+2);
+    vm.runInContext(importSource,ctx);
+    const old=names.filter(f=>f!=='版本');
+    assert.deepEqual(Array.from(ctx.r802ImportStageFields('監造回覆',old.length+1,['上階文號',...old])),['上階文號',...old]);
+    assert.deepEqual(Array.from(ctx.r802ImportStageFields('監造回覆',names.length+1,['上階文號',...names])),['上階文號',...names]);
+    assert.match(html,/if\(field==="版本"&&\(entry\[field\]===undefined\|\|entry\[field\]===null\)\)return/);
+    assert.match(html,/allowDelete:r715FieldKey\(name\)==="版本"\?false/);
+  });
+}
