@@ -10,7 +10,7 @@
 //   DEFAULT_PASSWORD_HASH   -> optional bootstrap hash; configure securely before seeding default users
 
 const SERVICE_VERSION = 'v5.0-r501-official-documents-textplain-sessionbridge-sync-20260607';
-const WORKER_REVISION = 'auth-roster-session-authority-20261203-r2';
+const WORKER_REVISION = 'auth-roster-session-identity-20261203-r3';
 
 const STORE_KEYS = {
   navButtons: 'auth-table:navButtons',
@@ -175,6 +175,7 @@ export default {
         const row = body.row || {};
         const username = norm(row.username || row.user || row.name);
         if (!username) return json({ ok: false, error: 'BAD_INPUT' }, 400, cors);
+        await assertCanonicalWritableUsername(env, username);
         const updatedAt = Date.now();
         const role = normalizeRole(row.role || 'read');
         const flags = normalizeBtnFlags(row, role);
@@ -206,6 +207,7 @@ export default {
         const role = normalizeRole(row.role || 'read');
         const enabled = row.enabled === 0 ? 0 : 1;
         if (!username) return json({ ok: false, error: 'BAD_INPUT' }, 400, cors);
+        await assertCanonicalWritableUsername(env, username);
         if (!passHash && password) passHash = await sha256Hex(password);
         if (!passHash) {
           const old = await getUser(env, username);
@@ -494,6 +496,36 @@ function isAuthorizedLoginAccount(user, authRow) {
   return Boolean(user && authRow && Number(user.enabled ?? 0) === 1);
 }
 
+// Preserve case; normalize surrounding whitespace exactly as norm() does.
+const USERNAME_SQL = 'TRIM(username, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))';
+function groupUsernameRows(rows) {
+  const map = new Map();
+  for (const row of rows || []) {
+    const key = norm(row.username);
+    if (!key) continue;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(row);
+  }
+  return map;
+}
+function uniqueUsernameRow(rows, username) {
+  const matches = (rows || []).filter(row => norm(row.username) === username);
+  return matches.length === 1 ? matches[0] : null;
+}
+async function assertCanonicalWritableUsername(env, username) {
+  // Do not silently create a second identity or rewrite a legacy primary key.
+  const [users, auth] = await env.DB.batch([
+    env.DB.prepare(`SELECT username FROM tasun_users WHERE ${USERNAME_SQL}=?`).bind(username),
+    env.DB.prepare(`SELECT username FROM tasun_auth WHERE ${USERNAME_SQL}=?`).bind(username)
+  ]);
+  for (const result of [users, auth]) {
+    const rows = result.results || [];
+    if (rows.length > 1 || rows.some(row => String(row.username) !== username)) {
+      throw Object.assign(new Error('ACCOUNT_IDENTITY_REVIEW_REQUIRED'), {status:409, code:'ACCOUNT_IDENTITY_REVIEW_REQUIRED'});
+    }
+  }
+}
+
 async function buildAuthTableData(env) {
   // Read the complete authority snapshot in one D1 round trip so cold Worker
   // starts do not spend the frontend's timeout waiting on serial queries.
@@ -525,25 +557,28 @@ async function buildAuthTableData(env) {
     }
   };
 
-  const authMap = new Map((authRs.results || []).map(r => [String(r.username), r]));
-  const userMap = new Map((usersRs.results || []).map(r => [String(r.username), r]));
+  const authMap = groupUsernameRows(authRs.results);
+  const userMap = groupUsernameRows(usersRs.results);
   const names = Array.from(new Set([...authMap.keys(), ...userMap.keys()]))
     // Revoked users stay in D1 for audit and reseed protection, but do not re-enter
     // the editable snapshot unless an administrator explicitly re-adds them.
     .filter(username => {
-      const user = userMap.get(username);
-      const auth = authMap.get(username);
-      return !(user && Number(user.enabled ?? 1) === 0 && !auth);
+      const users = userMap.get(username) || [];
+      const auth = authMap.get(username) || [];
+      return !(users.length === 1 && Number(users[0].enabled ?? 1) === 0 && auth.length === 0);
     })
     .sort((a, b) => a.localeCompare(b));
 
   const auth = names.map(username => {
-    const u = userMap.get(username) || null;
-    const a = authMap.get(username) || null;
+    const users = userMap.get(username) || [];
+    const authorities = authMap.get(username) || [];
+    const ambiguous = users.length > 1 || authorities.length > 1;
+    const u = ambiguous ? null : users[0] || null;
+    const a = ambiguous ? null : authorities[0] || null;
     const row = {
       user: username,
       name: username,
-      role: normalizeRole(a?.role || u?.role || 'read'),
+      role: ambiguous ? 'read' : normalizeRole(a?.role || u?.role || 'read'),
       enabled: isAuthorizedLoginAccount(u, a) ? 1 : 0,
       btn1: Number(a?.btn1 || 0),
       btn2: Number(a?.btn2 || 0),
@@ -580,6 +615,12 @@ async function saveAuthTableData(env, payload) {
     SELECT username, role, btn1, btn2, btn3, btn4, btn5, updatedAt
     FROM tasun_auth
   `).all();
+  // Full-snapshot writes must not rename, delete, or merge legacy identities.
+  for (const row of [...(currentUsers.results || []), ...(currentAuth.results || [])]) {
+    if (!norm(row.username) || String(row.username) !== norm(row.username)) {
+      throw Object.assign(new Error('ACCOUNT_IDENTITY_REVIEW_REQUIRED'), {status:409, code:'ACCOUNT_IDENTITY_REVIEW_REQUIRED'});
+    }
+  }
   const userMap = new Map((currentUsers.results || []).map(r => [String(r.username), r]));
   const authMap = new Map((currentAuth.results || []).map(r => [String(r.username), r]));
   const submittedUsernames = new Set();
@@ -1129,19 +1170,23 @@ function hydrateRow(r) {
 }
 
 async function getUser(env, username) {
-  return await env.DB.prepare(`
+  const key = norm(username);
+  const result = await env.DB.prepare(`
     SELECT username, pass_hash, role, enabled, createdAt, updatedAt
     FROM tasun_users
-    WHERE username=?
-  `).bind(username).first();
+    WHERE ${USERNAME_SQL}=?
+  `).bind(key).all();
+  return uniqueUsernameRow(result.results, key);
 }
 
 async function getAuth(env, username) {
-  return await env.DB.prepare(`
+  const key = norm(username);
+  const result = await env.DB.prepare(`
     SELECT username, role, btn1, btn2, btn3, btn4, btn5, updatedAt
     FROM tasun_auth
-    WHERE username=?
-  `).bind(username).first();
+    WHERE ${USERNAME_SQL}=?
+  `).bind(key).all();
+  return uniqueUsernameRow(result.results, key);
 }
 
 async function requireSession(request, env, opts = {}) {
