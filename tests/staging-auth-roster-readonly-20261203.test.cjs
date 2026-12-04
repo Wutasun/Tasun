@@ -39,7 +39,7 @@ test('health reports revision without touching D1', async () => {
   const worker = await loadWorker();
   const response = await worker.fetch(new Request('https://example.invalid/api/tasun/health'), {});
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).workerRevision, 'auth-roster-session-identity-cors-releaseguard-20261204-r5');
+  assert.equal((await response.json()).workerRevision, 'auth-roster-session-identity-cors-releaseguard-20261204-r6');
 });
 
 test('Staging Pages root and single-label preview pass CORS; unrelated origins do not', async () => {
@@ -79,4 +79,25 @@ test('Staging release is denied before any database or external dispatch access'
   }
   const health = await worker.fetch(new Request('https://example.invalid/api/tasun/health'),{});
   assert.equal((await health.json()).autoVersionRelease,true);
+});
+
+test('legacy aliases require unique active identity across raw users and authorities', async()=>{
+ const worker=await loadWorker();
+ const make=async(users,auth,keys)=>{
+  const matrix={users:Object.fromEntries(keys.map(k=>[k,{'index.html':{btn1:true}}]))};
+  const env={DB:{prepare(sql){return {sql,bind(){return this;}};},async batch(){return [users,auth,[],[],[],[{json:JSON.stringify(matrix)}],[],[]].map(results=>({results}));}}};
+  const response=await worker.fetch(new Request('https://example.invalid/api/auth/public'),env);
+  assert.equal(response.status,200);
+  return (await response.json()).data.legacyMatrixAliases;
+ };
+ const u=(username,enabled=1)=>({username,enabled});
+ const a=username=>({username,role:'write'});
+ assert.deepEqual(await make([u('Example')],[a('Example')],['example']),[{name:'Example',key:'example'}]);
+ assert.deepEqual(await make([u('Example'),u('example',0)],[a('Example')],['example']),[]);
+ assert.deepEqual(await make([u('Example')],[a('Example'),a('example')],['example']),[]);
+ assert.deepEqual(await make([u('Example'),u(' Example ')],[a('Example')],['example']),[]);
+ assert.deepEqual(await make([u('Example',0)],[a('Example')],['example']),[]);
+ assert.deepEqual(await make([u('Example')],[],['example']),[]);
+ assert.deepEqual(await make([u('Example')],[a('Example')],['example','EXAMPLE']),[]);
+ assert.deepEqual(await make([u('Example')],[a('Example')],['Example']),[]);
 });
