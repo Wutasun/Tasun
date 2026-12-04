@@ -222,3 +222,22 @@ test('username menu preserves option nodes during identical authority refresh an
   const mode=section(index,'function applyUsernamePickerMode(){','const CLOUD_RES_URL');
   assert.match(mode,/if\(useNativeTouch\)\{\s*usernameMenu\.classList\.remove\('open'\)/);
 });
+
+test('native username control avoids vertical clipping and retains stable options',()=>{
+ const css=section(index,'#loginOverlay #usernameWrap.native-touch > #username{','#loginOverlay #usernameWrap.native-touch > #usernameDisplay{');
+ assert.match(css,/padding:0 clamp\(42px,4vw,54px\) 0 clamp\(14px,1.25vw,20px\)!important/);
+ assert.match(css,/line-height:normal!important/);
+ const mode=section(index,'function isTouchPickerPreferred(){','function applyUsernamePickerMode(){');
+ const run=(touch,fine,coarse)=>new Function('window','navigator',mode+';return isTouchPickerPreferred();')({matchMedia:q=>({matches:q==='(pointer: fine)'?fine:coarse})},{maxTouchPoints:touch?1:0});
+ assert.equal(run(true,true,false),false);
+ assert.equal(run(true,false,true),true);
+ assert.equal(run(false,true,false),false);
+ const populate=section(index,'function populateUserSelect(){','(function patchLocalStorageOnce(){');
+ const existing=[{value:'',disabled:true},{value:'wu',textContent:'wu',disabled:false}];
+ let clears=0,refreshes=0;
+ const select={value:'wu',options:existing,set innerHTML(v){clears++;}};
+ new Function('repairKnownAuthSecrets','loadAuthTable','LEGACY_BUTTON_KEYS','usernameSel','usernameDisplay','authTableAuthorityReady','refreshUsernamePicker','AUTH_TABLE',populate+';populateUserSelect();')(()=>{},()=>[{username:'wu',enabled:1}],[],select,{},true,()=>refreshes++,[]);
+ assert.equal(clears,0);
+ assert.equal(refreshes,1);
+ assert.equal(select.value,'wu');
+});
