@@ -1814,6 +1814,9 @@ body:not(.locked) #loginOverlay{display:none!important;}
 #loginOverlay .select-menu{
   max-height:min(280px,38vh)!important;
   overflow:auto!important;
+  overscroll-behavior:contain!important;
+  touch-action:pan-y!important;
+  pointer-events:auto!important;
 }
 /* R735：使用者選擇器顯示權威。桌機只顯示自訂顯示框；觸控裝置只顯示原生 select。 */
 #loginOverlay #usernameWrap:not(.native-touch) > #username{
@@ -1842,6 +1845,9 @@ body:not(.locked) #loginOverlay{display:none!important;}
   color:rgba(88,52,22,.98)!important;
   -webkit-text-fill-color:rgba(88,52,22,.98)!important;
   text-indent:0!important;
+  padding:0 clamp(42px,4vw,54px) 0 clamp(14px,1.25vw,20px)!important;
+  line-height:normal!important;
+  text-align:left!important;
 }
 #loginOverlay #usernameWrap.native-touch > #usernameDisplay{
   display:none!important;
@@ -2071,7 +2077,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
 
 
 
-  <a class="login-cloud-btn" id="loginCloudBtn" href="https://www.dropbox.com/home?_tk=web_left_nav_bar&di=left_nav" target="_blank" rel="noopener noreferrer">雲端檔案</a>
+  <!-- Cloud files are available only through the permission-controlled homepage navigation. -->
 
   <div class="boot-cover" id="bootCover" hidden aria-hidden="true">
     <div class="boot-cover-card">
@@ -2469,6 +2475,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
       const LEGACY_BUTTON_KEYS = ['btn1','btn2','btn3','btn4','btn5'];
       const DEFAULT_HOME_PERMISSION_SOURCE_ORDER = ['metro','engdb','zhending','cloud'];
       let AUTHORITY_PERMISSION_NAV = null;
+      let AUTHORITY_HOME_MATRIX = null;
 
       const bootCover    = document.getElementById('bootCover');
       const loginOverlay = $('#loginOverlay');
@@ -2518,7 +2525,8 @@ body:not(.locked) #loginOverlay{display:none!important;}
         try{
           const hasTouch = ('ontouchstart' in window) || ((navigator.maxTouchPoints || 0) > 0) || ((navigator.msMaxTouchPoints || 0) > 0);
           const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-          return !!(hasTouch || coarse);
+          const fine = !!(window.matchMedia && window.matchMedia('(pointer: fine)').matches);
+          return coarse || (hasTouch && !fine);
         }catch(e){ return false; }
       }
       function applyUsernamePickerMode(){
@@ -2537,7 +2545,10 @@ body:not(.locked) #loginOverlay{display:none!important;}
             usernameDisplay.tabIndex = useNativeTouch ? -1 : 0;
           }
           if(usernameMenu){
-            usernameMenu.classList.remove('open');
+            if(useNativeTouch){
+              usernameMenu.classList.remove('open');
+              if(usernameDisplay) usernameDisplay.setAttribute('aria-expanded','false');
+            }
             if(useNativeTouch) usernameMenu.setAttribute('hidden', 'hidden');
             else usernameMenu.removeAttribute('hidden');
           }
@@ -2701,12 +2712,17 @@ body:not(.locked) #loginOverlay{display:none!important;}
       }
       function applyAuthorityIndexSnapshot(data){
         const result = { permissionsChanged:false, navButtonsChanged:false };
+        AUTHORITY_HOME_MATRIX = null;
         AUTHORITY_PERMISSION_NAV = getDefaultHomePermissionNav();
         try{
           const matrix = data && data.permMatrix;
           if(matrix && typeof matrix === 'object' && !Array.isArray(matrix) &&
              matrix.users && typeof matrix.users === 'object' && !Array.isArray(matrix.users)){
             const next = JSON.stringify(matrix);
+            AUTHORITY_HOME_MATRIX = JSON.parse(next);
+            // Alias decisions are trusted only from the current authority response, never storage.
+            AUTHORITY_HOME_MATRIX.authorityLegacyAliases = Array.isArray(data.legacyMatrixAliases)
+              ? JSON.parse(JSON.stringify(data.legacyMatrixAliases)) : [];
             if(localStorage.getItem(PERM_MATRIX_KEY) !== next){
               localStorage.setItem(PERM_MATRIX_KEY, next);
               result.permissionsChanged = true;
@@ -2810,6 +2826,9 @@ body:not(.locked) #loginOverlay{display:none!important;}
             if(CURRENT_USER) refreshButtonsForCurrentUser();
             return true;
           }catch(e){
+            AUTHORITY_HOME_MATRIX = null;
+            authTableAuthorityReady = false;
+            if(CURRENT_USER) refreshButtonsForCurrentUser();
             authTableSyncError = String(e && e.message || e || '權責表讀取失敗');
             console.warn('auth authority roster sync failed', e);
             if(isRetryableAuthTableFetchError(e)) scheduleAuthTableRecoveryRetry();
@@ -2870,13 +2889,22 @@ body:not(.locked) #loginOverlay{display:none!important;}
         return ['admin','write','read'].includes(r) ? r : 'read';
       }
       function userKey(s){ return String(s || '').trim(); }
-      function loadPermMatrixSafe(){ return safeJsonParse(localStorage.getItem(PERM_MATRIX_KEY) || 'null', null) || null; }
+      function loadPermMatrixSafe(){ return AUTHORITY_HOME_MATRIX; }
       function getPermFromMatrix(pm, username, page, btnId){
         try{
           const users = pm && pm.users;
-          const wantedUser = userKey(username).toLowerCase();
+          const wantedUser = userKey(username);
           if(!users || !wantedUser) return null;
-          const storedUser = Object.keys(users).find(key => userKey(key).toLowerCase() === wantedUser);
+          const matchedUsers = Object.keys(users).filter(key => userKey(key) === wantedUser);
+          let storedUser = matchedUsers.length === 1 ? matchedUsers[0] : null;
+          // Only accept an alias explicitly resolved by the Worker from the full identity set.
+          if(matchedUsers.length === 0 && Array.isArray(pm.authorityLegacyAliases)){
+            const approved = pm.authorityLegacyAliases.filter(row => row && row.name === wantedUser);
+            const aliases = Object.keys(users).filter(key => userKey(key).toLowerCase() === wantedUser.toLowerCase());
+            if(approved.length === 1 && aliases.length === 1 && approved[0].key === aliases[0]){
+              storedUser = aliases[0];
+            }
+          }
           const userPermissions = storedUser ? users[storedUser] : null;
           const pagePermissions = userPermissions && userPermissions[String(page || 'index.html')];
           if(pagePermissions && Object.prototype.hasOwnProperty.call(pagePermissions, btnId)){
@@ -2995,8 +3023,10 @@ body:not(.locked) #loginOverlay{display:none!important;}
       function updateReleaseButtonVisibility(){
         try{
           if(!btnRelease) return;
-          btnRelease.style.display = isAdminUser(CURRENT_USER) ? '' : 'none';
-          btnRelease.disabled = false;
+          const allowed = isAdminUser(CURRENT_USER) && !isStagingPagesHost(window.location.hostname);
+          btnRelease.hidden = !allowed;
+          btnRelease.style.setProperty('display', allowed ? '' : 'none', allowed ? '' : 'important');
+          btnRelease.disabled = !allowed;
           btnRelease.textContent = '發布新版';
         }catch(e){}
       }
@@ -3014,6 +3044,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
         return 'https://tasun-worker.wutasun.workers.dev';
       }
       async function triggerAdminRelease(){
+        if(isStagingPagesHost(window.location.hostname)) { toast('Staging 不允許發布正式新版'); return; }
         if(!isAdminUser(CURRENT_USER)) { toast('只有 admin 可發布新版'); return; }
         if(!btnRelease) return;
         const ok = confirm('確定要發布新版？\n\n系統將自動觸發 GitHub Actions 發版程序。');
@@ -3752,8 +3783,8 @@ body:not(.locked) #loginOverlay{display:none!important;}
           const sourceId = String(cfg.sourceId || btn?.dataset?.sourceId || '').trim().toLowerCase();
           const label = String(cfg.label || '').replace(/\s+/g,'').trim();
           const isAuth = sourceId === 'auth' || String(btn?.id || '') === 'systemBtn' || /系統[\/／]?權限|權限表/.test(label);
-          let shouldShow = isAuth && level === 'admin';
-          if(!isAuth){
+          let shouldShow = level === 'admin';
+          if(!isAuth && level !== 'admin'){
             const permissionIndex = permissionNav.findIndex(item =>
               String(item?.sourceId || '').trim().toLowerCase() === sourceId
             );
@@ -3852,9 +3883,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
         }catch(e){}
         __tasunDeferredReady.then(async()=>{
           // Restore the authoritative checkbox matrix before any cloud config pull can refresh the entry buttons.
-          if(!authTableAuthorityReady || Date.now() - authTableSyncedAt > AUTH_TABLE_SYNC_TTL_MS){
-            try{ await syncAuthTableFromAuthority(); }catch(_e){}
-          }
+          try{ await syncAuthTableFromAuthority(); }catch(_e){}
           // The cloud wrapper is loaded lazily by deferred boot. Wait for it before
           // mounting index permissions, otherwise a cold session can leave every
           // permitted entry hidden until a later focus or viewport event.
@@ -4096,10 +4125,21 @@ body:not(.locked) #loginOverlay{display:none!important;}
       function rectIntersectsEllipseAbs(rect, ellAbs){ const nx = clamp(ellAbs.cx, rect.left, rect.right); const ny = clamp(ellAbs.cy, rect.top, rect.bottom); const dx = (nx - ellAbs.cx) / Math.max(1, ellAbs.rx); const dy = (ny - ellAbs.cy) / Math.max(1, ellAbs.ry); return (dx*dx + dy*dy) <= 1; }
       function anyKeepoutHit(btns, keepout){ if(!keepout || !keepout.abs) return false; for(const btn of btns){ const r = btn.getBoundingClientRect(); if(rectIntersectsEllipseAbs(r, keepout.abs)) return true; } return false; }
 
-            function layoutButtons(){
+      function resetMobileHomeLayout(){
+        if(userBar && userBar.classList.contains('tasunR316TopBar')){
+          userBar.classList.remove('tasunR316TopBar','tasunR311TopBar');
+          ['top','left','right','grid-template-areas'].forEach(key=>userBar.style.removeProperty(key));
+          if(titleWrap) ['top','left','right','bottom','transform','z-index'].forEach(key=>titleWrap.style.removeProperty(key));
+          const menu=document.getElementById('tasunR316OtherMenu');
+          if(menu){menu.classList.remove('open');menu.setAttribute('aria-hidden','true');}
+        }
+        if(navArea) navArea.classList.remove('tasunR316SafeLayout','tasunR311SafeLayout');
+      }
+      function layoutButtons(){
         if(document.body && document.body.classList.contains('locked')) return;
         if(!navArea || !heroInner) return;
 
+        if(!window.matchMedia('(max-width: 900px)').matches) resetMobileHomeLayout();
         const visible = getVisibleButtons();
         if(!visible.length) return;
 
@@ -4108,7 +4148,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
         const rect = heroInner.getBoundingClientRect();
         const W = Math.max(1, rect.width);
         const H = Math.max(1, rect.height);
-        const isNarrow = window.matchMedia('(max-width: 900px)').matches || W < 980;
+        const isNarrow = window.matchMedia('(max-width: 900px)').matches;
         const isPhone = window.matchMedia('(max-width: 520px)').matches || Math.min(W, H) <= 520;
 
         const userRect = userBar ? userBar.getBoundingClientRect() : null;
@@ -4394,15 +4434,37 @@ body:not(.locked) #loginOverlay{display:none!important;}
         const next = String(val || '').trim();
         if(!next) return;
         usernameSel.value = next;
+        const state = syncUsernamePickerSelection('custom-select');
+        if(!state.valid || state.value !== next) return;
         try{ usernameSel.dispatchEvent(new Event('change', { bubbles:true })); }
         catch(_e){ syncUsernamePickerSelection('custom-select-fallback'); }
+        try{ if(passwordInput) passwordInput.focus(); }catch(_e){}
       }
-      function setActiveIndex(nextIndex, scrollIntoView){ const items = menuItems(); if(!items.length) { _userActiveIndex = -1; return; } const n = items.length; let idx = nextIndex; if(idx < 0) idx = 0; if(idx >= n) idx = n - 1; _userActiveIndex = idx; items.forEach((it, i) => it.classList.toggle('active', i === idx)); if(scrollIntoView){ try{ items[idx].scrollIntoView({ block:'nearest' }); }catch(e){} } }
+      function setActiveIndex(nextIndex, scrollIntoView){
+        const items = menuItems();
+        if(!items.length){ _userActiveIndex = -1; return; }
+        const idx = Math.max(0, Math.min(items.length-1,nextIndex));
+        _userActiveIndex = idx;
+        items.forEach((it,i)=>it.classList.toggle('active',i===idx));
+        if(scrollIntoView && usernameMenu){
+          // Scroll the list itself, never the locked login overlay or page.
+          const item=items[idx], listRect=usernameMenu.getBoundingClientRect(), rect=item.getBoundingClientRect();
+          const scale=listRect.height / (usernameMenu.offsetHeight || listRect.height || 1) || 1;
+          if(rect.top<listRect.top) usernameMenu.scrollTop+=(rect.top-listRect.top)/scale;
+          else if(rect.bottom>listRect.bottom) usernameMenu.scrollTop+=(rect.bottom-listRect.bottom)/scale;
+        }
+      }
       function buildUsernameMenu(){
         if(!usernameMenu || !usernameSel || !usernameDisplay) return;
-        usernameMenu.innerHTML = '';
         const opts = Array.from(usernameSel.options || []);
         const usable = opts.filter(o => !o.disabled && String(o.value||'').trim());
+        const existing = menuItems();
+        // Authority refreshes with unchanged options must not replace the node
+        // under a pointer or reset the scrollbar during selection.
+        if(existing.length===usable.length && existing.every((item,i)=>
+          item.dataset.value===usable[i].value && item.textContent===usable[i].textContent)) return;
+        const previousScroll = usernameMenu.scrollTop;
+        usernameMenu.innerHTML = '';
         // Keep loading/error status in the inline login message, not the dark dropdown.
         if(!usable.length){
           usernameDisplay.disabled = false;
@@ -4414,9 +4476,11 @@ body:not(.locked) #loginOverlay{display:none!important;}
           item.className = 'select-option'; item.setAttribute('role', 'option'); item.dataset.value = o.value; item.textContent = o.textContent;
           const selected = (o.value === usernameSel.value); item.setAttribute('aria-selected', selected ? 'true' : 'false');
           item.addEventListener('mouseenter', () => { if(isMenuOpen()) setActiveIndex(i, false); });
-          item.addEventListener('click', () => { selectByValue(o.value); closeUsernameMenu(); usernameDisplay.focus(); });
+          item.addEventListener('mousedown', e => { e.preventDefault(); });
+          item.addEventListener('click', () => { selectByValue(o.value); closeUsernameMenu(); });
           usernameMenu.appendChild(item);
         });
+        usernameMenu.scrollTop = previousScroll;
       }
       function refreshUsernamePicker(reason){
         if(!usernameSel) return;
@@ -4498,8 +4562,8 @@ body:not(.locked) #loginOverlay{display:none!important;}
         repairKnownAuthSecrets();
         AUTH_TABLE = loadAuthTable(LEGACY_BUTTON_KEYS.length);
         const previousValue = usernameSel ? String(usernameSel.value || '').trim() : '';
-        usernameSel.innerHTML = '';
         if(!authTableAuthorityReady){
+          usernameSel.innerHTML = '';
           const opt = document.createElement('option');
           opt.value = '';
           opt.textContent = authTableSyncPromise
@@ -4513,6 +4577,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
           return;
         }
         if(!AUTH_TABLE.length){
+          usernameSel.innerHTML = '';
           const opt = document.createElement('option');
           opt.value = '';
           opt.textContent = '（權責表目前沒有啟用中的帳號）';
@@ -4523,14 +4588,22 @@ body:not(.locked) #loginOverlay{display:none!important;}
           try{ if(usernameDisplay) usernameDisplay.disabled = false; }catch(e){}
           return;
         }
+        const names = Array.from(new Set(AUTH_TABLE.filter(r => Number(r.enabled ?? 1) === 1).map(r => r.username).filter(Boolean))).sort((a,b)=>a.localeCompare(b, 'zh-Hant'));
+        const existingOptions = Array.from(usernameSel.options || []);
+        if(existingOptions.length === names.length + 1 &&
+           existingOptions[0].value === '' && existingOptions[0].disabled &&
+           names.every((name,i)=>existingOptions[i+1].value===name &&
+             existingOptions[i+1].textContent===name && !existingOptions[i+1].disabled)){
+          refreshUsernamePicker('populate-unchanged');
+          return;
+        }
+        usernameSel.innerHTML = '';
         const ph = document.createElement('option');
         ph.value = '';
         ph.textContent = '請選擇使用者';
         ph.disabled = true;
         ph.selected = true;
         usernameSel.appendChild(ph);
-
-        const names = Array.from(new Set(AUTH_TABLE.filter(r => Number(r.enabled ?? 1) === 1).map(r => r.username).filter(Boolean))).sort((a,b)=>a.localeCompare(b, 'zh-Hant'));
         names.forEach(name => {
           const opt = document.createElement('option');
           opt.value = name;
@@ -5280,6 +5353,11 @@ body:not(.locked) #loginOverlay{display:none!important;}
   #userBar.tasunR311TopBar #btnRelease{
     display:none!important;
   }
+  #titleWrap .site-title{
+    font-size:clamp(1.25rem,7vw,2.1rem)!important;
+    letter-spacing:.06em!important;
+    padding-left:.06em!important;
+  }
   #titleWrap.site-title-wrapper{
     z-index:1100!important;
     width:auto!important;
@@ -5381,7 +5459,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
   }
   function ensureOtherMenu(){
     var userBar=q('#userBar'); if(!userBar) return;
-    userBar.classList.add('tasunR316TopBar','tasunR311TopBar');
+    if(isMobile()) userBar.classList.add('tasunR316TopBar','tasunR311TopBar');
     var other=makeBtn('btnOtherFunctions','其他功能','btn-switch tasunR316OtherBtn tasunR311OtherBtn');
     if(!other.parentNode) userBar.insertBefore(other, q('#btnLogout')||null);
     var menu=q('#tasunR316OtherMenu') || q('#tasunR311OtherMenu');
@@ -5396,7 +5474,11 @@ body:not(.locked) #loginOverlay{display:none!important;}
     proxy('r316SwitchUser','切換帳號','btnSwitchUser');
     proxy('r316Export','匯出備份','btnExport');
     var rel=proxy('r316Release','發布新版','btnRelease');
-    rel.style.display = role()==='admin' ? 'inline-flex' : 'none';
+    var releaseTarget=q('#btnRelease');
+    var releaseAllowed=role()==='admin' && releaseTarget && !releaseTarget.hidden && !releaseTarget.disabled;
+    rel.hidden=!releaseAllowed;
+    rel.disabled=!releaseAllowed;
+    rel.style.setProperty('display',releaseAllowed?'inline-flex':'none','important');
     if(!other.__r316Bound){
       other.__r316Bound=true;
       other.addEventListener('click',function(ev){ ev.preventDefault(); ev.stopPropagation(); menu.classList.toggle('open'); menu.setAttribute('aria-hidden', menu.classList.contains('open')?'false':'true'); });
