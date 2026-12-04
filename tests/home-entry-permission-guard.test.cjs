@@ -170,3 +170,30 @@ test('legacy matrix names preserve case-sensitive identity without ambiguous gra
   assert.equal(permission({qa:entry(false),QA:entry(true)},'qa'),false);
   assert.equal(permission({qa:entry(false),QA:entry(true)},'QA'),true);
 });
+
+test('homepage accepts only current Worker-approved unique legacy aliases', () => {
+  const snapshot = section(index, 'function applyAuthorityIndexSnapshot(data){', 'function isRetryableAuthTableFetchError(');
+  const reader = section(index, 'function loadPermMatrixSafe(){', 'function scheduleCloudSave(');
+  const explicit = section(index, 'function explicitPermissionValue(value){', 'function getPermissionFromAuthRow(');
+  const storage = new Map();
+  const localStorage = {getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)};
+  const api = new Function('localStorage', 'let AUTHORITY_HOME_MATRIX=null, AUTHORITY_PERMISSION_NAV=null; const PERM_MATRIX_KEY="matrix",NAV_KEY="nav"; const getDefaultHomePermissionNav=()=>[]; const userKey=s=>String(s||"").trim();'+snapshot+reader+explicit+';return {applyAuthorityIndexSnapshot,loadPermMatrixSafe,getPermFromMatrix};')(localStorage);
+  const entry=value=>({'index.html':{btn1:value}});
+  const alias={name:'Example',key:'example'};
+  const read=()=>api.getPermFromMatrix(api.loadPermMatrixSafe(),'Example','index.html','btn1');
+  api.applyAuthorityIndexSnapshot({permMatrix:{users:{example:entry(true)}},legacyMatrixAliases:[alias]});
+  assert.equal(read(),true);
+  assert.equal(JSON.parse(storage.get('matrix')).authorityLegacyAliases,undefined);
+  api.applyAuthorityIndexSnapshot({permMatrix:{users:{example:entry(false)}},legacyMatrixAliases:[alias]});
+  assert.equal(read(),false);
+  api.applyAuthorityIndexSnapshot({permMatrix:{users:{example:entry(true)},authorityLegacyAliases:[alias]}});
+  assert.equal(read(),null);
+  api.applyAuthorityIndexSnapshot({permMatrix:{users:{example:entry(true),EXAMPLE:entry(true)}},legacyMatrixAliases:[alias]});
+  assert.equal(read(),null);
+  api.applyAuthorityIndexSnapshot({permMatrix:{users:{Example:entry(false),example:entry(true)}},legacyMatrixAliases:[alias]});
+  assert.equal(read(),false);
+  api.applyAuthorityIndexSnapshot({permMatrix:{users:{example:entry(true)}},legacyMatrixAliases:[alias,alias]});
+  assert.equal(read(),null);
+  api.applyAuthorityIndexSnapshot({});
+  assert.equal(read(),null);
+});
