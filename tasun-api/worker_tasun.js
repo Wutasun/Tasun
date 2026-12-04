@@ -10,6 +10,7 @@
 //   DEFAULT_PASSWORD_HASH   -> optional bootstrap hash; configure securely before seeding default users
 
 const SERVICE_VERSION = 'v5.0-r501-official-documents-textplain-sessionbridge-sync-20260607';
+const WORKER_REVISION = 'auth-roster-session-identity-cors-releaseguard-20261204-r6';
 
 const STORE_KEYS = {
   navButtons: 'auth-table:navButtons',
@@ -31,14 +32,26 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const cors = corsHeaders(request, env);
+    const stagingReleaseBlocked = Boolean(norm(env.STAGING_PREVIEW_CORS_PROJECT_DOMAIN)) || url.hostname.toLowerCase() === 'tasun-worker-staging.wutasun.workers.dev';
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: cors });
     }
 
     try {
+      // Staging must never dispatch the repository's release workflow, even for an admin.
+      if (path === '/api/tasun/release-version' && stagingReleaseBlocked) {
+        return json({ ok: false, error: 'STAGING_RELEASE_DISABLED' }, 403, cors);
+      }
       if (path === '/api/tasun/health') {
-        return json({ ok: true, service: 'tasun-worker', version: SERVICE_VERSION, autoVersionRelease: true, releaseEndpoint: '/api/tasun/release-version', workflow: String(env.GITHUB_WORKFLOW_FILE || 'release-version.yml'), repo: String((env.GITHUB_OWNER || 'Wutasun') + '/' + (env.GITHUB_REPO || 'Tasun')), ts: Date.now() }, 200, cors);
+        return json({ ok: true, service: 'tasun-worker', version: SERVICE_VERSION, workerRevision: WORKER_REVISION, autoVersionRelease: !stagingReleaseBlocked, releaseEndpoint: '/api/tasun/release-version', workflow: String(env.GITHUB_WORKFLOW_FILE || 'release-version.yml'), repo: String((env.GITHUB_OWNER || 'Wutasun') + '/' + (env.GITHUB_REPO || 'Tasun')), ts: Date.now() }, 200, cors);
+      }
+
+      // Public auth snapshot (no secrets)
+      if (path === '/api/auth/public') {
+        if (request.method !== 'GET') return json({ ok: false, error: 'METHOD' }, 405, cors);
+        const data = await buildAuthTableData(env);
+        return json({ ok: true, data }, 200, cors);
       }
 
       // r86：正式同步端點先自動確認 D1 基本表存在，避免 GitHub Pages 前端正常但雲端 read/merge 失敗。
@@ -77,13 +90,6 @@ export default {
           status: 200,
           headers: Object.assign({ 'content-type': 'application/json; charset=utf-8', 'set-cookie': cookieValue('tasun_session_v4', '', { maxAge: 0 }) }, cors)
         });
-      }
-
-      // Public auth snapshot (no secrets)
-      if (path === '/api/auth/public') {
-        if (request.method !== 'GET') return json({ ok: false, error: 'METHOD' }, 405, cors);
-        const data = await buildAuthTableData(env);
-        return json({ ok: true, data }, 200, cors);
       }
 
       // Full auth snapshot: Access session OR bearer token
@@ -174,6 +180,7 @@ export default {
         const row = body.row || {};
         const username = norm(row.username || row.user || row.name);
         if (!username) return json({ ok: false, error: 'BAD_INPUT' }, 400, cors);
+        await assertCanonicalWritableUsername(env, username);
         const updatedAt = Date.now();
         const role = normalizeRole(row.role || 'read');
         const flags = normalizeBtnFlags(row, role);
@@ -205,6 +212,7 @@ export default {
         const role = normalizeRole(row.role || 'read');
         const enabled = row.enabled === 0 ? 0 : 1;
         if (!username) return json({ ok: false, error: 'BAD_INPUT' }, 400, cors);
+        await assertCanonicalWritableUsername(env, username);
         if (!passHash && password) passHash = await sha256Hex(password);
         if (!passHash) {
           const old = await getUser(env, username);
@@ -493,6 +501,36 @@ function isAuthorizedLoginAccount(user, authRow) {
   return Boolean(user && authRow && Number(user.enabled ?? 0) === 1);
 }
 
+// Preserve case; normalize surrounding whitespace exactly as norm() does.
+const USERNAME_SQL = 'TRIM(username, char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279))';
+function groupUsernameRows(rows) {
+  const map = new Map();
+  for (const row of rows || []) {
+    const key = norm(row.username);
+    if (!key) continue;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(row);
+  }
+  return map;
+}
+function uniqueUsernameRow(rows, username) {
+  const matches = (rows || []).filter(row => norm(row.username) === username);
+  return matches.length === 1 ? matches[0] : null;
+}
+async function assertCanonicalWritableUsername(env, username) {
+  // Do not silently create a second identity or rewrite a legacy primary key.
+  const [users, auth] = await env.DB.batch([
+    env.DB.prepare(`SELECT username FROM tasun_users WHERE ${USERNAME_SQL}=?`).bind(username),
+    env.DB.prepare(`SELECT username FROM tasun_auth WHERE ${USERNAME_SQL}=?`).bind(username)
+  ]);
+  for (const result of [users, auth]) {
+    const rows = result.results || [];
+    if (rows.length > 1 || rows.some(row => String(row.username) !== username)) {
+      throw Object.assign(new Error('ACCOUNT_IDENTITY_REVIEW_REQUIRED'), {status:409, code:'ACCOUNT_IDENTITY_REVIEW_REQUIRED'});
+    }
+  }
+}
+
 async function buildAuthTableData(env) {
   // Read the complete authority snapshot in one D1 round trip so cold Worker
   // starts do not spend the frontend's timeout waiting on serial queries.
@@ -524,25 +562,28 @@ async function buildAuthTableData(env) {
     }
   };
 
-  const authMap = new Map((authRs.results || []).map(r => [String(r.username), r]));
-  const userMap = new Map((usersRs.results || []).map(r => [String(r.username), r]));
+  const authMap = groupUsernameRows(authRs.results);
+  const userMap = groupUsernameRows(usersRs.results);
   const names = Array.from(new Set([...authMap.keys(), ...userMap.keys()]))
     // Revoked users stay in D1 for audit and reseed protection, but do not re-enter
     // the editable snapshot unless an administrator explicitly re-adds them.
     .filter(username => {
-      const user = userMap.get(username);
-      const auth = authMap.get(username);
-      return !(user && Number(user.enabled ?? 1) === 0 && !auth);
+      const users = userMap.get(username) || [];
+      const auth = authMap.get(username) || [];
+      return !(users.length === 1 && Number(users[0].enabled ?? 1) === 0 && auth.length === 0);
     })
     .sort((a, b) => a.localeCompare(b));
 
   const auth = names.map(username => {
-    const u = userMap.get(username) || null;
-    const a = authMap.get(username) || null;
+    const users = userMap.get(username) || [];
+    const authorities = authMap.get(username) || [];
+    const ambiguous = users.length > 1 || authorities.length > 1;
+    const u = ambiguous ? null : users[0] || null;
+    const a = ambiguous ? null : authorities[0] || null;
     const row = {
       user: username,
       name: username,
-      role: normalizeRole(a?.role || u?.role || 'read'),
+      role: ambiguous ? 'read' : normalizeRole(a?.role || u?.role || 'read'),
       enabled: isAuthorizedLoginAccount(u, a) ? 1 : 0,
       btn1: Number(a?.btn1 || 0),
       btn2: Number(a?.btn2 || 0),
@@ -555,15 +596,40 @@ async function buildAuthTableData(env) {
     return row;
   });
 
+  const permMatrix = readStoreSnapshot(permMatrixResult, { users: {} });
+  // Resolve legacy ASCII case aliases from all raw identities, including revoked rows.
+  // Do not expose revoked identities or grant an alias on ambiguous identity evidence.
+  const legacyMatrixAliases = resolveLegacyMatrixAliases(userMap, authMap, permMatrix);
   return {
     auth,
+    legacyMatrixAliases,
     navButtons: readStoreSnapshot(navButtonsResult, []),
     routes: readStoreSnapshot(routesResult, {}),
     btnMeta: readStoreSnapshot(btnMetaResult, []),
-    permMatrix: readStoreSnapshot(permMatrixResult, { users: {} }),
+    permMatrix,
     entrySelected: readStoreSnapshot(entrySelectedResult, 'index.html'),
     entryRegistry: readStoreSnapshot(entryRegistryResult, []),
   };
+}
+
+function resolveLegacyMatrixAliases(userMap, authMap, matrix) {
+  const users = matrix?.users;
+  if (!users || typeof users !== 'object' || Array.isArray(users)) return [];
+  const names = [...new Set([...userMap.keys(), ...authMap.keys()])];
+  const keys = Object.keys(users);
+  const aliases = [];
+  for (const name of names) {
+    if (!name || [...name].some(ch => ch.charCodeAt(0) > 127)) continue;
+    const folded = name.toLowerCase();
+    if (names.filter(key => key.toLowerCase() === folded).length !== 1) continue;
+    const u = userMap.get(name) || [];
+    const a = authMap.get(name) || [];
+    if (u.length !== 1 || a.length !== 1 || !isAuthorizedLoginAccount(u[0], a[0])) continue;
+    const matches = keys.filter(key => norm(key).toLowerCase() === folded);
+    if (matches.length !== 1 || norm(matches[0]) === name) continue;
+    aliases.push({name, key:matches[0]});
+  }
+  return aliases;
 }
 
 async function saveAuthTableData(env, payload) {
@@ -579,6 +645,12 @@ async function saveAuthTableData(env, payload) {
     SELECT username, role, btn1, btn2, btn3, btn4, btn5, updatedAt
     FROM tasun_auth
   `).all();
+  // Full-snapshot writes must not rename, delete, or merge legacy identities.
+  for (const row of [...(currentUsers.results || []), ...(currentAuth.results || [])]) {
+    if (!norm(row.username) || String(row.username) !== norm(row.username)) {
+      throw Object.assign(new Error('ACCOUNT_IDENTITY_REVIEW_REQUIRED'), {status:409, code:'ACCOUNT_IDENTITY_REVIEW_REQUIRED'});
+    }
+  }
   const userMap = new Map((currentUsers.results || []).map(r => [String(r.username), r]));
   const authMap = new Map((currentAuth.results || []).map(r => [String(r.username), r]));
   const submittedUsernames = new Set();
@@ -1128,19 +1200,23 @@ function hydrateRow(r) {
 }
 
 async function getUser(env, username) {
-  return await env.DB.prepare(`
+  const key = norm(username);
+  const result = await env.DB.prepare(`
     SELECT username, pass_hash, role, enabled, createdAt, updatedAt
     FROM tasun_users
-    WHERE username=?
-  `).bind(username).first();
+    WHERE ${USERNAME_SQL}=?
+  `).bind(key).all();
+  return uniqueUsernameRow(result.results, key);
 }
 
 async function getAuth(env, username) {
-  return await env.DB.prepare(`
+  const key = norm(username);
+  const result = await env.DB.prepare(`
     SELECT username, role, btn1, btn2, btn3, btn4, btn5, updatedAt
     FROM tasun_auth
-    WHERE username=?
-  `).bind(username).first();
+    WHERE ${USERNAME_SQL}=?
+  `).bind(key).all();
+  return uniqueUsernameRow(result.results, key);
 }
 
 async function requireSession(request, env, opts = {}) {
@@ -1159,7 +1235,9 @@ async function requireSession(request, env, opts = {}) {
       return { ok: false, error: 'UNAUTH' };
     }
     const auth = await getAuth(env, username);
-    authorizedMe = { ...me, u: username, r: normalizeRole(auth?.role || user.role || 'read') };
+    // Match login authority: a removed permission record invalidates existing sessions.
+    if (!isAuthorizedLoginAccount(user, auth)) return { ok: false, error: 'UNAUTH' };
+    authorizedMe = { ...me, u: username, r: normalizeRole(auth.role || 'read') };
   }
 
   if (opts.requireAdmin && normalizeRole(authorizedMe.r) !== 'admin') {
@@ -1470,7 +1548,10 @@ function isStagingPreviewCorsOriginAllowed(origin, env) {
     const parsed = new URL(origin);
     const hostname = parsed.hostname.toLowerCase();
     const suffix = '.' + projectDomain;
-    if (parsed.protocol !== 'https:' || parsed.origin !== origin || !hostname.endsWith(suffix)) return false;
+    if (parsed.protocol !== 'https:' || parsed.origin !== origin || parsed.port) return false;
+    // The configured Staging Pages project root and its single-label previews are allowed.
+    if (hostname === projectDomain) return true;
+    if (!hostname.endsWith(suffix)) return false;
     const previewLabel = hostname.slice(0, -suffix.length);
     return Boolean(previewLabel) && !previewLabel.includes('.');
   } catch (_) {
