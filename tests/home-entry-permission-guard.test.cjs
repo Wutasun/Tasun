@@ -197,3 +197,28 @@ test('homepage accepts only current Worker-approved unique legacy aliases', () =
   api.applyAuthorityIndexSnapshot({});
   assert.equal(read(),null);
 });
+
+test('username menu preserves option nodes during identical authority refresh and scrolls locally', () => {
+  const source=section(index,'function buildUsernameMenu(){','function refreshUsernamePicker(');
+  const options=[{value:'qa',textContent:'qa',disabled:false}];
+  const original={dataset:{value:'qa'},textContent:'qa'};
+  let nodes=[original], rebuilds=0;
+  const menu={scrollTop:72,get innerHTML(){return '';},set innerHTML(v){rebuilds++;nodes=[];this.scrollTop=0;},appendChild(n){nodes.push(n);}};
+  const select={options,value:'qa'}, display={disabled:false};
+  const doc={createElement(){return {dataset:{},setAttribute(){},addEventListener(){}};}};
+  const build=new Function('usernameMenu','usernameSel','usernameDisplay','menuItems','document',source+';return buildUsernameMenu;')(menu,select,display,()=>nodes,doc);
+  build();
+  assert.equal(rebuilds,0);
+  assert.equal(nodes[0],original);
+  assert.equal(menu.scrollTop,72);
+  options.push({value:'qa2',textContent:'qa2',disabled:false});
+  build();
+  assert.equal(rebuilds,1);
+  assert.equal(nodes.length,2);
+  assert.equal(menu.scrollTop,72);
+  const active=section(index,'function setActiveIndex(','function buildUsernameMenu(');
+  assert.doesNotMatch(active,/\.scrollIntoView\(/);
+  assert.match(active,/usernameMenu\.scrollTop\s*\+=/);
+  const mode=section(index,'function applyUsernamePickerMode(){','const CLOUD_RES_URL');
+  assert.match(mode,/if\(useNativeTouch\)\{\s*usernameMenu\.classList\.remove\('open'\)/);
+});
