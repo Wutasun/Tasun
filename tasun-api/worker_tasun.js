@@ -10,7 +10,7 @@
 //   DEFAULT_PASSWORD_HASH   -> optional bootstrap hash; configure securely before seeding default users
 
 const SERVICE_VERSION = 'v5.0-r501-official-documents-textplain-sessionbridge-sync-20260607';
-const WORKER_REVISION = 'auth-roster-session-identity-cors-releaseguard-20261204-r5';
+const WORKER_REVISION = 'auth-roster-session-identity-cors-releaseguard-20261204-r6';
 
 const STORE_KEYS = {
   navButtons: 'auth-table:navButtons',
@@ -596,15 +596,40 @@ async function buildAuthTableData(env) {
     return row;
   });
 
+  const permMatrix = readStoreSnapshot(permMatrixResult, { users: {} });
+  // Resolve legacy ASCII case aliases from all raw identities, including revoked rows.
+  // Do not expose revoked identities or grant an alias on ambiguous identity evidence.
+  const legacyMatrixAliases = resolveLegacyMatrixAliases(userMap, authMap, permMatrix);
   return {
     auth,
+    legacyMatrixAliases,
     navButtons: readStoreSnapshot(navButtonsResult, []),
     routes: readStoreSnapshot(routesResult, {}),
     btnMeta: readStoreSnapshot(btnMetaResult, []),
-    permMatrix: readStoreSnapshot(permMatrixResult, { users: {} }),
+    permMatrix,
     entrySelected: readStoreSnapshot(entrySelectedResult, 'index.html'),
     entryRegistry: readStoreSnapshot(entryRegistryResult, []),
   };
+}
+
+function resolveLegacyMatrixAliases(userMap, authMap, matrix) {
+  const users = matrix?.users;
+  if (!users || typeof users !== 'object' || Array.isArray(users)) return [];
+  const names = [...new Set([...userMap.keys(), ...authMap.keys()])];
+  const keys = Object.keys(users);
+  const aliases = [];
+  for (const name of names) {
+    if (!name || [...name].some(ch => ch.charCodeAt(0) > 127)) continue;
+    const folded = name.toLowerCase();
+    if (names.filter(key => key.toLowerCase() === folded).length !== 1) continue;
+    const u = userMap.get(name) || [];
+    const a = authMap.get(name) || [];
+    if (u.length !== 1 || a.length !== 1 || !isAuthorizedLoginAccount(u[0], a[0])) continue;
+    const matches = keys.filter(key => norm(key).toLowerCase() === folded);
+    if (matches.length !== 1 || norm(matches[0]) === name) continue;
+    aliases.push({name, key:matches[0]});
+  }
+  return aliases;
 }
 
 async function saveAuthTableData(env, payload) {
