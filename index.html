@@ -1814,6 +1814,9 @@ body:not(.locked) #loginOverlay{display:none!important;}
 #loginOverlay .select-menu{
   max-height:min(280px,38vh)!important;
   overflow:auto!important;
+  overscroll-behavior:contain!important;
+  touch-action:pan-y!important;
+  pointer-events:auto!important;
 }
 /* R735：使用者選擇器顯示權威。桌機只顯示自訂顯示框；觸控裝置只顯示原生 select。 */
 #loginOverlay #usernameWrap:not(.native-touch) > #username{
@@ -2538,7 +2541,10 @@ body:not(.locked) #loginOverlay{display:none!important;}
             usernameDisplay.tabIndex = useNativeTouch ? -1 : 0;
           }
           if(usernameMenu){
-            usernameMenu.classList.remove('open');
+            if(useNativeTouch){
+              usernameMenu.classList.remove('open');
+              if(usernameDisplay) usernameDisplay.setAttribute('aria-expanded','false');
+            }
             if(useNativeTouch) usernameMenu.setAttribute('hidden', 'hidden');
             else usernameMenu.removeAttribute('hidden');
           }
@@ -4419,12 +4425,31 @@ body:not(.locked) #loginOverlay{display:none!important;}
         catch(_e){ syncUsernamePickerSelection('custom-select-fallback'); }
         try{ if(passwordInput) passwordInput.focus(); }catch(_e){}
       }
-      function setActiveIndex(nextIndex, scrollIntoView){ const items = menuItems(); if(!items.length) { _userActiveIndex = -1; return; } const n = items.length; let idx = nextIndex; if(idx < 0) idx = 0; if(idx >= n) idx = n - 1; _userActiveIndex = idx; items.forEach((it, i) => it.classList.toggle('active', i === idx)); if(scrollIntoView){ try{ items[idx].scrollIntoView({ block:'nearest' }); }catch(e){} } }
+      function setActiveIndex(nextIndex, scrollIntoView){
+        const items = menuItems();
+        if(!items.length){ _userActiveIndex = -1; return; }
+        const idx = Math.max(0, Math.min(items.length-1,nextIndex));
+        _userActiveIndex = idx;
+        items.forEach((it,i)=>it.classList.toggle('active',i===idx));
+        if(scrollIntoView && usernameMenu){
+          // Scroll the list itself, never the locked login overlay or page.
+          const item=items[idx], listRect=usernameMenu.getBoundingClientRect(), rect=item.getBoundingClientRect();
+          const scale=listRect.height / (usernameMenu.offsetHeight || listRect.height || 1) || 1;
+          if(rect.top<listRect.top) usernameMenu.scrollTop+=(rect.top-listRect.top)/scale;
+          else if(rect.bottom>listRect.bottom) usernameMenu.scrollTop+=(rect.bottom-listRect.bottom)/scale;
+        }
+      }
       function buildUsernameMenu(){
         if(!usernameMenu || !usernameSel || !usernameDisplay) return;
-        usernameMenu.innerHTML = '';
         const opts = Array.from(usernameSel.options || []);
         const usable = opts.filter(o => !o.disabled && String(o.value||'').trim());
+        const existing = menuItems();
+        // Authority refreshes with unchanged options must not replace the node
+        // under a pointer or reset the scrollbar during selection.
+        if(existing.length===usable.length && existing.every((item,i)=>
+          item.dataset.value===usable[i].value && item.textContent===usable[i].textContent)) return;
+        const previousScroll = usernameMenu.scrollTop;
+        usernameMenu.innerHTML = '';
         // Keep loading/error status in the inline login message, not the dark dropdown.
         if(!usable.length){
           usernameDisplay.disabled = false;
@@ -4440,6 +4465,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
           item.addEventListener('click', () => { selectByValue(o.value); closeUsernameMenu(); });
           usernameMenu.appendChild(item);
         });
+        usernameMenu.scrollTop = previousScroll;
       }
       function refreshUsernamePicker(reason){
         if(!usernameSel) return;
