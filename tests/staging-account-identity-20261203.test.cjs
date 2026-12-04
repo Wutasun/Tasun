@@ -44,3 +44,26 @@ test('normalized roster and signed login agree; duplicates never grant authority
   assert.equal((await login()).status,401);
   assert.equal((await me()).status,401);
 });
+
+test('full snapshot preserves legacy identity safety before any write batch', async()=>{
+  const start=source.indexOf('async function saveAuthTableData(');
+  const end=source.indexOf('async function storeGetJson(',start);
+  assert.ok(start>=0 && end>start);
+  const save=new Function('STORE_KEYS','norm','normalizeRole','sha256Hex',source.slice(start,end)+';return saveAuthTableData;')(
+    {navButtons:'nav',routes:'routes',btnMeta:'meta',permMatrix:'matrix',entrySelected:'selected',entryRegistry:'registry'},
+    x=>String(x??'').trim(),x=>x,()=>{throw Error('unexpected hash');});
+  for(const legacy of [false,true]){
+    const users=[{username:'qa_admin',role:'admin',enabled:1,pass_hash:'synthetic'}];
+    if(legacy)users.push({username:' old ',role:'write',enabled:1,pass_hash:'synthetic'});
+    let writes=0;
+    const env={DB:{prepare(sql){return {bind(){return this;},async all(){return {results:sql.includes('FROM tasun_users')?users:[]};}};},async batch(rows){writes+=rows.length;}}};
+    const payload={auth:[{username:'qa_admin',role:'admin'}]};
+    if(legacy){
+      await assert.rejects(()=>save(env,payload),e=>e.status===409 && e.code==='ACCOUNT_IDENTITY_REVIEW_REQUIRED');
+      assert.equal(writes,0);
+    }else{
+      assert.equal((await save(env,payload)).usersSaved,1);
+      assert.equal(writes,8);
+    }
+  }
+});
