@@ -10,7 +10,7 @@
 //   DEFAULT_PASSWORD_HASH   -> optional bootstrap hash; configure securely before seeding default users
 
 const SERVICE_VERSION = 'v5.0-r501-official-documents-textplain-sessionbridge-sync-20260607';
-const WORKER_REVISION = 'auth-roster-session-identity-cors-20261203-r4';
+const WORKER_REVISION = 'auth-roster-session-identity-cors-releaseguard-20261204-r5';
 
 const STORE_KEYS = {
   navButtons: 'auth-table:navButtons',
@@ -32,14 +32,19 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const cors = corsHeaders(request, env);
+    const stagingReleaseBlocked = Boolean(norm(env.STAGING_PREVIEW_CORS_PROJECT_DOMAIN)) || url.hostname.toLowerCase() === 'tasun-worker-staging.wutasun.workers.dev';
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: cors });
     }
 
     try {
+      // Staging must never dispatch the repository's release workflow, even for an admin.
+      if (path === '/api/tasun/release-version' && stagingReleaseBlocked) {
+        return json({ ok: false, error: 'STAGING_RELEASE_DISABLED' }, 403, cors);
+      }
       if (path === '/api/tasun/health') {
-        return json({ ok: true, service: 'tasun-worker', version: SERVICE_VERSION, workerRevision: WORKER_REVISION, autoVersionRelease: true, releaseEndpoint: '/api/tasun/release-version', workflow: String(env.GITHUB_WORKFLOW_FILE || 'release-version.yml'), repo: String((env.GITHUB_OWNER || 'Wutasun') + '/' + (env.GITHUB_REPO || 'Tasun')), ts: Date.now() }, 200, cors);
+        return json({ ok: true, service: 'tasun-worker', version: SERVICE_VERSION, workerRevision: WORKER_REVISION, autoVersionRelease: !stagingReleaseBlocked, releaseEndpoint: '/api/tasun/release-version', workflow: String(env.GITHUB_WORKFLOW_FILE || 'release-version.yml'), repo: String((env.GITHUB_OWNER || 'Wutasun') + '/' + (env.GITHUB_REPO || 'Tasun')), ts: Date.now() }, 200, cors);
       }
 
       // Public auth snapshot (no secrets)
