@@ -2469,6 +2469,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
       const LEGACY_BUTTON_KEYS = ['btn1','btn2','btn3','btn4','btn5'];
       const DEFAULT_HOME_PERMISSION_SOURCE_ORDER = ['metro','engdb','zhending','cloud'];
       let AUTHORITY_PERMISSION_NAV = null;
+      let AUTHORITY_HOME_MATRIX = null;
 
       const bootCover    = document.getElementById('bootCover');
       const loginOverlay = $('#loginOverlay');
@@ -2701,12 +2702,14 @@ body:not(.locked) #loginOverlay{display:none!important;}
       }
       function applyAuthorityIndexSnapshot(data){
         const result = { permissionsChanged:false, navButtonsChanged:false };
+        AUTHORITY_HOME_MATRIX = null;
         AUTHORITY_PERMISSION_NAV = getDefaultHomePermissionNav();
         try{
           const matrix = data && data.permMatrix;
           if(matrix && typeof matrix === 'object' && !Array.isArray(matrix) &&
              matrix.users && typeof matrix.users === 'object' && !Array.isArray(matrix.users)){
             const next = JSON.stringify(matrix);
+            AUTHORITY_HOME_MATRIX = JSON.parse(next);
             if(localStorage.getItem(PERM_MATRIX_KEY) !== next){
               localStorage.setItem(PERM_MATRIX_KEY, next);
               result.permissionsChanged = true;
@@ -2810,6 +2813,9 @@ body:not(.locked) #loginOverlay{display:none!important;}
             if(CURRENT_USER) refreshButtonsForCurrentUser();
             return true;
           }catch(e){
+            AUTHORITY_HOME_MATRIX = null;
+            authTableAuthorityReady = false;
+            if(CURRENT_USER) refreshButtonsForCurrentUser();
             authTableSyncError = String(e && e.message || e || '權責表讀取失敗');
             console.warn('auth authority roster sync failed', e);
             if(isRetryableAuthTableFetchError(e)) scheduleAuthTableRecoveryRetry();
@@ -2870,13 +2876,14 @@ body:not(.locked) #loginOverlay{display:none!important;}
         return ['admin','write','read'].includes(r) ? r : 'read';
       }
       function userKey(s){ return String(s || '').trim(); }
-      function loadPermMatrixSafe(){ return safeJsonParse(localStorage.getItem(PERM_MATRIX_KEY) || 'null', null) || null; }
+      function loadPermMatrixSafe(){ return AUTHORITY_HOME_MATRIX; }
       function getPermFromMatrix(pm, username, page, btnId){
         try{
           const users = pm && pm.users;
-          const wantedUser = userKey(username).toLowerCase();
+          const wantedUser = userKey(username);
           if(!users || !wantedUser) return null;
-          const storedUser = Object.keys(users).find(key => userKey(key).toLowerCase() === wantedUser);
+          const matchedUsers = Object.keys(users).filter(key => userKey(key) === wantedUser);
+          const storedUser = matchedUsers.length === 1 ? matchedUsers[0] : null;
           const userPermissions = storedUser ? users[storedUser] : null;
           const pagePermissions = userPermissions && userPermissions[String(page || 'index.html')];
           if(pagePermissions && Object.prototype.hasOwnProperty.call(pagePermissions, btnId)){
@@ -3852,9 +3859,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
         }catch(e){}
         __tasunDeferredReady.then(async()=>{
           // Restore the authoritative checkbox matrix before any cloud config pull can refresh the entry buttons.
-          if(!authTableAuthorityReady || Date.now() - authTableSyncedAt > AUTH_TABLE_SYNC_TTL_MS){
-            try{ await syncAuthTableFromAuthority(); }catch(_e){}
-          }
+          try{ await syncAuthTableFromAuthority(); }catch(_e){}
           // The cloud wrapper is loaded lazily by deferred boot. Wait for it before
           // mounting index permissions, otherwise a cold session can leave every
           // permitted entry hidden until a later focus or viewport event.
