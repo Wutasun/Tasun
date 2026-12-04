@@ -241,3 +241,20 @@ test('native username control avoids vertical clipping and retains stable option
  assert.equal(refreshes,1);
  assert.equal(select.value,'wu');
 });
+
+test('desktop transition clears mobile-only grid and title overrides without changing permission visibility',()=>{
+ const reset=section(index,'function resetMobileHomeLayout(){','function layoutButtons(){');
+ const make=(classes,props)=>({classList:{contains:k=>classes.includes(k),remove:(...ks)=>{for(const k of ks){const i=classes.indexOf(k);if(i>=0)classes.splice(i,1);}}},style:{removeProperty:k=>delete props[k]},classes,props});
+ const bar=make(['tasunR316TopBar','tasunR311TopBar'],{top:'19px',left:'19px',right:'19px','grid-template-areas':'"pill other logout"',display:'none'});
+ const title=make([],{top:'70px',left:'50%',right:'auto',bottom:'auto',transform:'translateX(-50%)','z-index':'1100'});
+ const nav=make(['tasunR316SafeLayout','tasunR311SafeLayout'],{display:'none'});
+ const menu={classList:{remove:k=>assert.equal(k,'open')},setAttribute:(k,v)=>assert.equal(v,'true')};
+ new Function('userBar','titleWrap','navArea','document',reset+';resetMobileHomeLayout();')(bar,title,nav,{getElementById:()=>menu});
+ assert.deepEqual(bar.classes,[]);
+ assert.deepEqual(bar.props,{display:'none'});
+ assert.deepEqual(title.props,{});
+ assert.deepEqual(nav.classes,[]);
+ assert.deepEqual(nav.props,{display:'none'});
+ assert.match(index,/if\(!window\.matchMedia\('\(max-width: 900px\)'\)\.matches\) resetMobileHomeLayout\(\);/);
+ assert.match(index,/#titleWrap \.site-title\{\s*font-size:clamp\(1\.25rem,7vw,2\.1rem\)!important/);
+});
