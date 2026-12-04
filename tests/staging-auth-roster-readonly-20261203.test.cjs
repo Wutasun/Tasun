@@ -39,7 +39,7 @@ test('health reports revision without touching D1', async () => {
   const worker = await loadWorker();
   const response = await worker.fetch(new Request('https://example.invalid/api/tasun/health'), {});
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).workerRevision, 'auth-roster-session-identity-cors-20261203-r4');
+  assert.equal((await response.json()).workerRevision, 'auth-roster-session-identity-cors-releaseguard-20261204-r5');
 });
 
 test('Staging Pages root and single-label preview pass CORS; unrelated origins do not', async () => {
@@ -59,4 +59,24 @@ test('Staging Pages root and single-label preview pass CORS; unrelated origins d
   const origin='https://'+domain;
   const productionLike = await worker.fetch(new Request('https://example.invalid/api/tasun/health',{headers:{Origin:origin}}),{});
   assert.notEqual(productionLike.headers.get('Access-Control-Allow-Origin'),origin);
+});
+
+test('Staging release is denied before any database or external dispatch access', async () => {
+  const worker = await loadWorker();
+  const cases = [
+    ['https://example.invalid', {STAGING_PREVIEW_CORS_PROJECT_DOMAIN:'tasun-g3-pr104-preview.pages.dev'}],
+    ['https://tasun-worker-staging.wutasun.workers.dev', {}]
+  ];
+  for (const [origin, config] of cases) {
+    const env = {...config, get DB(){ throw Error('unexpected database access'); }, get GITHUB_TOKEN(){ throw Error('unexpected token access'); }};
+    const health = await worker.fetch(new Request(origin+'/api/tasun/health'),env);
+    assert.equal((await health.json()).autoVersionRelease,false);
+    for (const role of ['admin','write','read']) {
+      const response = await worker.fetch(new Request(origin+'/api/tasun/release-version',{method:'POST',headers:{'content-type':'application/json','x-tasun-role':role,'x-tasun-user':'synthetic'},body:JSON.stringify({ref:'main'})}),env);
+      assert.equal(response.status,403);
+      assert.equal((await response.json()).error,'STAGING_RELEASE_DISABLED');
+    }
+  }
+  const health = await worker.fetch(new Request('https://example.invalid/api/tasun/health'),{});
+  assert.equal((await health.json()).autoVersionRelease,true);
 });
