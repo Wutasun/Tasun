@@ -156,3 +156,17 @@ test('homepage uses cloud matrix instead of mutable browser cache and rejects am
   api.applyAuthorityIndexSnapshot({});
   assert.equal(permission('qa'),null);
 });
+
+test('legacy matrix names preserve case-sensitive identity without ambiguous grants', () => {
+  const reader = section(index, 'function getPermFromMatrix(', 'function scheduleCloudSave(');
+  const explicit = section(index, 'function explicitPermissionValue(value){', 'function getPermissionFromAuthRow(');
+  const get = new Function('userKey', explicit+reader+';return getPermFromMatrix;')(x=>String(x||'').trim());
+  const entry = value=>({'index.html':{btn1:value}});
+  const permission = (users,name)=>get({users},name,'index.html','btn1');
+  assert.equal(permission({qa:entry(true)},'qa'),true);
+  assert.equal(permission({QA:entry(true)},'qa'),null);
+  assert.equal(permission({' qa ':entry(true)},'qa'),true);
+  assert.equal(permission({qa:entry(true),' qa ':entry(false)},'qa'),null);
+  assert.equal(permission({qa:entry(false),QA:entry(true)},'qa'),false);
+  assert.equal(permission({qa:entry(false),QA:entry(true)},'QA'),true);
+});
