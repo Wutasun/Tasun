@@ -41,7 +41,7 @@ test('homepage entries use admin default and explicit non-admin permission-matri
   assert.match(pageConstants, /const PAGE_FILE = String\(C\.PAGE_FILE \|\| 'index\.html'\);/);
   assert.match(navGuard, /getPermFromMatrix\(pm, username, PAGE_FILE,/);
 
-  assert.match(matrixReader, /Object\.keys\(users\)\.find/);
+  assert.match(matrixReader, /Object\.keys\(users\)\.filter/);
   assert.match(matrixReader, /explicitPermissionValue\(pagePermissions\[btnId\]\)/);
   assert.match(navGuard, /shouldShow = level === 'admin'/);
   assert.match(navGuard, /if\(!isAuth && level !== 'admin'\)/);
@@ -131,4 +131,28 @@ test('admin sees all five entries; write/read remain fail-closed by matrix', () 
     assert.deepEqual(run(role,{btn1:true,btn2:false,btn3:false,btn4:false}),['metro']);
     assert.deepEqual(run(role,{btn1:false,btn2:true,btn3:false,btn4:true}),['engdb','cloud']);
   }
+});
+
+test('homepage uses cloud matrix instead of mutable browser cache and rejects ambiguous identities', () => {
+  const snapshot = section(index, 'function applyAuthorityIndexSnapshot(data){', 'function isRetryableAuthTableFetchError(');
+  const reader = section(index, 'function loadPermMatrixSafe(){', 'function scheduleCloudSave(');
+  const explicit = section(index, 'function explicitPermissionValue(value){', 'function getPermissionFromAuthRow(');
+  const storage = new Map();
+  const localStorage = {getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)};
+  const api = new Function('localStorage', 'let AUTHORITY_HOME_MATRIX=null, AUTHORITY_PERMISSION_NAV=null; const PERM_MATRIX_KEY="matrix",NAV_KEY="nav"; const getDefaultHomePermissionNav=()=>[]; const userKey=s=>String(s||"").trim();'+snapshot+reader+explicit+';return {applyAuthorityIndexSnapshot,loadPermMatrixSafe,getPermFromMatrix};')(localStorage);
+  const grant = (name,value)=>({users:{[name]:{'index.html':{btn1:value}}}});
+  const permission = name=>api.getPermFromMatrix(api.loadPermMatrixSafe(),name,'index.html','btn1');
+  localStorage.setItem('matrix',JSON.stringify(grant('qa',true)));
+  assert.equal(permission('qa'),null);
+  api.applyAuthorityIndexSnapshot({permMatrix:grant('qa',true)});
+  localStorage.setItem('matrix',JSON.stringify(grant('qa',false)));
+  assert.equal(permission('qa'),true);
+  assert.equal(permission('QA'),null);
+  api.applyAuthorityIndexSnapshot({permMatrix:grant('qa',false)});
+  localStorage.setItem('matrix',JSON.stringify(grant('qa',true)));
+  assert.equal(permission('qa'),false);
+  api.applyAuthorityIndexSnapshot({permMatrix:{users:{qa:{'index.html':{btn1:true}},' qa ':{'index.html':{btn1:false}}}}});
+  assert.equal(permission('qa'),null);
+  api.applyAuthorityIndexSnapshot({});
+  assert.equal(permission('qa'),null);
 });
