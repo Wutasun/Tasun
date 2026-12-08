@@ -177,7 +177,7 @@ function stagingSessionManager(getBearer){
   catch(e){if(e.reauthorize&&check())consentOwner=owner;throw e;}
  });
 }
-function sessionManager(authorizeClient=authorize){
+function sessionManager(authorizeClient=check=>authorize(check)){
  let cached=null,identity="",pending=false,generation=0;
  function clear(){generation++;if(cached)cached.dispose();cached=null;identity="";}
  async function get(owner,check){
