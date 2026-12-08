@@ -14,8 +14,8 @@ function fixture(){
  }}}}}};
  let role='write',calls=0,permission=true,conflict=false,missing=false;
  const entry=()=>missing?{}:{'汐東文件管理表.html':{xidong_material_inspection_control:permission},...(conflict?{'xidong-doc-manager':{xidong_material_inspection_control:false}}:{})};
- const env={ATTACHMENT_ENV:'staging',ATTACHMENT_ENABLED:'1',ATTACHMENT_GRANTS:db,ATTACHMENT_VAULT_KEY:randomBytes(32).toString('base64'),TASUN_STAGING_AUTH:{async fetch(req){if(new URL(req.url).pathname==='/api/auth/public')return Response.json({ok:true,data:{auth:['a','b'].map(user=>({user,role,enabled:1})),permMatrix:{users:{a:entry(),b:entry()}},legacyMatrixAliases:[]}});assert.equal(new URL(req.url).pathname,'/api/tasun/me');const token=req.headers.get('Authorization');return Response.json({ok:true,user:token==='Bearer b'?'b':'a',role,exp:Date.now()+3600000});}}};
- const mock=async(url,opts)=>{calls++;assert.equal(url,'https://api.dropboxapi.com/oauth2/token');const p=new URLSearchParams(opts.body);return Response.json(p.get('grant_type')==='authorization_code'?{access_token:'mock-access',refresh_token:'mock-refresh',expires_in:3600}:{access_token:'mock-renewed',expires_in:3600});};
+ const env={ATTACHMENT_ENV:'staging',ATTACHMENT_ENABLED:'1',ATTACHMENT_GRANTS:db,ATTACHMENT_VAULT_KEY:randomBytes(32).toString('base64'),TASUN_STAGING_AUTH:{async fetch(req){assert.equal(req.redirect,'manual');if(new URL(req.url).pathname==='/api/auth/public')return Response.json({ok:true,data:{auth:['a','b'].map(user=>({user,role,enabled:1})),permMatrix:{users:{a:entry(),b:entry()}},legacyMatrixAliases:[]}});assert.equal(new URL(req.url).pathname,'/api/tasun/me');const token=req.headers.get('Authorization');return Response.json({ok:true,user:token==='Bearer b'?'b':'a',role,exp:Date.now()+3600000});}}};
+ const mock=async(url,opts)=>{calls++;assert.equal(url,'https://api.dropboxapi.com/oauth2/token');assert.equal(opts.redirect,'manual');const p=new URLSearchParams(opts.body);return Response.json(p.get('grant_type')==='authorization_code'?{access_token:'mock-access',refresh_token:'mock-refresh',expires_in:3600}:{access_token:'mock-renewed',expires_in:3600});};
  return {env,records,mock,calls:()=>calls,role:v=>role=v,permission:v=>permission=v,conflict:v=>conflict=v,missing:v=>missing=v};
 }
 test('B2 runtime exchange, refresh, account isolation and revoke through actual modules',async()=>{
@@ -50,4 +50,11 @@ test('B2 frontend refresh is opt-in, uses only bearer, never stores refresh cred
  const a=await manager.get('a',()=>true);assert.ok(a.valid());assert.equal(await manager.get('a',()=>true),a);assert.equal(calls,1);
  manager.clear();await manager.get('a',()=>true);assert.equal(calls,2);
  ctx.location.origin='https://wutasun.github.io';ctx.window.TasunMaterialDropbox.stagingSessionManager(()=>{throw Error('must not read bearer');});assert.equal(calls,2);
+});
+
+test('B2 refuses upstream redirect without forwarding bearer or exchanging token',async()=>{
+ const h=fixture();const {default:worker}=await import('../tasun-api/attachment-auth-staging/worker.mjs');let calls=0;
+ h.env.TASUN_STAGING_AUTH={async fetch(req){calls++;assert.equal(req.redirect,'manual');return new Response(null,{status:302,headers:{Location:'https://example.invalid/'}});}};
+ const r=await worker.fetch(new Request(endpoint+'/refresh',{method:'POST',headers:{Origin:origin,Authorization:'Bearer mock'},body:'{}'}),h.env);
+ assert.equal(r.status,503);assert.equal((await r.json()).error,'AUTH_REQUEST_FAILED');assert.equal(calls,1);assert.equal(h.records.size,0);
 });
