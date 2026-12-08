@@ -126,3 +126,26 @@ test('409 policy rejection preserves reason and candidate diagnostics without ac
  global.fetch=async(endpoint)=>endpoint.endsWith('create_shared_link_with_settings')?{ok:false,status:409,json:async()=>({error:{'.tag':'access_denied'}})}:{ok:true,json:async()=>({links:[{id:'id:target',url,link_permissions:{effective_audience:{'.tag':'public'}}}],has_more:false})};
  try{await assert.rejects(api.client('mock-token',()=>true).share({id:'id:target',path_display:'/QA/test.txt'}),/reason=access_denied, candidates=1.*audience=public.*fileMatch=yes/);}finally{global.fetch=previous;}
 });
+
+
+test('approved B1 policy reuses an exact existing public viewer link without requesting public creation',async()=>{
+ const previous=global.fetch,calls=[];
+ const link={id:'id:target',url,link_permissions:{resolved_visibility:{'.tag':'public'},effective_audience:{'.tag':'public'},link_access_level:{'.tag':'viewer'}}};
+ global.fetch=async(endpoint,options)=>{const arg=JSON.parse(options.body);calls.push([endpoint,arg]);if(endpoint.endsWith('create_shared_link_with_settings'))return {ok:false,status:409,json:async()=>({error:{'.tag':'shared_link_already_exists',shared_link_already_exists:{metadata:link}}})};assert.match(endpoint,/list_shared_links$/);return {ok:true,json:async()=>({links:[link],has_more:false})};};
+ try{assert.equal(await api.client('mock-token',()=>true).share({id:'id:target',path_display:'/QA/test.txt'}),url);assert.deepEqual(calls[0][1].settings,{audience:{'.tag':'members'},access:{'.tag':'viewer'}});assert.equal(calls.length,2);}finally{global.fetch=previous;}
+});
+test('newly created public link is rejected even when returned by Dropbox',async()=>{
+ const previous=global.fetch;
+ global.fetch=async()=>({ok:true,json:async()=>({id:'id:target',url,link_permissions:{resolved_visibility:{'.tag':'public'},effective_audience:{'.tag':'public'},link_access_level:{'.tag':'viewer'}}})});
+ try{await assert.rejects(api.client('mock-token',()=>true).share({id:'id:target'}),/未取得符合限制/);}finally{global.fetch=previous;}
+});
+test('existing public exception rejects mismatched identity, editor, missing access and non-existing conflict',async()=>{
+ const previous=global.fetch;
+ const base={id:'id:target',url,link_permissions:{resolved_visibility:{'.tag':'public'},effective_audience:{'.tag':'public'},link_access_level:{'.tag':'viewer'}}};
+ let reason='shared_link_already_exists',candidate=base;
+ global.fetch=async(endpoint)=>endpoint.endsWith('create_shared_link_with_settings')?{ok:false,status:409,json:async()=>({error:{'.tag':reason}})}:{ok:true,json:async()=>({links:[candidate],has_more:false})};
+ try{const c=api.client('mock-token',()=>true),file={id:'id:target',path_display:'/QA/test.txt'};
+ for(const bad of [{...base,id:'id:other',path_lower:'/qa/test.txt'},{...base,link_permissions:{...base.link_permissions,link_access_level:{'.tag':'editor'}}},{...base,link_permissions:{...base.link_permissions,link_access_level:undefined}},{...base,'.tag':'folder'}]){candidate=bad;await assert.rejects(c.share(file));}
+ candidate=base;reason='access_denied';await assert.rejects(c.share(file));
+ }finally{global.fetch=previous;}
+});
