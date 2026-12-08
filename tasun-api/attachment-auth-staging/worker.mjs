@@ -11,8 +11,17 @@ async function identity(request,env){
  if(!/^Bearer [^\s]+$/.test(token)||token.length>8192)throw new Failure('UNAUTH',401);
  if(!env.TASUN_STAGING_AUTH||typeof env.TASUN_STAGING_AUTH.fetch!=='function')throw new Failure('AUTH_UNAVAILABLE',503);
  let r;
- try{r=await env.TASUN_STAGING_AUTH.fetch(new Request(authority,{method:'GET',headers:{Authorization:token},redirect:'error'}));}catch(_){throw new Failure('AUTH_REQUEST_FAILED',503);}
- if(r.status>=500)throw new Failure('AUTH_REQUEST_FAILED',503);
+ try{r=await env.TASUN_STAGING_AUTH.fetch(new Request(authority,{method:'GET',headers:{Authorization:token},redirect:'error'}));}catch(e){
+  const name=['TypeError','Error','DOMException','RangeError'].includes(e?.name)?e.name:'Other';
+  const message=typeof e?.message==='string'?e.message:'';
+  const category=/redirect/i.test(message)?'REDIRECT':/service binding|service.*not found|no such service/i.test(message)?'BINDING':/invalid.*url|invalid.*request|unsupported/i.test(message)?'REQUEST':/timeout|timed out/i.test(message)?'TIMEOUT':/network|connection/i.test(message)?'NETWORK':'OTHER';
+  console.warn(JSON.stringify({event:'B2_AUTH_CALL_FAILED',stage:'service_fetch',name,category}));
+  throw new Failure('AUTH_REQUEST_FAILED',503);
+ }
+ if(r.status>=500){
+  console.warn(JSON.stringify({event:'B2_AUTH_CALL_FAILED',stage:'upstream_response',status:r.status}));
+  throw new Failure('AUTH_REQUEST_FAILED',503);
+ }
  if(!r.ok)throw new Failure('UNAUTH',401);
  const me=await r.json();
  if(me.ok!==true||typeof me.user!=='string'||!me.user||!['admin','write'].includes(me.role)||!Number.isFinite(me.exp)||me.exp<=Date.now())throw new Failure('FORBIDDEN',403);
