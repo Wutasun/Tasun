@@ -81,7 +81,7 @@ test('material form exposes editable distinct-value dropdown inputs and role-bas
   assert.match(page, /input\.setAttribute\("data-options-source","active-table-column-unique-r1171"\)/);
   assert.match(page, /row\[field\]/);
   assert.match(page, /values\.sort\(function\(a,b\).*localeCompare/);
-  assert.match(page, /isAdmin\(\)\?"":" readonly aria-readonly=/);
+  assert.match(page, /isAdmin\(\) && state\.formMode==="edit" \? \["項次"\]\.concat/);
   assert.doesNotMatch(page, /function renumber\(rows\)\{ var i=1/);
   assert.match(page, /renumber\(incoming\.filter\([\s\S]{0,240}\),tombs\)/);
 });
@@ -97,8 +97,8 @@ test('request number dropdown keeps existing suggestions and allows direct text 
 
 test('editing other fields does not reject an unchanged existing item number', () => {
   assert.match(page, /var originalData=parse\(state\.formInitial\|\|"\{\}",\{\}\);/);
-  assert.match(page, /var itemNumberChanged=state\.formMode!=="edit" \|\| validItemNumberR1171\(originalData\["項次"\]\)!==itemNo;/);
-  assert.match(page, /if\(isAdmin\(\) && itemNumberChanged\)\{\s*var duplicate=state\.rows\.concat\(deletedRows\(\)\)\.some/);
+  assert.match(page, /var itemNumberChanged=validItemNumberR1171\(originalData\["項次"\]\)!==itemNo;/);
+  assert.match(page, /if\(itemNumberChanged\)\{\s*var duplicate=state\.rows\.concat\(deletedRows\(\)\)\.some/);
 });
 
 test('Worker keeps existing item numbers authoritative for write users', async () => {
@@ -161,4 +161,18 @@ test('Worker repairs legacy duplicate numbers only during admin sync', async () 
   assert.equal(result[0].uid, 'active-row');
   assert.equal(result[0]['項次'], 3);
   assert.equal(db.store.value, 3);
+});
+
+test('material item field matches construction form visibility without changing server numbering',()=>{
+ const source=page.match(/function formFieldsR1171\(\)\{[^\n]+\}/)[0];
+ const ctx={FORM_FIELDS_ORDER_R572:['查驗類別','附件'],state:{formMode:'add'},isAdmin:()=>false};
+ vm.createContext(ctx);vm.runInContext(source,ctx);
+ const fields=()=>Array.from(vm.runInContext('formFieldsR1171()',ctx));
+ assert.deepEqual(fields(),['查驗類別','附件']);
+ ctx.isAdmin=()=>true;assert.deepEqual(fields(),['查驗類別','附件']);
+ ctx.state.formMode='edit';assert.deepEqual(fields(),['項次','查驗類別','附件']);
+ ctx.isAdmin=()=>false;assert.deepEqual(fields(),['查驗類別','附件']);
+ assert.match(page,/if\(state\.formMode==="add"\) data\["項次"\]=Math\.max\(Number\(state\.nextItemNo\)\|\|0,nextItemNumberR1171\(rows\.concat\(deletedRows\(\)\)\)\)/);
+ assert.match(page,/else delete data\["項次"\]/);
+ assert.match(page,/state\.formMode=row \? "edit" : "add";[^\n]+\n\s*buildForm\(\)/);
 });
