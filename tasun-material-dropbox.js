@@ -57,8 +57,13 @@ function safeLink(link){
   const visibility=p.resolved_visibility&&p.resolved_visibility[".tag"];
   const audience=p.effective_audience&&p.effective_audience[".tag"];
   if(u.protocol!=="https:"||u.hostname!=="www.dropbox.com"||u.username||u.password||u.port||!/^\/(?:scl\/fi|s)\/[^/]+\/[^/]+\/?$/.test(u.pathname))return "";
-  if(visibility!=="team_only"&&visibility!=="shared_folder_only"&&visibility!=="no_one"&&audience!=="members"&&audience!=="team")return "";
-  if(visibility==="public"||audience==="public")return "";
+  const restrictedVisibility=["team_only","shared_folder_only","no_one"];
+  const restrictedAudience=["members","team"];
+  if(visibility&&!restrictedVisibility.includes(visibility))return "";
+  if(audience&&!restrictedAudience.includes(audience))return "";
+  if(!visibility&&!audience)return "";
+  const access=p.link_access_level&&p.link_access_level[".tag"];
+  if(access&&access!=="viewer")return "";
   return u.href;
  }catch(_e){return "";}
 }
@@ -99,14 +104,14 @@ function client(token,check,expiresAt=Infinity){
   active(check);
   if(!file||!file.id)throw Error("缺少已上傳檔案識別碼。");
   let link;
-  try{link=await call("sharing/create_shared_link_with_settings",{path:file.id,settings:{requested_visibility:{".tag":"team_only"},audience:{".tag":"members"},access:{".tag":"viewer"}}});}
+  try{link=await call("sharing/create_shared_link_with_settings",{path:file.id,settings:{audience:{".tag":"members"},access:{".tag":"viewer"}}});}
   catch(e){
    if(e.status!==409)throw e;
    const data=await call("sharing/list_shared_links",{path:file.id,direct_only:true});
    link=(data.links||[]).find(x=>safeLink(x));
   }
   const url=link&&safeLink(link);
-  if(!url)throw Error("檔案已上傳，但未取得符合限制的分享連結；未自動公開檔案。");
+  if(!url){const p=(link&&link.link_permissions)||{};const tag=x=>{const t=x&&x[".tag"];return typeof t==="string"&&/^[a-z_]{1,40}$/.test(t)?t:"missing";};throw Error("檔案已上傳，但分享連結未通過限制驗證（visibility="+tag(p.resolved_visibility)+", audience="+tag(p.effective_audience)+", access="+tag(p.link_access_level)+"）。未自動放寬權限。");}
   return url;
  }
  return Object.freeze({folders,upload,share,valid(){return !!credential&&Date.now()+30000<expiresAt&&check();},dispose(){credential="";}});
