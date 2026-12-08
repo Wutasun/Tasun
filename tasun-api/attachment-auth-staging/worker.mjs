@@ -1,0 +1,57 @@
+import {createVault} from './vault.mjs';
+const origin='https://fix-material-dropbox-pkce-20.tasun-g3-pr104-preview.pages.dev';
+const authority='https://tasun-worker-staging.wutasun.workers.dev/api/tasun/me';
+const redirect=origin+'/dropbox-attachment-callback.html';
+const app='9wyaszrqob5ha9d';
+const scopes='files.metadata.read files.content.write sharing.read sharing.write';
+const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':origin,'Vary':'Origin','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type','X-Content-Type-Options':'nosniff'}});
+class Failure extends Error{constructor(code,status){super(code);this.status=status;}}
+async function identity(request,env){
+ const token=request.headers.get('Authorization')||'';
+ if(!/^Bearer [^\s]+$/.test(token)||token.length>8192)throw new Failure('UNAUTH',401);
+ if(!env.TASUN_STAGING_AUTH||typeof env.TASUN_STAGING_AUTH.fetch!=='function')throw new Failure('AUTH_UNAVAILABLE',503);
+ const r=await env.TASUN_STAGING_AUTH.fetch(new Request(authority,{method:'GET',headers:{Authorization:token},redirect:'error'}));
+ if(!r.ok)throw new Failure('UNAUTH',401);
+ const me=await r.json();
+ if(me.ok!==true||typeof me.user!=='string'||!me.user||!['admin','write'].includes(me.role)||!Number.isFinite(me.exp)||me.exp<=Date.now())throw new Failure('FORBIDDEN',403);
+ return me.user;
+}
+async function exchange(params){
+ const r=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({...params,client_id:app}),redirect:'error'});
+ if(!r.ok)throw new Failure('DROPBOX_REAUTHORIZE',409);
+ const t=await r.json();
+ if(typeof t.access_token!=='string'||!t.access_token||!Number.isFinite(t.expires_in)||t.expires_in<=0)throw new Failure('DROPBOX_RESPONSE',502);
+ if(t.scope&&scopes.split(' ').some(s=>!t.scope.split(' ').includes(s)))throw new Failure('DROPBOX_SCOPE',403);
+ return t;
+}
+export default {async fetch(request,env){
+ if(env.ATTACHMENT_ENV!=='staging'||env.ATTACHMENT_ENABLED!=='1')return json({ok:false,error:'DISABLED'},503);
+ if(request.headers.get('Origin')!==origin)return json({ok:false,error:'ORIGIN'},403);
+ if(request.method==='OPTIONS')return json(null,200);
+ if(request.method!=='POST')return json({ok:false,error:'METHOD'},405);
+ try{
+  const path=new URL(request.url).pathname;
+  if(!['/grant-version','/exchange','/refresh','/revoke'].includes(path))return json({ok:false,error:'NOT_FOUND'},404);
+  const id=await identity(request,env),vault=await createVault(env);
+  const recheck=async()=>{if(await identity(request,env)!==id)throw new Failure('UNAUTH',401);};
+  if(path==='/grant-version')return json({ok:true,version:await vault.version(id)});
+  if(path==='/revoke'){await recheck();await vault.revoke(id);return json({ok:true});}
+  if(path==='/exchange'){
+   const b=await request.json();
+   if(typeof b.code!=='string'||!b.code||b.code.length>4096||typeof b.verifier!=='string'||!/^[A-Za-z0-9._~-]{43,128}$/.test(b.verifier)||!Number.isSafeInteger(b.version)||b.version<0)throw new Failure('BAD_INPUT',400);
+   if(await vault.version(id)!==b.version)throw new Failure('GRANT_CHANGED',409);
+   const t=await exchange({grant_type:'authorization_code',code:b.code,code_verifier:b.verifier,redirect_uri:redirect});
+   if(typeof t.refresh_token!=='string'||!t.refresh_token)throw new Failure('OFFLINE_CONSENT_REQUIRED',409);
+   await recheck();
+   if(!await vault.grant(id,t.refresh_token,b.version))throw new Failure('GRANT_CHANGED',409);
+   return json({ok:true,accessToken:t.access_token,expiresAt:Date.now()+t.expires_in*1000});
+  }
+  const record=await vault.read(id);
+  if(!record)throw new Failure('DROPBOX_REAUTHORIZE',409);
+  const t=await exchange({grant_type:'refresh_token',refresh_token:record.refreshToken});
+  await recheck();
+  const valid=t.refresh_token&&t.refresh_token!==record.refreshToken?await vault.replaceIfVersion(id,record.version,t.refresh_token):await vault.isVersion(id,record.version);
+  if(!valid)throw new Failure('GRANT_CHANGED',409);
+  return json({ok:true,accessToken:t.access_token,expiresAt:Date.now()+t.expires_in*1000});
+ }catch(e){return json({ok:false,error:e instanceof Failure?e.message:'SERVICE_UNAVAILABLE'},e instanceof Failure?e.status:503);}
+}};
