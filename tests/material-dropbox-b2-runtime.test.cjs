@@ -1,0 +1,49 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {webcrypto,randomBytes}=require('node:crypto');
+const fs=require('node:fs'),vm=require('node:vm');
+const origin='https://fix-material-dropbox-pkce-20.tasun-g3-pr104-preview.pages.dev';
+const endpoint='https://tasun-attachment-auth-staging.wutasun.workers.dev';
+function fixture(){
+ const records=new Map();
+ const db={prepare(sql){return {bind(...args){return {async first(){assert.match(sql,/^SELECT/);return records.get(args[0])||null;},async run(){
+ let id,expected,fields;
+ if(sql.startsWith('INSERT')){[id,...fields]=args;expected=0;}else{assert.match(sql,/^UPDATE/);fields=args.slice(0,5);[id,expected]=args.slice(5);}
+ if((records.get(id)?.version||0)!==expected)return {success:true,meta:{changes:0}};
+ const [version,revoked,iv,ciphertext,tag]=fields;records.set(id,{version,revoked,iv,ciphertext,tag});return {success:true,meta:{changes:1}};
+ }}}}}};
+ let role='write',calls=0;
+ const env={ATTACHMENT_ENV:'staging',ATTACHMENT_ENABLED:'1',ATTACHMENT_GRANTS:db,ATTACHMENT_VAULT_KEY:randomBytes(32).toString('base64'),TASUN_STAGING_AUTH:{async fetch(req){assert.equal(new URL(req.url).pathname,'/api/tasun/me');const token=req.headers.get('Authorization');return Response.json({ok:true,user:token==='Bearer b'?'b':'a',role,exp:Date.now()+3600000});}}};
+ const mock=async(url,opts)=>{calls++;assert.equal(url,'https://api.dropboxapi.com/oauth2/token');const p=new URLSearchParams(opts.body);return Response.json(p.get('grant_type')==='authorization_code'?{access_token:'mock-access',refresh_token:'mock-refresh',expires_in:3600}:{access_token:'mock-renewed',expires_in:3600});};
+ return {env,records,mock,calls:()=>calls,role:v=>role=v};
+}
+test('B2 runtime exchange, refresh, account isolation and revoke through actual modules',async()=>{
+ const h=fixture(),oldFetch=global.fetch,oldCrypto=global.crypto;
+ if(!global.crypto)Object.defineProperty(global,'crypto',{value:webcrypto,configurable:true});
+ global.fetch=h.mock;
+ try{
+ const {default:worker}=await import('../tasun-api/attachment-auth-staging/worker.mjs');
+ const call=(path,body={},token='a',from=origin,env=h.env)=>worker.fetch(new Request(endpoint+path,{method:'POST',headers:{Origin:from,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}),env);
+ assert.equal((await call('/refresh')).status,409);
+ const grant=await call('/exchange',{code:'mock-code',verifier:'a'.repeat(43),version:0});assert.equal(grant.status,200);assert.equal((await grant.json()).accessToken,'mock-access');
+ assert.ok(!JSON.stringify([...h.records]).includes('mock-refresh'));
+ const refreshed=await call('/refresh');assert.equal(refreshed.status,200);const body=await refreshed.json();assert.equal(body.accessToken,'mock-renewed');assert.equal(body.refreshToken,undefined);
+ assert.equal((await call('/refresh',{},'b')).status,409);
+ h.role('read');assert.equal((await call('/refresh')).status,403);h.role('write');
+ assert.equal((await call('/refresh',{},'a','https://wutasun.github.io')).status,403);
+ assert.equal((await call('/refresh',{},'a',origin,{...h.env,ATTACHMENT_ENABLED:'0'})).status,503);
+ assert.equal((await call('/revoke')).status,200);assert.equal((await call('/refresh')).status,409);
+ assert.equal((await call('/exchange',{code:'old',verifier:'a'.repeat(43),version:0})).status,409);
+ assert.equal(h.calls(),2);
+ }finally{global.fetch=oldFetch;if(!oldCrypto)delete global.crypto;}
+});
+test('B2 frontend refresh is opt-in, uses only bearer, never stores refresh credential',async()=>{
+ const source=fs.readFileSync(require('node:path').join(__dirname,'../tasun-material-dropbox.js'),'utf8');
+ let calls=0;
+ const ctx={window:{},location:{origin,search:'?attachment_b2=1'},URL,URLSearchParams,Date,fetch:async(url,opts)=>{calls++;assert.equal(url,endpoint+'/refresh');assert.equal(opts.headers.Authorization,'Bearer mock');assert.equal(opts.credentials,'omit');return {ok:true,json:async()=>({ok:true,accessToken:'mock-access',expiresAt:Date.now()+3600000})};}};
+ vm.runInNewContext(source,ctx);
+ const manager=ctx.window.TasunMaterialDropbox.stagingSessionManager(()=> 'Bearer mock');
+ const a=await manager.get('a',()=>true);assert.ok(a.valid());assert.equal(await manager.get('a',()=>true),a);assert.equal(calls,1);
+ manager.clear();await manager.get('a',()=>true);assert.equal(calls,2);
+ ctx.location.origin='https://wutasun.github.io';ctx.window.TasunMaterialDropbox.stagingSessionManager(()=>{throw Error('must not read bearer');});assert.equal(calls,2);
+});
