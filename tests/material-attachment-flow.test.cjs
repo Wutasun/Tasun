@@ -107,3 +107,22 @@ test('invalid inline recovery path does not request sharing or upload',async()=>
  assert.equal(await h.ctx.recoverAttachmentLink(),false);
  assert.deepEqual(h.counts(),[0,0]);assert.equal(h.target.value,'old attachment');
 });
+
+
+test('409 existing-link metadata recovers only matching restricted file',async()=>{
+ const previous=global.fetch,calls=[];
+ const link={id:'id:target',url,link_permissions:{effective_audience:{'.tag':'members'},link_access_level:{'.tag':'viewer'}}};
+ global.fetch=async(endpoint,options)=>{calls.push([endpoint,JSON.parse(options.body)]);if(endpoint.endsWith('create_shared_link_with_settings'))return {ok:false,status:409,json:async()=>({error:{'.tag':'shared_link_already_exists',shared_link_already_exists:{metadata:link}}})};return {ok:true,json:async()=>({links:[],has_more:false})};};
+ try{assert.equal(await api.client('mock-token',()=>true).share({id:'id:target',path_display:'/QA/test.txt'}),url);assert.equal(calls[0][1].path,'/QA/test.txt');assert.equal(calls.length,2);}finally{global.fetch=previous;}
+});
+test('409 list pagination rejects wrong file and public link then accepts exact restricted file',async()=>{
+ const previous=global.fetch,calls=[];
+ const link=(id,audience)=>({id,url,link_permissions:{effective_audience:{'.tag':audience},link_access_level:{'.tag':'viewer'}}});
+ global.fetch=async(endpoint,options)=>{const arg=JSON.parse(options.body);calls.push(arg);if(endpoint.endsWith('create_shared_link_with_settings'))return {ok:false,status:409,json:async()=>({error:{'.tag':'shared_link_already_exists'}})};return {ok:true,json:async()=>arg.cursor?{links:[link('id:target','members')],has_more:false}:{links:[link('id:other','members'),link('id:target','public')],has_more:true,cursor:'mock-cursor'}};};
+ try{assert.equal(await api.client('mock-token',()=>true).share({id:'id:target',path_display:'/QA/test.txt'}),url);assert.deepEqual(calls[2],{cursor:'mock-cursor'});}finally{global.fetch=previous;}
+});
+test('409 policy rejection preserves reason and candidate diagnostics without accepting public link',async()=>{
+ const previous=global.fetch;
+ global.fetch=async(endpoint)=>endpoint.endsWith('create_shared_link_with_settings')?{ok:false,status:409,json:async()=>({error:{'.tag':'access_denied'}})}:{ok:true,json:async()=>({links:[{id:'id:target',url,link_permissions:{effective_audience:{'.tag':'public'}}}],has_more:false})};
+ try{await assert.rejects(api.client('mock-token',()=>true).share({id:'id:target',path_display:'/QA/test.txt'}),/reason=access_denied, candidates=1.*audience=public.*fileMatch=yes/);}finally{global.fetch=previous;}
+});
