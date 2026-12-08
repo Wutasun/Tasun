@@ -14,16 +14,17 @@ function callbackUrl(){
  return u.href;
 }
 function active(check){if(!check())throw Error("表單已關閉、切換或權限已變更。");}
-async function authorize(check){
+async function authorize(check,backend=null){
  active(check);
  const redirect=callbackUrl(), verifier=random(), state=random();
  const popup=window.open("about:blank","_blank","popup,width=620,height=760");
  if(!popup)throw Error("請允許開啟 Dropbox 授權視窗後再試。");
  try{
+  const grantVersion=backend?(await backend("grant-version",{})).version:null;
   const challenge=b64url(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
   active(check);
   const url=new URL("https://www.dropbox.com/oauth2/authorize");
-  url.search=new URLSearchParams({client_id:APP_KEY,response_type:"code",redirect_uri:redirect,state,code_challenge:challenge,code_challenge_method:"S256",token_access_type:"online",scope:scopes}).toString();
+  url.search=new URLSearchParams({client_id:APP_KEY,response_type:"code",redirect_uri:redirect,state,code_challenge:challenge,code_challenge_method:"S256",token_access_type:backend?"offline":"online",scope:scopes}).toString();
   const code=await new Promise((resolve,reject)=>{
    let interval,timeout;
    function cleanup(){window.removeEventListener("message",receive);clearInterval(interval);clearTimeout(timeout);}
@@ -39,6 +40,11 @@ async function authorize(check){
    try{popup.location.replace(url.href);}catch(e){cleanup();reject(e);}
   });
   active(check);
+  if(backend){
+   const result=await backend("exchange",{code,verifier,version:grantVersion});
+   active(check);
+   return backendClient(result,check);
+  }
   const response=await fetch("https://api.dropboxapi.com/oauth2/token",{method:"POST",credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",body:new URLSearchParams({code,grant_type:"authorization_code",client_id:APP_KEY,code_verifier:verifier,redirect_uri:redirect})});
   if(!response.ok)throw Error("Dropbox 授權交換失敗（"+response.status+"）。");
   const result=await response.json();
@@ -142,6 +148,35 @@ function client(token,check,expiresAt=Infinity){
  }
  return Object.freeze({folders,upload,existingFile,share,valid(){return !!credential&&Date.now()+30000<expiresAt&&check();},dispose(){credential="";}});
 }
+const B2_ORIGIN="https://fix-material-dropbox-pkce-20.tasun-g3-pr104-preview.pages.dev";
+const B2_ENDPOINT="https://tasun-attachment-auth-staging.wutasun.workers.dev";
+function backendClient(result,check){
+ if(!result||result.ok!==true||typeof result.accessToken!=="string"||!result.accessToken||!Number.isFinite(result.expiresAt)||result.expiresAt<=Date.now()+30000)throw Error("Dropbox 更新授權無效。");
+ return client(result.accessToken,check,result.expiresAt);
+}
+function stagingBackend(getBearer){
+ if(location.origin!==B2_ORIGIN||new URLSearchParams(location.search).get("attachment_b2")!=="1")return null;
+ return async function(endpoint,body){
+  if(!["grant-version","exchange","refresh","revoke"].includes(endpoint))throw Error("無效授權操作。");
+  const bearer=getBearer();
+  if(typeof bearer!=="string"||!/^Bearer [^\s]+$/.test(bearer))throw Error("請重新登入 Tasun 後再操作附件。");
+  const response=await fetch(B2_ENDPOINT+"/"+endpoint,{method:"POST",headers:{Authorization:bearer,"Content-Type":"application/json"},body:JSON.stringify(body),credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+  const result=await response.json();
+  if(!response.ok||result.ok!==true){const e=Error(result.error==="DROPBOX_REAUTHORIZE"?"請再次按附件操作完成 Dropbox 授權。":"Dropbox 後端授權服務未完成（"+response.status+"）。");e.reauthorize=response.status===409&&result.error==="DROPBOX_REAUTHORIZE";throw e;}
+  return result;
+ };
+}
+function stagingSessionManager(getBearer){
+ const backend=stagingBackend(getBearer);
+ if(!backend)return sessionManager();
+ let consentOwner="";
+ return sessionManager(async(check,owner)=>{
+  active(check);
+  if(consentOwner===owner){consentOwner="";return authorize(check,backend);}
+  try{return backendClient(await backend("refresh",{}),check);}
+  catch(e){if(e.reauthorize&&check())consentOwner=owner;throw e;}
+ });
+}
 function sessionManager(authorizeClient=authorize){
  let cached=null,identity="",pending=false,generation=0;
  function clear(){generation++;if(cached)cached.dispose();cached=null;identity="";}
@@ -152,14 +187,14 @@ function sessionManager(authorizeClient=authorize){
   if(pending)throw Error("Dropbox 授權進行中，請完成後再試。");
   clear();identity=owner;const epoch=generation;pending=true;
   try{
-   const candidate=await authorizeClient(()=>generation===epoch&&identity===owner&&check());
+   const candidate=await authorizeClient(()=>generation===epoch&&identity===owner&&check(),owner);
    if(generation!==epoch||!check()){candidate.dispose();throw Error("登入狀態已變更。");}
    cached=candidate;return cached;
   }finally{pending=false;}
  }
  return Object.freeze({get,clear});
 }
-const api=Object.freeze({authorize,sessionManager,DEFAULT_FOLDER,MAX_BYTES});
+const api=Object.freeze({authorize,sessionManager,stagingSessionManager,DEFAULT_FOLDER,MAX_BYTES});
 if(typeof module==="object"&&module.exports)module.exports={client,asciiJson,safeLink,sessionManager};
 else root.TasunMaterialDropbox=api;
 })(typeof window!=="undefined"?window:globalThis);
