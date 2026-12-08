@@ -1,7 +1,7 @@
 // Generated staging-only bundle; source blobs:
 // storage.mjs 7d972df6af632dfdbad52c4d75fce668b44015ad
 // vault.mjs dd8146cae6394c1fcc9c3464ac7b7b207d521c30
-// worker.mjs 5af462a92f2b56edafac958a1edd86616cb773e4
+// worker.mjs 29f829ee430272b1eacf79d727a11e6aa3cb243a
 // Dedicated staging credential DB only. Never bind the engineering DB.
 function createStorage(db){
  if(!db||typeof db.prepare!=='function')throw Error('missing credential storage');
@@ -61,8 +61,17 @@ async function identity(request,env){
  if(!/^Bearer [^\s]+$/.test(token)||token.length>8192)throw new Failure('UNAUTH',401);
  if(!env.TASUN_STAGING_AUTH||typeof env.TASUN_STAGING_AUTH.fetch!=='function')throw new Failure('AUTH_UNAVAILABLE',503);
  let r;
- try{r=await env.TASUN_STAGING_AUTH.fetch(new Request(authority,{method:'GET',headers:{Authorization:token},redirect:'error'}));}catch(_){throw new Failure('AUTH_REQUEST_FAILED',503);}
- if(r.status>=500)throw new Failure('AUTH_REQUEST_FAILED',503);
+ try{r=await env.TASUN_STAGING_AUTH.fetch(new Request(authority,{method:'GET',headers:{Authorization:token},redirect:'error'}));}catch(e){
+  const name=['TypeError','Error','DOMException','RangeError'].includes(e?.name)?e.name:'Other';
+  const message=typeof e?.message==='string'?e.message:'';
+  const category=/redirect/i.test(message)?'REDIRECT':/service binding|service.*not found|no such service/i.test(message)?'BINDING':/invalid.*url|invalid.*request|unsupported/i.test(message)?'REQUEST':/timeout|timed out/i.test(message)?'TIMEOUT':/network|connection/i.test(message)?'NETWORK':'OTHER';
+  console.warn(JSON.stringify({event:'B2_AUTH_CALL_FAILED',stage:'service_fetch',name,category}));
+  throw new Failure('AUTH_REQUEST_FAILED',503);
+ }
+ if(r.status>=500){
+  console.warn(JSON.stringify({event:'B2_AUTH_CALL_FAILED',stage:'upstream_response',status:r.status}));
+  throw new Failure('AUTH_REQUEST_FAILED',503);
+ }
  if(!r.ok)throw new Failure('UNAUTH',401);
  const me=await r.json();
  if(me.ok!==true||typeof me.user!=='string'||!me.user||!['admin','write'].includes(me.role)||!Number.isFinite(me.exp)||me.exp<=Date.now())throw new Failure('FORBIDDEN',403);
