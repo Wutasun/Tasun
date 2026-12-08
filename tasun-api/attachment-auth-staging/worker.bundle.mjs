@@ -1,7 +1,7 @@
 // Generated staging-only bundle; source blobs:
 // storage.mjs 7d972df6af632dfdbad52c4d75fce668b44015ad
 // vault.mjs dd8146cae6394c1fcc9c3464ac7b7b207d521c30
-// worker.mjs 487887878d216f81b4615424e727b8e54b8961ea
+// worker.mjs 5af462a92f2b56edafac958a1edd86616cb773e4
 // Dedicated staging credential DB only. Never bind the engineering DB.
 function createStorage(db){
  if(!db||typeof db.prepare!=='function')throw Error('missing credential storage');
@@ -60,7 +60,9 @@ async function identity(request,env){
  const token=request.headers.get('Authorization')||'';
  if(!/^Bearer [^\s]+$/.test(token)||token.length>8192)throw new Failure('UNAUTH',401);
  if(!env.TASUN_STAGING_AUTH||typeof env.TASUN_STAGING_AUTH.fetch!=='function')throw new Failure('AUTH_UNAVAILABLE',503);
- const r=await env.TASUN_STAGING_AUTH.fetch(new Request(authority,{method:'GET',headers:{Authorization:token},redirect:'error'}));
+ let r;
+ try{r=await env.TASUN_STAGING_AUTH.fetch(new Request(authority,{method:'GET',headers:{Authorization:token},redirect:'error'}));}catch(_){throw new Failure('AUTH_REQUEST_FAILED',503);}
+ if(r.status>=500)throw new Failure('AUTH_REQUEST_FAILED',503);
  if(!r.ok)throw new Failure('UNAUTH',401);
  const me=await r.json();
  if(me.ok!==true||typeof me.user!=='string'||!me.user||!['admin','write'].includes(me.role)||!Number.isFinite(me.exp)||me.exp<=Date.now())throw new Failure('FORBIDDEN',403);
@@ -105,7 +107,12 @@ export default {async fetch(request,env){
  try{
   const path=new URL(request.url).pathname;
   if(!['/grant-version','/exchange','/refresh','/revoke'].includes(path))return json({ok:false,error:'NOT_FOUND'},404);
-  const id=await identity(request,env),vault=await createVault(env);
+  const id=await identity(request,env);
+  if(!env.ATTACHMENT_GRANTS||typeof env.ATTACHMENT_GRANTS.prepare!=='function')throw new Failure('VAULT_UNAVAILABLE',503);
+  let raw;
+  try{raw=atob(env.ATTACHMENT_VAULT_KEY||'');if(raw.length!==32)throw Error('invalid');}catch(_){throw new Failure('VAULT_KEY_INVALID',503);}
+  let vault;
+  try{vault=await createVault(env);}catch(_){throw new Failure('VAULT_UNAVAILABLE',503);}
   const recheck=async()=>{if(await identity(request,env)!==id)throw new Failure('UNAUTH',401);};
   if(path==='/grant-version')return json({ok:true,version:await vault.version(id)});
   if(path==='/revoke'){await recheck();await vault.revoke(id);return json({ok:true});}
@@ -119,7 +126,8 @@ export default {async fetch(request,env){
    if(!await vault.grant(id,t.refresh_token,b.version))throw new Failure('GRANT_CHANGED',409);
    return json({ok:true,accessToken:t.access_token,expiresAt:Date.now()+t.expires_in*1000});
   }
-  const record=await vault.read(id);
+  let record;
+  try{record=await vault.read(id);}catch(_){throw new Failure('GRANT_READ_FAILED',503);}
   if(!record)throw new Failure('DROPBOX_REAUTHORIZE',409);
   const t=await exchange({grant_type:'refresh_token',refresh_token:record.refreshToken});
   await recheck();
