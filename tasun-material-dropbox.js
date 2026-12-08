@@ -44,7 +44,9 @@ async function authorize(check){
   const result=await response.json();
   active(check);
   if(typeof result.access_token!=="string"||!result.access_token)throw Error("未取得有效 Dropbox 授權。");
-  return client(result.access_token,check);
+  const seconds=Number(result.expires_in);
+  if(!Number.isFinite(seconds)||seconds<=0)throw Error('Dropbox 未提供有效授權期限。');
+  return client(result.access_token,check,Date.now()+seconds*1000);
  }finally{try{popup.close();}catch(_e){}}
 }
 function asciiJson(obj){return JSON.stringify(obj).replace(/[\u007f-\uffff]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));}
@@ -60,17 +62,17 @@ function safeLink(link){
   return u.href;
  }catch(_e){return "";}
 }
-function client(token,check){
+function client(token,check,expiresAt=Infinity){
  let credential=token;
  async function call(endpoint,arg,file){
   active(check);
-  if(!credential)throw Error("Dropbox 授權已結束。");
+  if(!credential||Date.now()+30000>=expiresAt){credential="";const e=Error("Dropbox 授權已到期，請重新授權。");e.status=401;throw e;}
   const headers={Authorization:"Bearer "+credential};
   let body,host;
   if(file){host="https://content.dropboxapi.com/2/";headers["Dropbox-API-Arg"]=asciiJson(arg);headers["Content-Type"]="application/octet-stream";body=file;}
   else{host="https://api.dropboxapi.com/2/";headers["Content-Type"]="application/json";body=JSON.stringify(arg);}
   const response=await fetch(host+endpoint,{method:"POST",headers,body,credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer"});
-  if(!response.ok){const err=Error("Dropbox 操作失敗（"+response.status+"）。");err.status=response.status;throw err;}
+  if(!response.ok){if(response.status===401)credential="";const err=Error("Dropbox 操作失敗（"+response.status+"）。");err.status=response.status;throw err;}
   const result=await response.json();
   active(check);return result;
  }
@@ -107,9 +109,26 @@ function client(token,check){
   if(!url)throw Error("檔案已上傳，但未取得符合限制的分享連結；未自動公開檔案。");
   return url;
  }
- return Object.freeze({folders,upload,share,dispose(){credential="";}});
+ return Object.freeze({folders,upload,share,valid(){return !!credential&&Date.now()+30000<expiresAt&&check();},dispose(){credential="";}});
 }
-const api=Object.freeze({authorize,DEFAULT_FOLDER,MAX_BYTES});
-if(typeof module==="object"&&module.exports)module.exports={client,asciiJson,safeLink};
+function sessionManager(authorizeClient=authorize){
+ let cached=null,identity="",pending=false,generation=0;
+ function clear(){generation++;if(cached)cached.dispose();cached=null;identity="";}
+ async function get(owner,check){
+  if(!owner||!check())throw Error("目前權限不可上傳附件。");
+  if(identity&&identity!==owner)clear();
+  if(cached&&cached.valid())return cached;
+  if(pending)throw Error("Dropbox 授權進行中，請完成後再試。");
+  clear();identity=owner;const epoch=generation;pending=true;
+  try{
+   const candidate=await authorizeClient(()=>generation===epoch&&identity===owner&&check());
+   if(generation!==epoch||!check()){candidate.dispose();throw Error("登入狀態已變更。");}
+   cached=candidate;return cached;
+  }finally{pending=false;}
+ }
+ return Object.freeze({get,clear});
+}
+const api=Object.freeze({authorize,sessionManager,DEFAULT_FOLDER,MAX_BYTES});
+if(typeof module==="object"&&module.exports)module.exports={client,asciiJson,safeLink,sessionManager};
 else root.TasunMaterialDropbox=api;
 })(typeof window!=="undefined"?window:globalThis);
