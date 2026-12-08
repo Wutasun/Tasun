@@ -12,10 +12,11 @@ function fixture(){
  if((records.get(id)?.version||0)!==expected)return {success:true,meta:{changes:0}};
  const [version,revoked,iv,ciphertext,tag]=fields;records.set(id,{version,revoked,iv,ciphertext,tag});return {success:true,meta:{changes:1}};
  }}}}}};
- let role='write',calls=0;
- const env={ATTACHMENT_ENV:'staging',ATTACHMENT_ENABLED:'1',ATTACHMENT_GRANTS:db,ATTACHMENT_VAULT_KEY:randomBytes(32).toString('base64'),TASUN_STAGING_AUTH:{async fetch(req){assert.equal(new URL(req.url).pathname,'/api/tasun/me');const token=req.headers.get('Authorization');return Response.json({ok:true,user:token==='Bearer b'?'b':'a',role,exp:Date.now()+3600000});}}};
+ let role='write',calls=0,permission=true,conflict=false,missing=false;
+ const entry=()=>missing?{}:{'汐東文件管理表.html':{xidong_material_inspection_control:permission},...(conflict?{'xidong-doc-manager':{xidong_material_inspection_control:false}}:{})};
+ const env={ATTACHMENT_ENV:'staging',ATTACHMENT_ENABLED:'1',ATTACHMENT_GRANTS:db,ATTACHMENT_VAULT_KEY:randomBytes(32).toString('base64'),TASUN_STAGING_AUTH:{async fetch(req){if(new URL(req.url).pathname==='/api/auth/public')return Response.json({ok:true,data:{auth:['a','b'].map(user=>({user,role,enabled:1})),permMatrix:{users:{a:entry(),b:entry()}},legacyMatrixAliases:[]}});assert.equal(new URL(req.url).pathname,'/api/tasun/me');const token=req.headers.get('Authorization');return Response.json({ok:true,user:token==='Bearer b'?'b':'a',role,exp:Date.now()+3600000});}}};
  const mock=async(url,opts)=>{calls++;assert.equal(url,'https://api.dropboxapi.com/oauth2/token');const p=new URLSearchParams(opts.body);return Response.json(p.get('grant_type')==='authorization_code'?{access_token:'mock-access',refresh_token:'mock-refresh',expires_in:3600}:{access_token:'mock-renewed',expires_in:3600});};
- return {env,records,mock,calls:()=>calls,role:v=>role=v};
+ return {env,records,mock,calls:()=>calls,role:v=>role=v,permission:v=>permission=v,conflict:v=>conflict=v,missing:v=>missing=v};
 }
 test('B2 runtime exchange, refresh, account isolation and revoke through actual modules',async()=>{
  const h=fixture(),oldFetch=global.fetch,oldCrypto=global.crypto;
@@ -29,6 +30,9 @@ test('B2 runtime exchange, refresh, account isolation and revoke through actual 
  assert.ok(!JSON.stringify([...h.records]).includes('mock-refresh'));
  const refreshed=await call('/refresh');assert.equal(refreshed.status,200);const body=await refreshed.json();assert.equal(body.accessToken,'mock-renewed');assert.equal(body.refreshToken,undefined);
  assert.equal((await call('/refresh',{},'b')).status,409);
+ h.permission(false);assert.equal((await call('/refresh')).status,403);h.permission(true);
+ h.conflict(true);assert.equal((await call('/refresh')).status,403);h.conflict(false);
+ h.missing(true);assert.equal((await call('/refresh')).status,403);h.missing(false);
  h.role('read');assert.equal((await call('/refresh')).status,403);h.role('write');
  assert.equal((await call('/refresh',{},'a','https://wutasun.github.io')).status,403);
  assert.equal((await call('/refresh',{},'a',origin,{...h.env,ATTACHMENT_ENABLED:'0'})).status,503);
