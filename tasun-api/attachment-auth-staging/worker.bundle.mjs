@@ -1,7 +1,7 @@
 // Generated staging-only bundle; source blobs:
 // storage.mjs 7d972df6af632dfdbad52c4d75fce668b44015ad
 // vault.mjs dd8146cae6394c1fcc9c3464ac7b7b207d521c30
-// worker.mjs 5183553177402cc8c2998d66adda1888baa9e8d7
+// worker.mjs 487887878d216f81b4615424e727b8e54b8961ea
 // Dedicated staging credential DB only. Never bind the engineering DB.
 function createStorage(db){
  if(!db||typeof db.prepare!=='function')throw Error('missing credential storage');
@@ -64,7 +64,30 @@ async function identity(request,env){
  if(!r.ok)throw new Failure('UNAUTH',401);
  const me=await r.json();
  if(me.ok!==true||typeof me.user!=='string'||!me.user||!['admin','write'].includes(me.role)||!Number.isFinite(me.exp)||me.exp<=Date.now())throw new Failure('FORBIDDEN',403);
+ if(me.role==='write'){
+  const snapshot=await env.TASUN_STAGING_AUTH.fetch(new Request(new URL('/api/auth/public',authority),{method:'GET',headers:{Authorization:token},redirect:'error'}));
+  if(!snapshot.ok)throw new Failure('PERMISSION_UNAVAILABLE',503);
+  const payload=await snapshot.json();
+  if(payload.ok!==true||!materialAllowed(payload.data,me.user))throw new Failure('PAGE_FORBIDDEN',403);
+ }
  return me.user;
+}
+function materialAllowed(data,user){
+ const users=data?.permMatrix?.users;
+ if(!users||typeof users!=='object'||Array.isArray(users)||!Array.isArray(data.auth))return false;
+ const own=(o,k)=>o!=null&&Object.prototype.hasOwnProperty.call(o,k);
+ const rows=data.auth.filter(r=>r?.user===user);
+ if(rows.length!==1||rows[0].role!=='write'||rows[0].enabled!==1)return false;
+ const aliases=Array.isArray(data.legacyMatrixAliases)?data.legacyMatrixAliases.filter(a=>a?.name===user):[];
+ if(aliases.length>1||(own(users,user)&&aliases.length))return false;
+ const key=own(users,user)?user:aliases[0]?.key;
+ if(typeof key!=='string'||!own(users,key))return false;
+ const entry=users[key],flags=[];
+ for(const page of ['汐東文件管理表.html','xidong-doc-manager']){
+  const p=entry?.[page];
+  if(own(p,'xidong_material_inspection_control'))flags.push(p.xidong_material_inspection_control);
+ }
+ return flags.length>0&&flags.every(v=>v===true||v===1);
 }
 async function exchange(params){
  const r=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({...params,client_id:app}),redirect:'error'});
