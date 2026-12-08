@@ -3,48 +3,58 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
+const api=require('../tasun-material-dropbox.js');
 const page=fs.readFileSync(require('node:path').join(__dirname,'../捷運汐止東湖線-材料查驗管控表.html'),'utf8');
+const url='https://www.dropbox.com/scl/fi/example/test.pdf';
+const folder='/材料';
 function harness(){
- const folder='https://www.dropbox.com/scl/fo/example/folder?rlkey=test';
- const file='https://www.dropbox.com/scl/fi/example/test.pdf?rlkey=test';
- const target={value:'old attachment'},store=new Map(),nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#attachmentFlowHint':{appendChild(){}}};
- let role=true, owner='user',clipboard=file,opened=[],promptValue=folder,confirmed=true;
- const ctx=vm.createContext({URL,ATTACH_DRIVE_SETTING_KEY:'setting',ATTACH_DRIVE_TAB_NAME:'tab',attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner}),canEdit:()=>role,qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},navigator:{clipboard:{readText:async()=>clipboard}},window:{prompt:()=>promptValue,confirm:()=>confirmed,open:(url)=>{opened.push(url);return {focus(){}};}},document:{createElement:()=>({})}});
- const start=page.indexOf('    function dropboxAttachmentUrl('),end=page.indexOf('    function scheduleSync(',start);
+ let role='write',owner='user',uploads=0,shares=0,shareFailure=false,uploadFailure=false,switchDuringShare=false;
+ const target={value:'old attachment'},nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#attachmentStatus':{},'#attachmentFolders':{hidden:true},'#attachmentFolderSelect':{replaceChildren(){this.options=[];},appendChild(o){this.options.push(o);}}};
+ const client={folders:async p=>[{name:'子目錄',path:p+'/子目錄'}],upload:async(p,f)=>{uploads++;if(uploadFailure)throw Error('network');return {id:'id:test',path_display:p+'/'+f.name};},share:async()=>{shares++;if(shareFailure)throw Error('sharing');if(switchDuringShare)owner='other';return url;}};
+ const ctx=vm.createContext({attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner,role}),canEdit:()=>role==='write'||role==='admin',qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},window:{confirm:()=>true,TasunMaterialDropbox:{DEFAULT_FOLDER:folder,MAX_BYTES:150000000,sessionManager:()=>({get:async(o,check)=>{assert.ok(check());return client;},clear(){}})}},document:{createElement:()=>({})}});
+ const start=page.indexOf('    var attachmentSession=null;'),end=page.indexOf('    function scheduleSync(',start);
  assert.ok(start>=0&&end>start);vm.runInContext(page.slice(start,end),ctx);
- return {ctx,target,folder,file,opened,nodes,role:v=>role=v,owner:v=>owner=v,clipboard:v=>clipboard=v,prompt:v=>promptValue=v,confirm:v=>confirmed=v};
+ async function prepare(){ctx.startAttachmentSelection();assert.equal(nodes['#attachmentFileInput'].clicked,true);assert.equal(ctx.openDropboxDrive({target:{files:[{name:'test.pdf',size:20}]}}),true);assert.equal(await ctx.setupAttachmentFolder(),true);ctx.attachmentUseFolder();}
+ return {ctx,target,nodes,prepare,counts:()=>[uploads,shares],role:v=>role=v,owner:v=>owner=v,shareFailure:v=>shareFailure=v,uploadFailure:v=>uploadFailure=v,switchDuringShare:v=>switchDuringShare=v};
 }
-test('attachment workflow keeps folder configuration session scoped and fills only confirmed file URL',async()=>{
- const h=harness(),c=h.ctx;
- c.startAttachmentSelection();assert.equal(h.nodes['#attachmentFileInput'].clicked,true);
- assert.equal(c.configuredAttachmentFolder(),h.folder);
- assert.equal(c.openDropboxDrive({target:{files:[{name:'test.pdf'}]}}),true);
- assert.deepEqual(h.opened,[h.folder]);
- assert.equal(await c.confirmAttachmentLink(),true);assert.equal(h.target.value,h.file);
- h.owner('another');assert.equal(c.configuredAttachmentFolder(),'');
+test('explicit folder confirmation precedes upload and link fill',async()=>{
+ const h=harness(),c=h.ctx;await h.prepare();
+ assert.equal(h.target.value,'old attachment');assert.deepEqual(h.counts(),[0,0]);
+ assert.equal(await c.confirmAttachmentLink(),true);assert.equal(h.target.value,url);assert.deepEqual(h.counts(),[1,1]);
 });
-test('reject folder and unsafe URLs; preserve old link on cancellation or account/row switch',async()=>{
- const h=harness(),c=h.ctx;
- assert.equal(c.dropboxAttachmentUrl(h.folder,'file'),'');
- assert.equal(c.dropboxAttachmentUrl('https://www.dropbox.com.evil.example/scl/fi/a/b','file'),'');
- assert.equal(c.dropboxAttachmentUrl('http://www.dropbox.com/scl/fi/a/b','file'),'');
- c.startAttachmentSelection();c.openDropboxDrive({target:{files:[{name:'test.pdf'}]}});
- h.clipboard(h.folder);h.prompt(h.folder);assert.equal(await c.confirmAttachmentLink(),false);assert.equal(h.target.value,'old attachment');
- h.clipboard(h.file);h.confirm(false);assert.equal(await c.confirmAttachmentLink(),false);assert.equal(h.target.value,'old attachment');
- h.confirm(true);c.state.formUid='other';assert.equal(await c.confirmAttachmentLink(),false);assert.equal(h.target.value,'old attachment');
+test('share retry never uploads the same file twice',async()=>{
+ const h=harness();await h.prepare();h.shareFailure(true);
+ assert.equal(await h.ctx.confirmAttachmentLink(),false);assert.equal(h.target.value,'old attachment');
+ h.shareFailure(false);assert.equal(await h.ctx.confirmAttachmentLink(),true);assert.deepEqual(h.counts(),[1,2]);
 });
-test('clipboard denial has manual fallback; read role cannot start or confirm',async()=>{
- const h=harness(),c=h.ctx;c.startAttachmentSelection();c.openDropboxDrive({target:{files:[{name:'test.pdf'}]}});
- c.navigator.clipboard.readText=async()=>{throw Error('denied');};h.prompt(h.file);
- assert.equal(await c.confirmAttachmentLink(),true);assert.equal(h.target.value,h.file);
- h.role(false);assert.equal(c.setupAttachmentFolder(),'');assert.equal(await c.confirmAttachmentLink(),false);
+test('ambiguous network failure stops blind upload retries',async()=>{
+ const h=harness();await h.prepare();h.uploadFailure(true);
+ assert.equal(await h.ctx.confirmAttachmentLink(),false);assert.equal(await h.ctx.confirmAttachmentLink(),false);
+ assert.deepEqual(h.counts(),[1,0]);assert.equal(h.target.value,'old attachment');
 });
-test('attachment UI hooks are present and config never embeds a shared folder URL',()=>{
- assert.match(page,/data-menu="attachment">附件上傳/);
- assert.match(page,/id="attachmentFileInput" hidden/);
- assert.match(page,/id="confirmAttachBtn">確認/);
- assert.match(page,/id="setupAttachFolderBtn"/);
- assert.match(page,/navigator\.clipboard\.readText\(\)/);
- assert.match(page,/sessionStorage\.setItem\(attachmentFolderKey\(\),url\)/);
- assert.doesNotMatch(page,/https:\/\/www\.dropbox\.com\/scl\/fo\//);
+test('read role, row switch and identity switch cannot replace attachment',async()=>{
+ const h=harness();await h.prepare();h.role('read');assert.equal(await h.ctx.confirmAttachmentLink(),false);
+ h.role('write');h.ctx.state.formUid='other';assert.equal(await h.ctx.confirmAttachmentLink(),false);
+ h.ctx.state.formUid='row-1';h.switchDuringShare(true);assert.equal(await h.ctx.confirmAttachmentLink(),false);assert.equal(h.target.value,'old attachment');
+});
+test('session reuse, expiry, account isolation and clear',async()=>{
+ let count=0,disposals=0,valid=true;
+ const manager=api.sessionManager(async check=>{count++;return {valid:()=>valid&&check(),dispose(){disposals++;}};});
+ const first=await manager.get('a',()=>true);
+ assert.equal(await manager.get('a',()=>true),first);assert.equal(count,1);
+ valid=false;await manager.get('a',()=>true);assert.equal(count,2);
+ valid=true;await manager.get('b',()=>true);assert.equal(count,3);
+ manager.clear();assert.equal(disposals,3);
+});
+test('reject public links, lookalike hosts and unknown visibility',()=>{
+ const restricted={link_permissions:{resolved_visibility:{'.tag':'team_only'}}};
+ assert.equal(api.safeLink({...restricted,url}),url);
+ assert.equal(api.safeLink({url,link_permissions:{resolved_visibility:{'.tag':'public'}}}),'');
+ assert.equal(api.safeLink({url}),'');
+ assert.equal(api.safeLink({...restricted,url:'https://www.dropbox.com.evil.example/scl/fi/x/y'}),'');
+});
+test('attachment UI hooks and no embedded folder sharing URL',()=>{
+ for(const id of ['attachmentFileInput','confirmAttachBtn','setupAttachFolderBtn','attachmentFolderSelect','attachmentUseFolderBtn'])assert.ok(page.includes('id="'+id+'"'));
+ assert.ok(page.includes('tasun-material-dropbox.js'));
+ assert.ok(!page.includes('https://www.dropbox.com/scl/fo/'));
 });
