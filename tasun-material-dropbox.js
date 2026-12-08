@@ -50,19 +50,20 @@ async function authorize(check){
  }finally{try{popup.close();}catch(_e){}}
 }
 function asciiJson(obj){return JSON.stringify(obj).replace(/[\u007f-\uffff]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));}
-function safeLink(link){
+function safeLink(link,existingPublic=false){
  try{
   const u=new URL(link.url);
   const p=link.link_permissions||{};
   const visibility=p.resolved_visibility&&p.resolved_visibility[".tag"];
   const audience=p.effective_audience&&p.effective_audience[".tag"];
   if(u.protocol!=="https:"||u.hostname!=="www.dropbox.com"||u.username||u.password||u.port||!/^\/(?:scl\/fi|s)\/[^/]+\/[^/]+\/?$/.test(u.pathname))return "";
+  const access=p.link_access_level&&p.link_access_level[".tag"];
+  if(existingPublic&&visibility==="public"&&audience==="public"&&access==="viewer")return u.href;
   const restrictedVisibility=["team_only","shared_folder_only","no_one"];
   const restrictedAudience=["members","team","no_one"];
   if(visibility&&!restrictedVisibility.includes(visibility))return "";
   if(audience&&!restrictedAudience.includes(audience))return "";
   if(!visibility&&!audience)return "";
-  const access=p.link_access_level&&p.link_access_level[".tag"];
   if(access&&access!=="viewer")return "";
   return u.href;
  }catch(_e){return "";}
@@ -129,9 +130,10 @@ function client(token,check,expiresAt=Infinity){
     data=await call("sharing/list_shared_links",{cursor:data.cursor});
    }
   }
-  const matches=x=>x&&(x.id===file.id||(file.path_lower&&x.path_lower===file.path_lower)||(typeof file.path_display==="string"&&x.path_lower===file.path_display.toLowerCase()));
+  const matches=x=>x&&x[".tag"]!=="folder"&&(x.id?x.id===file.id:((file.path_lower&&x.path_lower===file.path_lower)||(typeof file.path_display==="string"&&x.path_lower===file.path_display.toLowerCase())));
   // A successful create is scoped to the requested file; list/409 candidates must identify it.
-  const url=candidates.filter(x=>x===link||matches(x)).map(safeLink).find(Boolean);
+  const eligible=candidates.filter(x=>x===link||matches(x));
+  const url=eligible.map(x=>safeLink(x)).find(Boolean)||eligible.filter(x=>x!==link&&reason==="shared_link_already_exists"&&matches(x)).map(x=>safeLink(x,true)).find(Boolean);
   if(!url){
    const details=candidates.slice(0,8).map(x=>{const p=(x&&x.link_permissions)||{};return "visibility="+tag(p.resolved_visibility)+", audience="+tag(p.effective_audience)+", access="+tag(p.link_access_level)+", fileMatch="+(x===link||matches(x)?"yes":"no");});
    throw Error("未取得符合限制的分享連結（reason="+reason+", candidates="+candidates.length+(details.length?"; "+details.join(" | "):"")+"）。未放寬權限。");
