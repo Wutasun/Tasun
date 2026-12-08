@@ -11,13 +11,14 @@ async function identity(request,env){
  if(!/^Bearer [^\s]+$/.test(token)||token.length>8192)throw new Failure('UNAUTH',401);
  if(!env.TASUN_STAGING_AUTH||typeof env.TASUN_STAGING_AUTH.fetch!=='function')throw new Failure('AUTH_UNAVAILABLE',503);
  let r;
- try{r=await env.TASUN_STAGING_AUTH.fetch(new Request(authority,{method:'GET',headers:{Authorization:token},redirect:'error'}));}catch(e){
+ try{r=await env.TASUN_STAGING_AUTH.fetch(new Request(authority,{method:'GET',headers:{Authorization:token},redirect:'manual'}));}catch(e){
   const name=['TypeError','Error','DOMException','RangeError'].includes(e?.name)?e.name:'Other';
   const message=typeof e?.message==='string'?e.message:'';
   const category=/redirect/i.test(message)?'REDIRECT':/service binding|service.*not found|no such service/i.test(message)?'BINDING':/invalid.*url|invalid.*request|unsupported/i.test(message)?'REQUEST':/timeout|timed out/i.test(message)?'TIMEOUT':/network|connection/i.test(message)?'NETWORK':'OTHER';
   console.warn(JSON.stringify({event:'B2_AUTH_CALL_FAILED',stage:'service_fetch',name,category}));
   throw new Failure('AUTH_REQUEST_FAILED',503);
  }
+ if(r.status>=300&&r.status<400)throw new Failure('AUTH_REQUEST_FAILED',503);
  if(r.status>=500){
   console.warn(JSON.stringify({event:'B2_AUTH_CALL_FAILED',stage:'upstream_response',status:r.status}));
   throw new Failure('AUTH_REQUEST_FAILED',503);
@@ -26,7 +27,8 @@ async function identity(request,env){
  const me=await r.json();
  if(me.ok!==true||typeof me.user!=='string'||!me.user||!['admin','write'].includes(me.role)||!Number.isFinite(me.exp)||me.exp<=Date.now())throw new Failure('FORBIDDEN',403);
  if(me.role==='write'){
-  const snapshot=await env.TASUN_STAGING_AUTH.fetch(new Request(new URL('/api/auth/public',authority),{method:'GET',headers:{Authorization:token},redirect:'error'}));
+  const snapshot=await env.TASUN_STAGING_AUTH.fetch(new Request(new URL('/api/auth/public',authority),{method:'GET',headers:{Authorization:token},redirect:'manual'}));
+  if(snapshot.status>=300&&snapshot.status<400)throw new Failure('PERMISSION_UNAVAILABLE',503);
   if(!snapshot.ok)throw new Failure('PERMISSION_UNAVAILABLE',503);
   const payload=await snapshot.json();
   if(payload.ok!==true||!materialAllowed(payload.data,me.user))throw new Failure('PAGE_FORBIDDEN',403);
@@ -51,7 +53,8 @@ function materialAllowed(data,user){
  return flags.length>0&&flags.every(v=>v===true||v===1);
 }
 async function exchange(params){
- const r=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({...params,client_id:app}),redirect:'error'});
+ const r=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({...params,client_id:app}),redirect:'manual'});
+ if(r.status>=300&&r.status<400)throw new Failure('DROPBOX_RESPONSE',502);
  if(!r.ok)throw new Failure('DROPBOX_REAUTHORIZE',409);
  const t=await r.json();
  if(typeof t.access_token!=='string'||!t.access_token||!Number.isFinite(t.expires_in)||t.expires_in<=0)throw new Failure('DROPBOX_RESPONSE',502);
