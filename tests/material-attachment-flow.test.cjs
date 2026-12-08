@@ -58,3 +58,22 @@ test('attachment UI hooks and no embedded folder sharing URL',()=>{
  assert.ok(page.includes('tasun-material-dropbox.js'));
  assert.ok(!page.includes('https://www.dropbox.com/scl/fo/'));
 });
+
+
+test('Dropbox modern audience accepts restricted member viewer but rejects conflicting and editor policies',()=>{
+ const make=(permissions)=>({url,link_permissions:permissions});
+ assert.equal(api.safeLink(make({effective_audience:{'.tag':'members'},link_access_level:{'.tag':'viewer'}})),url);
+ assert.equal(api.safeLink(make({resolved_visibility:{'.tag':'shared_folder_only'}})),url);
+ assert.equal(api.safeLink(make({effective_audience:{'.tag':'public_logged_in_only'},resolved_visibility:{'.tag':'team_only'}})),'');
+ assert.equal(api.safeLink(make({effective_audience:{'.tag':'members'},resolved_visibility:{'.tag':'public'}})),'');
+ assert.equal(api.safeLink(make({effective_audience:{'.tag':'members'},link_access_level:{'.tag':'editor'}})),'');
+});
+test('share requests modern members audience without deprecated visibility',async()=>{
+ const previous=global.fetch;
+ let body;
+ global.fetch=async(endpoint,options)=>{assert.match(endpoint,/create_shared_link_with_settings$/);body=JSON.parse(options.body);return {ok:true,json:async()=>({url,link_permissions:{effective_audience:{'.tag':'members'},link_access_level:{'.tag':'viewer'}}})};};
+ try{
+  assert.equal(await api.client('mock-token',()=>true).share({id:'id:mock'}),url);
+  assert.deepEqual(body.settings,{audience:{'.tag':'members'},access:{'.tag':'viewer'}});
+ }finally{global.fetch=previous;}
+});
