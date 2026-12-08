@@ -58,7 +58,7 @@ function safeLink(link){
   const audience=p.effective_audience&&p.effective_audience[".tag"];
   if(u.protocol!=="https:"||u.hostname!=="www.dropbox.com"||u.username||u.password||u.port||!/^\/(?:scl\/fi|s)\/[^/]+\/[^/]+\/?$/.test(u.pathname))return "";
   const restrictedVisibility=["team_only","shared_folder_only","no_one"];
-  const restrictedAudience=["members","team"];
+  const restrictedAudience=["members","team","no_one"];
   if(visibility&&!restrictedVisibility.includes(visibility))return "";
   if(audience&&!restrictedAudience.includes(audience))return "";
   if(!visibility&&!audience)return "";
@@ -77,7 +77,7 @@ function client(token,check,expiresAt=Infinity){
   if(file){host="https://content.dropboxapi.com/2/";headers["Dropbox-API-Arg"]=asciiJson(arg);headers["Content-Type"]="application/octet-stream";body=file;}
   else{host="https://api.dropboxapi.com/2/";headers["Content-Type"]="application/json";body=JSON.stringify(arg);}
   const response=await fetch(host+endpoint,{method:"POST",headers,body,credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer"});
-  if(!response.ok){if(response.status===401)credential="";const err=Error("Dropbox 操作失敗（"+response.status+"）。");err.status=response.status;throw err;}
+  if(!response.ok){if(response.status===401)credential="";const err=Error("Dropbox 操作失敗（"+response.status+"）。");err.status=response.status;if(response.status===409){try{const body=await response.json();err.dropboxError=body.error||null;}catch(_e){}}throw err;}
   const result=await response.json();
   active(check);return result;
  }
@@ -110,15 +110,32 @@ function client(token,check,expiresAt=Infinity){
  async function share(file){
   active(check);
   if(!file||!file.id)throw Error("缺少已上傳檔案識別碼。");
-  let link;
-  try{link=await call("sharing/create_shared_link_with_settings",{path:file.id,settings:{audience:{".tag":"members"},access:{".tag":"viewer"}}});}
+  const tag=x=>{const t=typeof x==="string"?x:x&&x[".tag"];return typeof t==="string"&&/^[a-z_]{1,60}$/.test(t)?t:"missing";};
+  let link, candidates=[], reason="none";
+  const path=file.path_display||file.id;
+  try{link=await call("sharing/create_shared_link_with_settings",{path,settings:{audience:{".tag":"members"},access:{".tag":"viewer"}}});candidates.push(link);}
   catch(e){
    if(e.status!==409)throw e;
-   const data=await call("sharing/list_shared_links",{path:file.id,direct_only:true});
-   link=(data.links||[]).find(x=>safeLink(x));
+   const problem=e.dropboxError||{};
+   reason=tag(problem);
+   const existing=problem.shared_link_already_exists;
+   if(reason==="shared_link_already_exists"&&existing&&existing.metadata)candidates.push(existing.metadata);
+   // Do not silently reinterpret arbitrary conflicts as an existing link.
+   // A read-only list lookup is safe even when a creation policy rejected the request.
+   let data=await call("sharing/list_shared_links",{path,direct_only:true});
+   for(;;){
+    if(Array.isArray(data.links))candidates.push(...data.links);
+    if(!data.has_more||!data.cursor)break;
+    data=await call("sharing/list_shared_links",{cursor:data.cursor});
+   }
   }
-  const url=link&&safeLink(link);
-  if(!url){const p=(link&&link.link_permissions)||{};const tag=x=>{const t=x&&x[".tag"];return typeof t==="string"&&/^[a-z_]{1,40}$/.test(t)?t:"missing";};throw Error("檔案已上傳，但分享連結未通過限制驗證（visibility="+tag(p.resolved_visibility)+", audience="+tag(p.effective_audience)+", access="+tag(p.link_access_level)+"）。未自動放寬權限。");}
+  const matches=x=>x&&(x.id===file.id||(file.path_lower&&x.path_lower===file.path_lower)||(typeof file.path_display==="string"&&x.path_lower===file.path_display.toLowerCase()));
+  // A successful create is scoped to the requested file; list/409 candidates must identify it.
+  const url=candidates.filter(x=>x===link||matches(x)).map(safeLink).find(Boolean);
+  if(!url){
+   const details=candidates.slice(0,8).map(x=>{const p=(x&&x.link_permissions)||{};return "visibility="+tag(p.resolved_visibility)+", audience="+tag(p.effective_audience)+", access="+tag(p.link_access_level)+", fileMatch="+(x===link||matches(x)?"yes":"no");});
+   throw Error("未取得符合限制的分享連結（reason="+reason+", candidates="+candidates.length+(details.length?"; "+details.join(" | "):"")+"）。未放寬權限。");
+  }
   return url;
  }
  return Object.freeze({folders,upload,existingFile,share,valid(){return !!credential&&Date.now()+30000<expiresAt&&check();},dispose(){credential="";}});
