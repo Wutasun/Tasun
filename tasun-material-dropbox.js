@@ -162,7 +162,7 @@ function stagingBackend(getBearer){
   if(typeof bearer!=="string"||!/^Bearer [^\s]+$/.test(bearer))throw Error("請重新登入 Tasun 後再操作附件。");
   const response=await fetch(B2_ENDPOINT+"/"+endpoint,{method:"POST",headers:{Authorization:bearer,"Content-Type":"application/json"},body:JSON.stringify(body),credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
   const result=await response.json();
-  if(!response.ok||result.ok!==true){const e=Error(result.error==="DROPBOX_REAUTHORIZE"?"請再次按附件操作完成 Dropbox 授權。":"Dropbox 後端授權服務未完成（"+response.status+"）。");e.reauthorize=response.status===409&&result.error==="DROPBOX_REAUTHORIZE";throw e;}
+  if(!response.ok||result.ok!==true){const e=Error(result.error==="DROPBOX_REAUTHORIZE"?"請再次按附件操作完成 Dropbox 授權。":"Dropbox 後端授權服務未完成（"+response.status+" / "+(["DISABLED","AUTH_UNAVAILABLE","PERMISSION_UNAVAILABLE","SERVICE_UNAVAILABLE","VAULT_KEY_INVALID","VAULT_UNAVAILABLE","GRANT_READ_FAILED","AUTH_REQUEST_FAILED","UNAUTH","FORBIDDEN","PAGE_FORBIDDEN","ORIGIN","METHOD","GRANT_CHANGED","DROPBOX_SCOPE","DROPBOX_RESPONSE","OFFLINE_CONSENT_REQUIRED"].includes(result.error)?result.error:"UNCLASSIFIED")+"）。");e.reauthorize=response.status===409&&result.error==="DROPBOX_REAUTHORIZE";throw e;}
   return result;
  };
 }
