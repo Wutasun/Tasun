@@ -1,0 +1,115 @@
+/* Material attachments only. No shared credentials, persistent tokens or automatic overwrite. */
+(function(root){
+"use strict";
+const APP_KEY="9wyaszrqob5ha9d";
+const DEFAULT_FOLDER="/捷運汐止東湖線監造專案/施工查驗/材料";
+const MAX_BYTES=150000000;
+const scopes="files.metadata.read files.content.write sharing.read sharing.write";
+const callbackType="tasun-dropbox-attachment-oauth-v1";
+const b64url=bytes=>btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+const random=()=>b64url(crypto.getRandomValues(new Uint8Array(32)));
+function callbackUrl(){
+ const u=new URL("dropbox-attachment-callback.html",location.href);
+ if(location.protocol!=="https:" && !(location.protocol==="http:" && location.hostname==="localhost"))throw Error("請使用 HTTPS 或 localhost 測試環境。");
+ return u.href;
+}
+function active(check){if(!check())throw Error("表單已關閉、切換或權限已變更。");}
+async function authorize(check){
+ active(check);
+ const redirect=callbackUrl(), verifier=random(), state=random();
+ const popup=window.open("about:blank","_blank","popup,width=620,height=760");
+ if(!popup)throw Error("請允許開啟 Dropbox 授權視窗後再試。");
+ try{
+  const challenge=b64url(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
+  active(check);
+  const url=new URL("https://www.dropbox.com/oauth2/authorize");
+  url.search=new URLSearchParams({client_id:APP_KEY,response_type:"code",redirect_uri:redirect,state,code_challenge:challenge,code_challenge_method:"S256",token_access_type:"online",scope:scopes}).toString();
+  const code=await new Promise((resolve,reject)=>{
+   let interval,timeout;
+   function cleanup(){window.removeEventListener("message",receive);clearInterval(interval);clearTimeout(timeout);}
+   function receive(e){
+    if(e.origin!==location.origin || e.source!==popup || !e.data || e.data.type!==callbackType || e.data.state!==state)return;
+    cleanup();
+    if(e.data.error || typeof e.data.code!=="string" || !e.data.code)reject(Error("Dropbox 授權未完成。"));
+    else resolve(e.data.code);
+   }
+   window.addEventListener("message",receive);
+   interval=setInterval(()=>{if(!check()||popup.closed){cleanup();reject(Error("Dropbox 授權已取消。"));}},500);
+   timeout=setTimeout(()=>{cleanup();reject(Error("Dropbox 授權逾時。"));},180000);
+   try{popup.location.replace(url.href);}catch(e){cleanup();reject(e);}
+  });
+  active(check);
+  const response=await fetch("https://api.dropboxapi.com/oauth2/token",{method:"POST",credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",body:new URLSearchParams({code,grant_type:"authorization_code",client_id:APP_KEY,code_verifier:verifier,redirect_uri:redirect})});
+  if(!response.ok)throw Error("Dropbox 授權交換失敗（"+response.status+"）。");
+  const result=await response.json();
+  active(check);
+  if(typeof result.access_token!=="string"||!result.access_token)throw Error("未取得有效 Dropbox 授權。");
+  return client(result.access_token,check);
+ }finally{try{popup.close();}catch(_e){}}
+}
+function asciiJson(obj){return JSON.stringify(obj).replace(/[\u007f-\uffff]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));}
+function safeLink(link){
+ try{
+  const u=new URL(link.url);
+  const p=link.link_permissions||{};
+  const visibility=p.resolved_visibility&&p.resolved_visibility[".tag"];
+  const audience=p.effective_audience&&p.effective_audience[".tag"];
+  if(u.protocol!=="https:"||u.hostname!=="www.dropbox.com"||u.username||u.password||u.port||!/^\/(?:scl\/fi|s)\/[^/]+\/[^/]+\/?$/.test(u.pathname))return "";
+  if(visibility!=="team_only"&&visibility!=="shared_folder_only"&&visibility!=="no_one"&&audience!=="members"&&audience!=="team")return "";
+  if(visibility==="public"||audience==="public")return "";
+  return u.href;
+ }catch(_e){return "";}
+}
+function client(token,check){
+ let credential=token;
+ async function call(endpoint,arg,file){
+  active(check);
+  if(!credential)throw Error("Dropbox 授權已結束。");
+  const headers={Authorization:"Bearer "+credential};
+  let body,host;
+  if(file){host="https://content.dropboxapi.com/2/";headers["Dropbox-API-Arg"]=asciiJson(arg);headers["Content-Type"]="application/octet-stream";body=file;}
+  else{host="https://api.dropboxapi.com/2/";headers["Content-Type"]="application/json";body=JSON.stringify(arg);}
+  const response=await fetch(host+endpoint,{method:"POST",headers,body,credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer"});
+  if(!response.ok){const err=Error("Dropbox 操作失敗（"+response.status+"）。");err.status=response.status;throw err;}
+  const result=await response.json();
+  active(check);return result;
+ }
+ async function folders(path){
+  let data=await call("files/list_folder",{path,recursive:false,include_deleted:false});
+  let result=[];
+  for(;;){
+   result.push(...data.entries.filter(e=>e[".tag"]==="folder"&&typeof e.path_display==="string").map(e=>({name:e.name,path:e.path_display,id:e.id})));
+   if(!data.has_more)break;
+   data=await call("files/list_folder/continue",{cursor:data.cursor});
+  }
+  return result;
+ }
+ async function upload(path,file){
+  active(check);
+  if(!file||typeof file.name!=="string"||!file.name||/[\/\\]/.test(file.name)||file.name==="."||file.name==="..")throw Error("檔案名稱無效。");
+  if(!Number.isFinite(file.size)||file.size>MAX_BYTES)throw Error("單檔上限 150 MB，請選擇較小檔案。");
+  if(typeof path!=="string"||(path!==""&&!path.startsWith("/")))throw Error("上傳目錄無效。");
+  const result=await call("files/upload",{path:path+"/"+file.name,mode:{".tag":"add"},autorename:true,mute:false,strict_conflict:false},file);
+  if(!result.id||!result.path_display)throw Error("未取得上傳檔案識別碼。");
+  return result;
+ }
+ async function share(file){
+  active(check);
+  if(!file||!file.id)throw Error("缺少已上傳檔案識別碼。");
+  let link;
+  try{link=await call("sharing/create_shared_link_with_settings",{path:file.id,settings:{requested_visibility:{".tag":"team_only"},audience:{".tag":"members"},access:{".tag":"viewer"}}});}
+  catch(e){
+   if(e.status!==409)throw e;
+   const data=await call("sharing/list_shared_links",{path:file.id,direct_only:true});
+   link=(data.links||[]).find(x=>safeLink(x));
+  }
+  const url=link&&safeLink(link);
+  if(!url)throw Error("檔案已上傳，但未取得符合限制的分享連結；未自動公開檔案。");
+  return url;
+ }
+ return Object.freeze({folders,upload,share,dispose(){credential="";}});
+}
+const api=Object.freeze({authorize,DEFAULT_FOLDER,MAX_BYTES});
+if(typeof module==="object"&&module.exports)module.exports={client,asciiJson,safeLink};
+else root.TasunMaterialDropbox=api;
+})(typeof window!=="undefined"?window:globalThis);
