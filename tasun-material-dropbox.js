@@ -100,6 +100,13 @@ function client(token,check,expiresAt=Infinity){
   if(!result.id||!result.path_display)throw Error("未取得上傳檔案識別碼。");
   return result;
  }
+ async function existingFile(path){
+  active(check);
+  if(typeof path!=="string"||!path.startsWith("/")||path.endsWith("/")||path.split("/").some(x=>x==="."||x===".."))throw Error("請輸入完整 Dropbox 檔案路徑。");
+  const result=await call("files/get_metadata",{path,include_deleted:false});
+  if(result[".tag"]!=="file"||!result.id||!result.path_display)throw Error("指定路徑不是有效檔案。");
+  return result;
+ }
  async function share(file){
   active(check);
   if(!file||!file.id)throw Error("缺少已上傳檔案識別碼。");
@@ -114,7 +121,7 @@ function client(token,check,expiresAt=Infinity){
   if(!url){const p=(link&&link.link_permissions)||{};const tag=x=>{const t=x&&x[".tag"];return typeof t==="string"&&/^[a-z_]{1,40}$/.test(t)?t:"missing";};throw Error("檔案已上傳，但分享連結未通過限制驗證（visibility="+tag(p.resolved_visibility)+", audience="+tag(p.effective_audience)+", access="+tag(p.link_access_level)+"）。未自動放寬權限。");}
   return url;
  }
- return Object.freeze({folders,upload,share,valid(){return !!credential&&Date.now()+30000<expiresAt&&check();},dispose(){credential="";}});
+ return Object.freeze({folders,upload,existingFile,share,valid(){return !!credential&&Date.now()+30000<expiresAt&&check();},dispose(){credential="";}});
 }
 function sessionManager(authorizeClient=authorize){
  let cached=null,identity="",pending=false,generation=0;
