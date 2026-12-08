@@ -10,8 +10,8 @@ const folder='/材料';
 function harness(){
  let role='write',owner='user',uploads=0,shares=0,shareFailure=false,uploadFailure=false,switchDuringShare=false;
  const target={value:'old attachment'},nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#attachmentStatus':{},'#attachmentFolders':{hidden:true},'#attachmentFolderSelect':{replaceChildren(){this.options=[];},appendChild(o){this.options.push(o);}}};
- const client={folders:async p=>[{name:'子目錄',path:p+'/子目錄'}],upload:async(p,f)=>{uploads++;if(uploadFailure)throw Error('network');return {id:'id:test',path_display:p+'/'+f.name};},share:async()=>{shares++;if(shareFailure)throw Error('sharing');if(switchDuringShare)owner='other';return url;}};
- const ctx=vm.createContext({attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner,role}),canEdit:()=>role==='write'||role==='admin',qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},window:{confirm:()=>true,TasunMaterialDropbox:{DEFAULT_FOLDER:folder,MAX_BYTES:150000000,sessionManager:()=>({get:async(o,check)=>{assert.ok(check());return client;},clear(){}})}},document:{createElement:()=>({})}});
+ const client={existingFile:async p=>({id:'id:existing',path_display:p}),folders:async p=>[{name:'子目錄',path:p+'/子目錄'}],upload:async(p,f)=>{uploads++;if(uploadFailure)throw Error('network');return {id:'id:test',path_display:p+'/'+f.name};},share:async()=>{shares++;if(shareFailure)throw Error('sharing');if(switchDuringShare)owner='other';return url;}};
+ const ctx=vm.createContext({attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner,role}),canEdit:()=>role==='write'||role==='admin',qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},window:{prompt:()=>'/QA/test.txt',confirm:()=>true,TasunMaterialDropbox:{DEFAULT_FOLDER:folder,MAX_BYTES:150000000,sessionManager:()=>({get:async(o,check)=>{assert.ok(check());return client;},clear(){}})}},document:{createElement:()=>({})}});
  const start=page.indexOf('    var attachmentSession=null;'),end=page.indexOf('    function scheduleSync(',start);
  assert.ok(start>=0&&end>start);vm.runInContext(page.slice(start,end),ctx);
  async function prepare(){ctx.startAttachmentSelection();assert.equal(nodes['#attachmentFileInput'].clicked,true);assert.equal(ctx.openDropboxDrive({target:{files:[{name:'test.pdf',size:20}]}}),true);assert.equal(await ctx.setupAttachmentFolder(),true);ctx.attachmentUseFolder();}
@@ -76,4 +76,19 @@ test('share requests modern members audience without deprecated visibility',asyn
   assert.equal(await api.client('mock-token',()=>true).share({id:'id:mock'}),url);
   assert.deepEqual(body.settings,{audience:{'.tag':'members'},access:{'.tag':'viewer'}});
  }finally{global.fetch=previous;}
+});
+
+test('recover existing file link without uploading any bytes',async()=>{
+ const h=harness();assert.equal(await h.ctx.recoverAttachmentLink(),true);
+ assert.equal(h.target.value,url);assert.deepEqual(h.counts(),[0,1]);
+});
+test('existing file recovery failure or read role preserves attachment',async()=>{
+ const h=harness();h.shareFailure(true);assert.equal(await h.ctx.recoverAttachmentLink(),false);
+ assert.equal(h.target.value,'old attachment');assert.deepEqual(h.counts(),[0,1]);
+ h.role('read');assert.equal(await h.ctx.recoverAttachmentLink(),false);assert.deepEqual(h.counts(),[0,1]);
+});
+test('existing file metadata lookup uses metadata endpoint, rejects folder',async()=>{
+ const previous=global.fetch;let type='file',calls=0;
+ global.fetch=async(endpoint,options)=>{calls++;assert.match(endpoint,/files\/get_metadata$/);assert.deepEqual(JSON.parse(options.body),{path:'/QA/test.txt',include_deleted:false});return {ok:true,json:async()=>({'.tag':type,id:'id:existing',path_display:'/QA/test.txt'})};};
+ try{const c=api.client('mock-token',()=>true);assert.equal((await c.existingFile('/QA/test.txt')).id,'id:existing');type='folder';await assert.rejects(c.existingFile('/QA/test.txt'));await assert.rejects(c.existingFile('/QA/../test.txt'));assert.equal(calls,2);}finally{global.fetch=previous;}
 });
