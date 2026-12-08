@@ -9,7 +9,7 @@ const url='https://www.dropbox.com/scl/fi/example/test.pdf';
 const folder='/材料';
 function harness(){
  let role='write',owner='user',uploads=0,shares=0,shareFailure=false,uploadFailure=false,switchDuringShare=false;
- const target={value:'old attachment'},nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#attachmentStatus':{},'#attachmentFolders':{hidden:true},'#attachmentFolderSelect':{replaceChildren(){this.options=[];},appendChild(o){this.options.push(o);}}};
+ const target={value:'old attachment'},nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#recoverAttachPath':{value:'/QA/test.txt'},'#attachmentStatus':{},'#attachmentFolders':{hidden:true},'#attachmentFolderSelect':{replaceChildren(){this.options=[];},appendChild(o){this.options.push(o);}}};
  const client={existingFile:async p=>({id:'id:existing',path_display:p}),folders:async p=>[{name:'子目錄',path:p+'/子目錄'}],upload:async(p,f)=>{uploads++;if(uploadFailure)throw Error('network');return {id:'id:test',path_display:p+'/'+f.name};},share:async()=>{shares++;if(shareFailure)throw Error('sharing');if(switchDuringShare)owner='other';return url;}};
  const ctx=vm.createContext({attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner,role}),canEdit:()=>role==='write'||role==='admin',qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},window:{prompt:()=>'/QA/test.txt',confirm:()=>true,TasunMaterialDropbox:{DEFAULT_FOLDER:folder,MAX_BYTES:150000000,sessionManager:()=>({get:async(o,check)=>{assert.ok(check());return client;},clear(){}})}},document:{createElement:()=>({})}});
  const start=page.indexOf('    var attachmentSession=null;'),end=page.indexOf('    function scheduleSync(',start);
@@ -91,4 +91,19 @@ test('existing file metadata lookup uses metadata endpoint, rejects folder',asyn
  const previous=global.fetch;let type='file',calls=0;
  global.fetch=async(endpoint,options)=>{calls++;assert.match(endpoint,/files\/get_metadata$/);assert.deepEqual(JSON.parse(options.body),{path:'/QA/test.txt',include_deleted:false});return {ok:true,json:async()=>({'.tag':type,id:'id:existing',path_display:'/QA/test.txt'})};};
  try{const c=api.client('mock-token',()=>true);assert.equal((await c.existingFile('/QA/test.txt')).id,'id:existing');type='folder';await assert.rejects(c.existingFile('/QA/test.txt'));await assert.rejects(c.existingFile('/QA/../test.txt'));assert.equal(calls,2);}finally{global.fetch=previous;}
+});
+
+test('recovery uses inline path and direct click rather than native blocking dialogs',()=>{
+ const start=page.indexOf('    async function recoverAttachmentLink()'),end=page.indexOf('    function retryAttachmentOpen()',start);
+ assert.ok(start>=0&&end>start);
+ const code=page.slice(start,end);
+ assert.ok(code.includes('qs("#recoverAttachPath")'));
+ assert.doesNotMatch(code,/window\.(prompt|confirm)\(/);
+ assert.ok(page.includes('id="recoverAttachConfirmBtn"'));
+ assert.ok(page.includes('if(b.id==="recoverAttachConfirmBtn"){ ev.preventDefault(); recoverAttachmentLink(); return; }'));
+});
+test('invalid inline recovery path does not request sharing or upload',async()=>{
+ const h=harness();h.nodes['#recoverAttachPath'].value='invalid';
+ assert.equal(await h.ctx.recoverAttachmentLink(),false);
+ assert.deepEqual(h.counts(),[0,0]);assert.equal(h.target.value,'old attachment');
 });
