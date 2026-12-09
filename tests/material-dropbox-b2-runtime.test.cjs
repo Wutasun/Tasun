@@ -24,11 +24,11 @@ test('B2 runtime exchange, refresh, account isolation and revoke through actual 
  global.fetch=h.mock;
  try{
  const {default:worker}=await import('../tasun-api/attachment-auth-staging/worker.mjs');
- const call=(path,body={},token='a',from=origin,env=h.env)=>worker.fetch(new Request(endpoint+path,{method:'POST',headers:{Origin:from,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}),env);
+ const call=(path,body={},token='a',from=origin,env=h.env)=>worker.fetch(new Request(endpoint+'/b3'+path,{method:'POST',headers:{Origin:from,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}),env);
  assert.equal((await call('/refresh')).status,409);
- const grant=await call('/exchange',{code:'mock-code',verifier:'a'.repeat(43),version:0});assert.equal(grant.status,200);assert.equal((await grant.json()).accessToken,'mock-access');
+ const grant=await call('/exchange',{code:'mock-code',verifier:'a'.repeat(43),version:0});assert.equal(grant.status,200);assert.deepEqual(Object.keys(await grant.json()).sort(),['authorized','expiresAt','ok','protocol']);
  assert.ok(!JSON.stringify([...h.records]).includes('mock-refresh'));
- const refreshed=await call('/refresh');assert.equal(refreshed.status,200);const body=await refreshed.json();assert.equal(body.accessToken,'mock-renewed');assert.equal(body.refreshToken,undefined);
+ const refreshed=await call('/refresh');assert.equal(refreshed.status,200);const body=await refreshed.json();assert.equal(body.accessToken,undefined);assert.equal(body.protocol,'b3');assert.equal(body.refreshToken,undefined);
  assert.equal((await call('/refresh',{},'b')).status,409);
  h.permission(false);assert.equal((await call('/refresh')).status,403);h.permission(true);
  h.conflict(true);assert.equal((await call('/refresh')).status,403);h.conflict(false);
@@ -41,20 +41,64 @@ test('B2 runtime exchange, refresh, account isolation and revoke through actual 
  assert.equal(h.calls(),2);
  }finally{global.fetch=oldFetch;if(!oldCrypto)delete global.crypto;}
 });
-test('B2 frontend refresh is opt-in, uses only bearer, never stores refresh credential',async()=>{
+test('B3 frontend requires server protocol on staging even without opt-in query',async()=>{
  const source=fs.readFileSync(require('node:path').join(__dirname,'../tasun-material-dropbox.js'),'utf8');
  let calls=0;
- const ctx={window:{},location:{origin,search:'?attachment_b2=1'},URL,URLSearchParams,Date,fetch:async(url,opts)=>{calls++;assert.equal(url,endpoint+'/refresh');assert.equal(opts.headers.Authorization,'Bearer mock');assert.equal(opts.credentials,'omit');return {ok:true,json:async()=>({ok:true,accessToken:'mock-access',expiresAt:Date.now()+3600000})};}};
+ const ctx={window:{},location:{origin,search:'?attachment_b2=1'},URL,URLSearchParams,Date,fetch:async(url,opts)=>{calls++;assert.equal(url,endpoint+'/b3/refresh');assert.equal(opts.headers.Authorization,'Bearer mock');assert.equal(opts.credentials,'omit');return {ok:true,json:async()=>({ok:true,authorized:true,protocol:'b3',expiresAt:Date.now()+3600000})};}};
  vm.runInNewContext(source,ctx);
  const manager=ctx.window.TasunMaterialDropbox.stagingSessionManager(()=> 'Bearer mock');
  const a=await manager.get('a',()=>true);assert.ok(a.valid());assert.equal(await manager.get('a',()=>true),a);assert.equal(calls,1);
  manager.clear();await manager.get('a',()=>true);assert.equal(calls,2);
- ctx.location.origin='https://wutasun.github.io';ctx.window.TasunMaterialDropbox.stagingSessionManager(()=>{throw Error('must not read bearer');});assert.equal(calls,2);
+ ctx.location.search='';await ctx.window.TasunMaterialDropbox.stagingSessionManager(()=> 'Bearer mock').get('a',()=>true);assert.equal(calls,3);
+ ctx.location.origin='https://wutasun.github.io';ctx.window.TasunMaterialDropbox.stagingSessionManager(()=>{throw Error('must not read bearer');});assert.equal(calls,3);
 });
 
 test('B2 refuses upstream redirect without forwarding bearer or exchanging token',async()=>{
  const h=fixture();const {default:worker}=await import('../tasun-api/attachment-auth-staging/worker.mjs');let calls=0;
  h.env.TASUN_STAGING_AUTH={async fetch(req){calls++;assert.equal(req.redirect,'manual');return new Response(null,{status:302,headers:{Location:'https://example.invalid/'}});}};
- const r=await worker.fetch(new Request(endpoint+'/refresh',{method:'POST',headers:{Origin:origin,Authorization:'Bearer mock'},body:'{}'}),h.env);
+ const r=await worker.fetch(new Request(endpoint+'/b3/refresh',{method:'POST',headers:{Origin:origin,Authorization:'Bearer mock'},body:'{}'}),h.env);
  assert.equal(r.status,503);assert.equal((await r.json()).error,'AUTH_REQUEST_FAILED');assert.equal(calls,1);assert.equal(h.records.size,0);
+});
+
+test('B3 backend enforces exact root, admin creation, existing parents and protected sharing',async()=>{
+ const h=fixture(),oldFetch=global.fetch,oldCrypto=global.crypto;
+ if(!global.crypto)Object.defineProperty(global,'crypto',{value:webcrypto,configurable:true});
+ const root='/捷運汐止東湖線監造專案/施工查驗/材料',file=root+'/qa.pdf',calls=[];
+ const folder=(path)=>({'.tag':'folder',id:'id:folder',name:path.split('/').at(-1),path_display:path});
+ const fileMeta={'.tag':'file',id:'id:qa',name:'qa.pdf',path_display:file};
+ global.fetch=async(url,opts)=>{
+  if(url.endsWith('/oauth2/token'))return h.mock(url,opts);
+  const op=url.split('/2/')[1],b=opts.headers['Dropbox-API-Arg']?JSON.parse(opts.headers['Dropbox-API-Arg']):JSON.parse(opts.body);calls.push({op,b});
+  assert.equal(opts.redirect,'manual');assert.match(opts.headers.Authorization,/^Bearer mock-/);
+  if(op==='files/get_metadata'){if(b.path===root||b.path===root+'/child')return Response.json(folder(b.path));if(b.path===file)return Response.json(fileMeta);return Response.json({error:{'.tag':'path'}},{status:409});}
+  if(op==='files/list_folder')return Response.json({entries:[folder(root+'/child'),folder(root+'-outside'),folder(root+'/child/deep')],has_more:false});
+  if(op==='files/create_folder_v2')return Response.json({metadata:folder(b.path)});
+  if(op==='files/upload')return Response.json(fileMeta);
+  if(op==='files/upload_session/start')return Response.json({session_id:'mock-session'});
+  if(op==='files/upload_session/append_v2')return new Response(null,{status:200});
+  if(op==='files/upload_session/finish')return Response.json(fileMeta);
+  if(op==='sharing/create_shared_link_with_settings')return Response.json({id:'id:qa',url:'https://www.dropbox.com/scl/fi/example/qa.pdf',link_permissions:{effective_audience:{'.tag':'no_one'},link_access_level:{'.tag':'viewer'}}});
+  throw Error('unexpected Dropbox op '+op);
+ };
+ try{
+  const {default:worker}=await import('../tasun-api/attachment-auth-staging/worker.mjs');
+  const call=(op,b={},bytes,token='a')=>worker.fetch(new Request(endpoint+'/b3/'+op,{method:'POST',headers:{Origin:origin,Authorization:'Bearer '+token,'Content-Type':bytes===undefined?'application/json':'application/octet-stream',...(bytes===undefined?{}:{'X-Attachment-Args':JSON.stringify(b).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))})},body:bytes===undefined?JSON.stringify(b):bytes}),h.env);
+  const grant=await call('exchange',{code:'mock-code',verifier:'a'.repeat(43),version:0});assert.equal(grant.status,200);assert.doesNotMatch(JSON.stringify(await grant.json()),/mock-access|mock-refresh/);
+  const legacy=await worker.fetch(new Request(endpoint+'/refresh',{method:'POST',headers:{Origin:origin,Authorization:'Bearer a'},body:'{}'}),h.env);assert.equal(legacy.status,403);
+  for(const path of ['',root+'-outside',root+'/../other',root+'//child','/other',root+'/child/'])assert.equal((await call('folders',{path})).status,403);
+  assert.equal((await call('create-folder',{path:root,name:'new'})).status,403);assert.equal(calls.length,0);
+  const list=await call('folders',{path:root});assert.equal(list.status,200);assert.equal((await list.json()).result.length,1);
+  assert.equal((await call('upload',{path:root+'/missing',name:'qa.pdf'},new Uint8Array([1]))).status,409);
+  assert.equal(calls.filter(x=>x.op==='files/upload').length,0);
+  assert.equal((await call('upload',{path:root,name:'../qa.pdf'},new Uint8Array([1]))).status,400);
+  const upload=await call('upload',{path:root,name:'qa.pdf'},new Uint8Array([1,2]));assert.equal(upload.status,200);assert.equal((await upload.json()).result.id,'id:qa');assert.equal(calls.at(-1).b.mode['.tag'],'add');
+  assert.equal((await call('share',{path:file,id:'id:wrong'})).status,409);
+  const shared=await call('share',{path:file,id:'id:qa'});assert.equal(shared.status,200);assert.match((await shared.json()).result,/dropbox\.com/);assert.equal(calls.at(-1).b.settings.audience['.tag'],'no_one');
+  h.role('admin');assert.equal((await call('create-folder',{path:root,name:'new'})).status,200);assert.equal(calls.at(-1).b.autorename,false);
+  assert.equal((await call('create-folder',{path:root,name:'bad/name'})).status,400);
+  h.role('write');const size=8*1024*1024+3,start=await call('upload-start',{path:root,name:'qa.pdf',size},new Uint8Array(size-3));assert.equal(start.status,200);const ticket=(await start.json()).result.ticket;
+  assert.equal((await call('upload-finish',{ticket:ticket+'x'},new Uint8Array(3))).status,403);
+  const finish=await call('upload-finish',{ticket},new Uint8Array(3));assert.equal(finish.status,200);assert.equal(calls.at(-1).b.commit.path,file);
+  h.role('read');assert.equal((await call('folders',{path:root})).status,403);
+ }finally{global.fetch=oldFetch;if(!oldCrypto)delete global.crypto;}
 });
