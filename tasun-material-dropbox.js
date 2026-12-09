@@ -43,7 +43,7 @@ async function authorize(check,backend=null){
   if(backend){
    const result=await backend("exchange",{code,verifier,version:grantVersion});
    active(check);
-   return backendClient(result,check);
+   return backendClient(result,check,backend);
   }
   const response=await fetch("https://api.dropboxapi.com/oauth2/token",{method:"POST",credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",body:new URLSearchParams({code,grant_type:"authorization_code",client_id:APP_KEY,code_verifier:verifier,redirect_uri:redirect})});
   if(!response.ok)throw Error("Dropbox 授權交換失敗（"+response.status+"）。");
@@ -151,19 +151,35 @@ function client(token,check,expiresAt=Infinity){
 }
 const B2_ORIGIN="https://fix-material-dropbox-pkce-20.tasun-g3-pr104-preview.pages.dev";
 const B2_ENDPOINT="https://tasun-attachment-auth-staging.wutasun.workers.dev";
-function backendClient(result,check){
- if(!result||result.ok!==true||typeof result.accessToken!=="string"||!result.accessToken||!Number.isFinite(result.expiresAt)||result.expiresAt<=Date.now()+30000)throw Error("Dropbox 更新授權無效。");
- return client(result.accessToken,check,result.expiresAt);
+function backendClient(result,check,backend){
+ if(!result||result.ok!==true||result.authorized!==true||result.protocol!=="b3"||!Number.isFinite(result.expiresAt)||result.expiresAt<=Date.now()+30000)throw Error("B3 後端尚未就緒，禁止回退為瀏覽器直連。");
+ let valid=true;
+ async function run(op,b,bytes){active(check);if(!valid)throw Error("附件授權已結束。");const r=await backend(op,b,bytes);active(check);return r.result;}
+ return Object.freeze({
+  folders:path=>run("folders",{path}),
+  createFolder:(path,name)=>run("create-folder",{path,name}),
+  existingFile:path=>run("existing-file",{path}),
+  share:file=>run("share",{path:file.path_display,id:file.id}),
+  async upload(path,file){
+   if(!file||!Number.isSafeInteger(file.size)||file.size>MAX_BYTES)throw Error("單檔上限 150 MB。");
+   const chunk=8*1024*1024;
+   if(file.size<=chunk)return run("upload",{path,name:file.name},file);
+   let part=await run("upload-start",{path,name:file.name,size:file.size},file.slice(0,chunk));
+   for(let offset=chunk;offset<file.size;offset+=chunk){const end=Math.min(offset+chunk,file.size);part=await run(end===file.size?"upload-finish":"upload-append",{ticket:part.ticket},file.slice(offset,end));}return part;
+  },valid:()=>valid&&check(),dispose(){valid=false;}
+ });
 }
 function stagingBackend(getBearer){
- if(location.origin!==B2_ORIGIN||new URLSearchParams(location.search).get("attachment_b2")!=="1")return null;
- return async function(endpoint,body){
-  if(!["grant-version","exchange","refresh","revoke"].includes(endpoint))throw Error("無效授權操作。");
+ if(location.origin!==B2_ORIGIN)return null;
+ return async function(endpoint,body,bytes){
+  if(!["grant-version","exchange","refresh","revoke","folders","create-folder","existing-file","share","upload","upload-start","upload-append","upload-finish"].includes(endpoint))throw Error("無效授權操作。");
   const bearer=getBearer();
   if(typeof bearer!=="string"||!/^Bearer [^\s]+$/.test(bearer))throw Error("請重新登入 Tasun 後再操作附件。");
-  const response=await fetch(B2_ENDPOINT+"/"+endpoint,{method:"POST",headers:{Authorization:bearer,"Content-Type":"application/json"},body:JSON.stringify(body),credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+  const binary=bytes!==undefined,headers={Authorization:bearer,"Content-Type":binary?"application/octet-stream":"application/json"};
+  if(binary)headers["X-Attachment-Args"]=asciiJson(body);
+  const response=await fetch(B2_ENDPOINT+"/b3/"+endpoint,{method:"POST",headers,body:binary?bytes:JSON.stringify(body),credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
   const result=await response.json();
-  if(!response.ok||result.ok!==true){const e=Error(result.error==="DROPBOX_REAUTHORIZE"?"請再次按附件操作完成 Dropbox 授權。":"Dropbox 後端授權服務未完成（"+response.status+" / "+(["DISABLED","AUTH_UNAVAILABLE","PERMISSION_UNAVAILABLE","SERVICE_UNAVAILABLE","VAULT_KEY_INVALID","VAULT_UNAVAILABLE","GRANT_READ_FAILED","AUTH_REQUEST_FAILED","UNAUTH","FORBIDDEN","PAGE_FORBIDDEN","ORIGIN","METHOD","GRANT_CHANGED","DROPBOX_SCOPE","DROPBOX_RESPONSE","OFFLINE_CONSENT_REQUIRED"].includes(result.error)?result.error:"UNCLASSIFIED")+"）。");e.reauthorize=response.status===409&&result.error==="DROPBOX_REAUTHORIZE";throw e;}
+  if(!response.ok||result.ok!==true){const e=Error(result.error==="DROPBOX_REAUTHORIZE"?"請再次按附件操作完成 Dropbox 授權。":"Dropbox 後端授權服務未完成（"+response.status+" / "+(["DISABLED","AUTH_UNAVAILABLE","PERMISSION_UNAVAILABLE","SERVICE_UNAVAILABLE","VAULT_KEY_INVALID","VAULT_UNAVAILABLE","GRANT_READ_FAILED","AUTH_REQUEST_FAILED","UNAUTH","FORBIDDEN","PAGE_FORBIDDEN","ORIGIN","METHOD","GRANT_CHANGED","DROPBOX_SCOPE","DROPBOX_RESPONSE","OFFLINE_CONSENT_REQUIRED","B3_REQUIRED","PATH_FORBIDDEN","ADMIN_REQUIRED","BAD_INPUT","FOLDER_REQUIRED","FILE_REQUIRED","FILE_CHANGED","DROPBOX_CONFLICT","SHARE_POLICY","SIZE_LIMIT","UPLOAD_TICKET","FOLDER_LIMIT"].includes(result.error)?result.error:"UNCLASSIFIED")+"）。");e.status=response.status;e.reauthorize=response.status===409&&result.error==="DROPBOX_REAUTHORIZE";throw e;}
   return result;
  };
 }
@@ -174,7 +190,7 @@ function stagingSessionManager(getBearer){
  return sessionManager(async(check,owner)=>{
   active(check);
   if(consentOwner===owner){consentOwner="";return authorize(check,backend);}
-  try{return backendClient(await backend("refresh",{}),check);}
+  try{return backendClient(await backend("refresh",{}),check,backend);}
   catch(e){if(e.reauthorize&&check())consentOwner=owner;throw e;}
  });
 }
