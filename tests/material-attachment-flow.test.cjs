@@ -68,13 +68,13 @@ test('Dropbox modern audience accepts restricted member viewer but rejects confl
  assert.equal(api.safeLink(make({effective_audience:{'.tag':'members'},resolved_visibility:{'.tag':'public'}})),'');
  assert.equal(api.safeLink(make({effective_audience:{'.tag':'members'},link_access_level:{'.tag':'editor'}})),'');
 });
-test('share requests modern members audience without deprecated visibility',async()=>{
+test('share requests existing-access-only no_one audience without deprecated visibility',async()=>{
  const previous=global.fetch;
  let body;
  global.fetch=async(endpoint,options)=>{assert.match(endpoint,/create_shared_link_with_settings$/);body=JSON.parse(options.body);return {ok:true,json:async()=>({url,link_permissions:{effective_audience:{'.tag':'members'},link_access_level:{'.tag':'viewer'}}})};};
  try{
   assert.equal(await api.client('mock-token',()=>true).share({id:'id:mock'}),url);
-  assert.deepEqual(body.settings,{audience:{'.tag':'members'},access:{'.tag':'viewer'}});
+  assert.deepEqual(body.settings,{audience:{'.tag':'no_one'},access:{'.tag':'viewer'}});
  }finally{global.fetch=previous;}
 });
 
@@ -132,7 +132,7 @@ test('approved B1 policy reuses an exact existing public viewer link without req
  const previous=global.fetch,calls=[];
  const link={id:'id:target',url,link_permissions:{resolved_visibility:{'.tag':'public'},effective_audience:{'.tag':'public'},link_access_level:{'.tag':'viewer'}}};
  global.fetch=async(endpoint,options)=>{const arg=JSON.parse(options.body);calls.push([endpoint,arg]);if(endpoint.endsWith('create_shared_link_with_settings'))return {ok:false,status:409,json:async()=>({error:{'.tag':'shared_link_already_exists',shared_link_already_exists:{metadata:link}}})};assert.match(endpoint,/list_shared_links$/);return {ok:true,json:async()=>({links:[link],has_more:false})};};
- try{assert.equal(await api.client('mock-token',()=>true).share({id:'id:target',path_display:'/QA/test.txt'}),url);assert.deepEqual(calls[0][1].settings,{audience:{'.tag':'members'},access:{'.tag':'viewer'}});assert.equal(calls.length,2);}finally{global.fetch=previous;}
+ try{assert.equal(await api.client('mock-token',()=>true).share({id:'id:target',path_display:'/QA/test.txt'}),url);assert.deepEqual(calls[0][1].settings,{audience:{'.tag':'no_one'},access:{'.tag':'viewer'}});assert.equal(calls.length,2);}finally{global.fetch=previous;}
 });
 test('newly created public link is rejected even when returned by Dropbox',async()=>{
  const previous=global.fetch;
@@ -148,4 +148,19 @@ test('existing public exception rejects mismatched identity, editor, missing acc
  for(const bad of [{...base,id:'id:other',path_lower:'/qa/test.txt'},{...base,link_permissions:{...base.link_permissions,link_access_level:{'.tag':'editor'}}},{...base,link_permissions:{...base.link_permissions,link_access_level:undefined}},{...base,'.tag':'folder'}]){candidate=bad;await assert.rejects(c.share(file));}
  candidate=base;reason='access_denied';await assert.rejects(c.share(file));
  }finally{global.fetch=previous;}
+});
+
+
+test('new link uses no_one viewer and accepts existing-access-only response',async()=>{
+ const previous=global.fetch,calls=[];
+ global.fetch=async(endpoint,options)=>{calls.push(JSON.parse(options.body));assert.match(endpoint,/create_shared_link_with_settings$/);return {ok:true,json:async()=>({id:'id:target',url,link_permissions:{effective_audience:{'.tag':'no_one'},resolved_visibility:{'.tag':'no_one'},link_access_level:{'.tag':'viewer'}}})};};
+ try{assert.equal(await api.client('mock-token',()=>true).share({id:'id:target',path_display:'/QA/test.pdf'}),url);assert.deepEqual(calls,[{path:'/QA/test.pdf',settings:{audience:{'.tag':'no_one'},access:{'.tag':'viewer'}}}]);}finally{global.fetch=previous;}
+});
+test('settings rejection reports subtype without any public creation or repeated upload',async()=>{
+ const previous=global.fetch,calls=[];
+ global.fetch=async(endpoint,options)=>{calls.push([endpoint,JSON.parse(options.body)]);return endpoint.endsWith('create_shared_link_with_settings')?{ok:false,status:409,json:async()=>({error:{'.tag':'settings_error',settings_error:{'.tag':'invalid_settings'}}})}:{ok:true,json:async()=>({links:[],has_more:false})};};
+ try{await assert.rejects(api.client('mock-token',()=>true).share({id:'id:target',path_display:'/QA/test.pdf'}),/reason=settings_error, candidates=0, settings=invalid_settings/);assert.equal(calls.length,2);assert.equal(calls[0][1].settings.audience['.tag'],'no_one');assert.match(calls[1][0],/list_shared_links$/);}finally{global.fetch=previous;}
+});
+test('attachment workflow suffixes are visible without changing click targets',()=>{
+ for(const [id,label] of [['openAttachBtn','附件上傳1'],['setupAttachFolderBtn','選擇資料夾2'],['attachmentEnterBtn','進入子目錄2-1'],['attachmentUseFolderBtn','使用目前目錄2-2'],['confirmAttachBtn','確認3'],['recoverAttachBtn','取得既有檔案連結A1'],['recoverAttachConfirmBtn','確認取得受限連結A2']])assert.ok(page.includes('id="'+id+'">'+label+'</button>'));
 });
