@@ -14,7 +14,7 @@ function callbackUrl(){
  return u.href;
 }
 function active(check){if(!check())throw Error("表單已關閉、切換或權限已變更。");}
-async function authorize(check,backend=null){
+async function authorize(check,backend=null,forceLogin=false){
  active(check);
  if(location.origin===B2_ORIGIN&&!backend)throw Error("Staging 必須使用 B3 後端授權。");
  const redirect=callbackUrl(), verifier=random(), state=random();
@@ -26,6 +26,7 @@ async function authorize(check,backend=null){
   active(check);
   const url=new URL("https://www.dropbox.com/oauth2/authorize");
   url.search=new URLSearchParams({client_id:APP_KEY,response_type:"code",redirect_uri:redirect,state,code_challenge:challenge,code_challenge_method:"S256",token_access_type:backend?"offline":"online",scope:scopes}).toString();
+  if(backend&&forceLogin)url.searchParams.set("force_reauthentication","true");
   const code=await new Promise((resolve,reject)=>{
    let interval,timeout;
    function cleanup(){window.removeEventListener("message",receive);clearInterval(interval);clearTimeout(timeout);}
@@ -180,20 +181,37 @@ function stagingBackend(getBearer){
   if(binary)headers["X-Attachment-Args"]=asciiJson(body);
   const response=await fetch(B2_ENDPOINT+"/b3/"+endpoint,{method:"POST",headers,body:binary?bytes:JSON.stringify(body),credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
   const result=await response.json();
-  if(!response.ok||result.ok!==true){const e=Error(result.error==="DROPBOX_REAUTHORIZE"?"請再次按附件操作完成 Dropbox 授權。":"Dropbox 後端授權服務未完成（"+response.status+" / "+(["DISABLED","AUTH_UNAVAILABLE","PERMISSION_UNAVAILABLE","SERVICE_UNAVAILABLE","VAULT_KEY_INVALID","VAULT_UNAVAILABLE","GRANT_READ_FAILED","AUTH_REQUEST_FAILED","UNAUTH","FORBIDDEN","PAGE_FORBIDDEN","ORIGIN","METHOD","GRANT_CHANGED","DROPBOX_SCOPE","DROPBOX_RESPONSE","OFFLINE_CONSENT_REQUIRED","B3_REQUIRED","PATH_FORBIDDEN","ADMIN_REQUIRED","BAD_INPUT","FOLDER_REQUIRED","FILE_REQUIRED","FILE_CHANGED","DROPBOX_CONFLICT","SHARE_POLICY","SIZE_LIMIT","UPLOAD_TICKET","FOLDER_LIMIT"].includes(result.error)?result.error:"UNCLASSIFIED")+"）。");e.status=response.status;e.reauthorize=response.status===409&&result.error==="DROPBOX_REAUTHORIZE";throw e;}
+  if(!response.ok||result.ok!==true){const e=Error(result.error==="DROPBOX_REAUTHORIZE"?"請再次按附件操作完成 Dropbox 授權。":"Dropbox 後端授權服務未完成（"+response.status+" / "+(["DISABLED","AUTH_UNAVAILABLE","PERMISSION_UNAVAILABLE","SERVICE_UNAVAILABLE","VAULT_KEY_INVALID","VAULT_UNAVAILABLE","GRANT_READ_FAILED","AUTH_REQUEST_FAILED","UNAUTH","FORBIDDEN","PAGE_FORBIDDEN","ORIGIN","METHOD","GRANT_CHANGED","DROPBOX_SCOPE","DROPBOX_RESPONSE","OFFLINE_CONSENT_REQUIRED","B3_REQUIRED","PATH_FORBIDDEN","ADMIN_REQUIRED","BAD_INPUT","FOLDER_REQUIRED","FILE_REQUIRED","FILE_CHANGED","DROPBOX_CONFLICT","SHARE_POLICY","SIZE_LIMIT","UPLOAD_TICKET","FOLDER_LIMIT"].includes(result.error)?result.error:"UNCLASSIFIED")+"）。");e.status=response.status;e.code=result.error==="DROPBOX_CONFLICT"?"DROPBOX_CONFLICT":"";e.reauthorize=response.status===409&&result.error==="DROPBOX_REAUTHORIZE";throw e;}
   return result;
  };
 }
 function stagingSessionManager(getBearer){
  const backend=stagingBackend(getBearer);
  if(!backend)return sessionManager();
- let consentOwner="";
- return sessionManager(async(check,owner)=>{
+ let consentOwner="",reconnectOwner="",attemptedOwner="";
+ const manager=sessionManager(async(check,owner)=>{
   active(check);
-  if(consentOwner===owner){consentOwner="";return authorize(check,backend);}
-  try{return backendClient(await backend("refresh",{}),check,backend);}
+  // A root lookup conflict may be a stale grant for another Dropbox account.
+  // Only the next explicit user action opens a fresh login; never revoke the old grant.
+  const guardedBackend=async(op,b,bytes)=>{
+   try{return await backend(op,b,bytes);}
+   catch(e){
+    if(op==="folders"&&b?.path===DEFAULT_FOLDER&&e.status===409&&e.code==="DROPBOX_CONFLICT"&&check()){
+     if(attemptedOwner!==owner){
+      reconnectOwner=owner;manager.clear();
+      throw Error("目前 Dropbox 授權找不到指定材料目錄。請再次按「選擇資料夾2」，重新登入您可存取材料目錄的本人 Dropbox 帳號。");
+     }
+     throw Error("重新連結後仍無法讀取指定材料目錄（409 / DROPBOX_CONFLICT）。請停止重試並確認授權帳號及 API 目錄範圍。");
+    }
+    throw e;
+   }
+  };
+  if(reconnectOwner===owner){reconnectOwner="";consentOwner="";attemptedOwner=owner;return authorize(check,guardedBackend,true);}
+  if(consentOwner===owner){consentOwner="";return authorize(check,guardedBackend);}
+  try{return backendClient(await backend("refresh",{}),check,guardedBackend);}
   catch(e){if(e.reauthorize&&check())consentOwner=owner;throw e;}
  });
+ return manager;
 }
 function sessionManager(authorizeClient=check=>authorize(check)){
  let cached=null,identity="",pending=false,generation=0;
