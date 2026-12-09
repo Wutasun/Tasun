@@ -64,3 +64,24 @@ test('B1 staging rejects failed verification and only fills verified restricted 
  assert.equal(c.b1Verified(h.file),true);
  h.owner('another');assert.equal(c.b1Verified(h.file),false);
 });
+
+test('B1 private App Folder URL is accepted only on isolated preview and Staging API',()=>{
+ const h=harness(true),c=h.ctx;
+ const privateUrl='https://dropbox.com/home/應用程式/Tasun-B1-Staging-QA';
+ const canonical=new URL(privateUrl).href;
+ assert.equal(c.dropboxAttachmentUrl(privateUrl,'folder'),canonical);
+ assert.equal(c.dropboxAttachmentUrl('https://www.dropbox.com/home/Apps/Tasun-B1-Staging-QA','folder'),'https://www.dropbox.com/home/Apps/Tasun-B1-Staging-QA');
+ assert.equal(c.dropboxAttachmentUrl(privateUrl,'file'),'');
+ h.prompt(privateUrl);c.startAttachmentSelection();
+ assert.equal(h.nodes['#attachmentFileInput'].clicked,true);
+ assert.equal(c.configuredAttachmentFolder(),canonical);
+ assert.equal(c.openDropboxDrive({target:{files:[{name:'Tasun-B1-QA-20261210.txt'}]}}),true);
+ assert.deepEqual(h.opened,[canonical]);
+ h.owner('another');assert.equal(c.configuredAttachmentFolder(),'');
+ for(const bad of ['https://dropbox.com/home/材料','https://dropbox.com/home/Apps/Other','https://dropbox.com/home/Apps/Tasun-B1-Staging-QA/subfolder','https://dropbox.com.evil.example/home/Apps/Tasun-B1-Staging-QA','https://user@dropbox.com/home/Apps/Tasun-B1-Staging-QA','http://dropbox.com/home/Apps/Tasun-B1-Staging-QA',privateUrl+'?redirect=1',privateUrl+'#test']){
+   assert.equal(c.dropboxAttachmentUrl(bad,'folder'),'');
+ }
+ assert.equal(harness().ctx.dropboxAttachmentUrl(privateUrl,'folder'),'');
+ c.API_BASE='https://tasun-worker.wutasun.workers.dev';
+ assert.equal(c.dropboxAttachmentUrl(privateUrl,'folder'),'');
+});
