@@ -5,7 +5,13 @@ const redirect=origin+'/dropbox-attachment-callback.html';
 const app='9wyaszrqob5ha9d';
 const scopes='files.metadata.read files.content.write sharing.read sharing.write';
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':origin,'Vary':'Origin','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type, X-Attachment-Args','X-Content-Type-Options':'nosniff'}});
-class Failure extends Error{constructor(code,status){super(code);this.status=status;}}
+class Failure extends Error{
+ constructor(code,status){
+  super(code);this.status=status;
+  /** @type {unknown} */
+  this.dropboxError=null;
+ }
+}
 async function identity(request,env){
  const token=request.headers.get('Authorization')||'';
  if(!/^Bearer [^\s]+$/.test(token)||token.length>8192)throw new Failure('UNAUTH',401);
