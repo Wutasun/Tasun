@@ -9,7 +9,7 @@ const url='https://www.dropbox.com/scl/fi/example/test.pdf';
 const folder='/材料';
 function harness(){
  let role='write',owner='user',uploads=0,shares=0,shareFailure=false,uploadFailure=false,switchDuringShare=false;
- const target={value:'old attachment'},nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#recoverAttachPath':{value:'/QA/test.txt'},'#attachmentStatus':{},'#attachmentFolders':{hidden:true},'#attachmentFolderSelect':{replaceChildren(){this.options=[];},appendChild(o){this.options.push(o);}}};
+ const target={value:'old attachment'},nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#recoverAttachPath':{value:'/QA/test.txt',dataset:{}},'#attachmentPathNote':{},'#attachmentDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentStatus':{},'#attachmentFolders':{hidden:true},'#attachmentFolderSelect':{replaceChildren(){this.options=[];},appendChild(o){this.options.push(o);}}};
  const client={existingFile:async p=>({id:'id:existing',path_display:p}),folders:async p=>[{name:'子目錄',path:p+'/子目錄'}],upload:async(p,f)=>{uploads++;if(uploadFailure)throw Error('network');return {id:'id:test',path_display:p+'/'+f.name};},share:async()=>{shares++;if(shareFailure)throw Error('sharing');if(switchDuringShare)owner='other';return url;}};
  const ctx=vm.createContext({attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner,role}),canEdit:()=>role==='write'||role==='admin',qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},window:{prompt:()=>'/QA/test.txt',confirm:()=>true,TasunMaterialDropbox:{DEFAULT_FOLDER:folder,MAX_BYTES:150000000,sessionManager:()=>({get:async(o,check)=>{assert.ok(check());return client;},clear(){}})}},document:{createElement:()=>({})}});
  const start=page.indexOf('    var attachmentSession=null;'),end=page.indexOf('    function scheduleSync(',start);
@@ -178,4 +178,28 @@ test('attachment UI separates required normal upload from optional existing-file
  assert.match(recovery,/A2 成功後直接儲存，不必再按確認上傳3/);
  assert.match(upload,/必要｜/);assert.match(upload,/上一層（選擇性）/);
  assert.match(page,/\.form #attachmentFolders\[hidden\],\.form #recoverAttachPanel\[hidden\]/);
+});
+
+
+test('attachment dialog opens independently and cannot close while busy',()=>{
+ const h=harness(),d=h.nodes['#attachmentDialog'];assert.equal(h.ctx.openAttachmentDialog(),true);assert.equal(d.open,true);
+ h.ctx.attachmentFlow={busy:true};assert.equal(h.ctx.closeAttachmentDialog(),false);assert.equal(d.open,true);
+ h.ctx.attachmentFlow.busy=false;assert.equal(h.ctx.closeAttachmentDialog(),true);assert.equal(d.open,false);
+ h.role('read');assert.equal(h.ctx.openAttachmentDialog(),false);
+});
+test('planned path autofills and actual Dropbox autorename replaces only automatic text',async()=>{
+ const h=harness(),input=h.nodes['#recoverAttachPath'];input.value='';await h.prepare();assert.equal(input.value,folder+'/test.pdf');
+ assert.match(h.nodes['#attachmentPathNote'].textContent,/預計路徑/);assert.equal(await h.ctx.recoverAttachmentLink(),false);assert.deepEqual(h.counts(),[0,0]);
+ h.ctx.attachmentAutoPath(folder+'/test (1).pdf',true);assert.equal(input.value,folder+'/test (1).pdf');assert.match(h.nodes['#attachmentPathNote'].textContent,/實際路徑/);
+ input.value='/manual/other.pdf';h.ctx.attachmentAutoPath(folder+'/test (2).pdf',true);assert.equal(input.value,'/manual/other.pdf');
+});
+test('actual upload path is filled even if link generation fails, without repeated upload',async()=>{
+ const h=harness(),input=h.nodes['#recoverAttachPath'];input.value='';await h.prepare();h.shareFailure(true);
+ assert.equal(await h.ctx.confirmAttachmentLink(),false);assert.equal(input.value,folder+'/test.pdf');assert.match(h.nodes['#attachmentPathNote'].textContent,/實際路徑/);assert.equal(h.target.value,'old attachment');h.shareFailure(false);assert.equal(await h.ctx.confirmAttachmentLink(),true);assert.deepEqual(h.counts(),[1,2]);
+});
+test('main attachment input and launcher precede native dialog, recovery path is editable',()=>{
+ const launcher=page.indexOf('id="attachmentDialogOpenBtn"'),dialog=page.indexOf('<dialog id="attachmentDialog"'),upload=page.indexOf('id="attachmentUploadGroup"'),recovery=page.indexOf('id="attachmentRecoveryGroup"'),close=page.indexOf('</dialog>',dialog);
+ assert.ok(launcher>=0&&launcher<dialog&&dialog<upload&&upload<recovery&&recovery<close);
+ const path=page.match(/<input type="text" id="recoverAttachPath"[^>]*>/)[0];assert.doesNotMatch(path,/readonly|disabled/);
+ assert.match(page,/d\.showModal\(\)/);
 });
