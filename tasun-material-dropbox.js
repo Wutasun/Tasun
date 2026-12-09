@@ -16,6 +16,7 @@ function callbackUrl(){
 function active(check){if(!check())throw Error("表單已關閉、切換或權限已變更。");}
 async function authorize(check,backend=null){
  active(check);
+ if(location.origin===B2_ORIGIN&&!backend)throw Error("Staging 必須使用 B3 後端授權。");
  const redirect=callbackUrl(), verifier=random(), state=random();
  const popup=window.open("about:blank","_blank","popup,width=620,height=760");
  if(!popup)throw Error("請允許開啟 Dropbox 授權視窗後再試。");
