@@ -198,8 +198,8 @@ test('actual upload path is filled even if link generation fails, without repeat
  assert.equal(await h.ctx.confirmAttachmentLink(),false);assert.equal(input.value,folder+'/test.pdf');assert.match(h.nodes['#attachmentPathNote'].textContent,/實際路徑/);assert.equal(h.target.value,'old attachment');h.shareFailure(false);assert.equal(await h.ctx.confirmAttachmentLink(),true);assert.deepEqual(h.counts(),[1,2]);
 });
 test('main attachment input and launcher precede native dialog, recovery path is editable',()=>{
- const launcher=page.indexOf('id="attachmentDialogOpenBtn"'),dialog=page.indexOf('<dialog id="attachmentDialog"'),upload=page.indexOf('id="attachmentUploadGroup"'),recovery=page.indexOf('id="attachmentRecoveryGroup"'),close=page.indexOf('</dialog>',dialog);
- assert.ok(launcher>=0&&launcher<dialog&&dialog<upload&&upload<recovery&&recovery<close);
+ const launcher=page.indexOf('id="attachmentDialogOpenBtn"'),dialog=page.indexOf('<dialog id="attachmentDialog"'),upload=page.indexOf('id="attachmentUploadGroup"'),recovery=page.indexOf('id="attachmentRecoveryGroup"'),picker=page.indexOf('<dialog id="attachmentFolderDialog"',dialog),pickerClose=page.indexOf('</dialog>',picker),close=page.indexOf('</dialog>',pickerClose+9);
+ assert.ok(launcher>=0&&launcher<dialog&&dialog<upload&&upload<picker&&picker<pickerClose&&pickerClose<recovery&&recovery<close);
  const path=page.match(/<input type="text" id="recoverAttachPath"[^>]*>/)[0];assert.doesNotMatch(path,/readonly|disabled/);
  assert.match(page,/d\.showModal\(\)/);
 });
