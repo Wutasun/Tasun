@@ -1,7 +1,7 @@
 // Generated staging-only bundle; source blobs:
 // storage.mjs 7d972df6af632dfdbad52c4d75fce668b44015ad
 // vault.mjs dd8146cae6394c1fcc9c3464ac7b7b207d521c30
-// worker.mjs a5a7f098d5eac4128b97252f11762ebbc89efc37
+// worker.mjs a8b8233191e5fd35cb9f26fd4b07b68b51059add
 // Dedicated staging credential DB only. Never bind the engineering DB.
 function createStorage(db){
  if(!db||typeof db.prepare!=='function')throw Error('missing credential storage');
@@ -217,12 +217,12 @@ function dropboxClient(token,guard){
 
  return {folders,createFolder,upload,start,append,finish,existingFile,share};
 }
-const enc=new TextEncoder();
-const b64=b=>btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const ticketEnc=new TextEncoder();
+const ticketB64=b=>btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const unb64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
-async function ticketKey(raw){const base=await crypto.subtle.importKey('raw',Uint8Array.from(raw,c=>c.charCodeAt(0)),'HKDF',false,['deriveKey']);return crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:enc.encode('Tasun-B3'),info:enc.encode('upload-session-v1')},base,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);}
-async function signTicket(key,value){const body=b64(enc.encode(JSON.stringify(value)));return body+'.'+b64(new Uint8Array(await crypto.subtle.sign('HMAC',key,enc.encode(body))));}
-async function verifyTicket(key,ticket,id,version){try{if(typeof ticket!=='string'||ticket.length>12000)throw Error();const parts=ticket.split('.');if(parts.length!==2||!await crypto.subtle.verify('HMAC',key,unb64(parts[1]),enc.encode(parts[0])))throw Error();const v=JSON.parse(new TextDecoder().decode(unb64(parts[0])));if(v.user!==id||v.version!==version||v.exp<=Date.now()||!inRoot(v.path)||!segment(v.name)||!Number.isSafeInteger(v.offset)||!Number.isSafeInteger(v.size)||v.offset<0||v.offset>v.size||v.size>maxBytes||typeof v.sid!=='string'||!v.sid)throw Error();return v;}catch(_){throw new Failure('UPLOAD_TICKET',403);}}
+async function ticketKey(raw){const base=await crypto.subtle.importKey('raw',Uint8Array.from(raw,c=>c.charCodeAt(0)),'HKDF',false,['deriveKey']);return crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:ticketEnc.encode('Tasun-B3'),info:ticketEnc.encode('upload-session-v1')},base,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);}
+async function signTicket(key,value){const body=ticketB64(ticketEnc.encode(JSON.stringify(value)));return body+'.'+ticketB64(new Uint8Array(await crypto.subtle.sign('HMAC',key,ticketEnc.encode(body))));}
+async function verifyTicket(key,ticket,id,version){try{if(typeof ticket!=='string'||ticket.length>12000)throw Error();const parts=ticket.split('.');if(parts.length!==2||!await crypto.subtle.verify('HMAC',key,unb64(parts[1]),ticketEnc.encode(parts[0])))throw Error();const v=JSON.parse(new TextDecoder().decode(unb64(parts[0])));if(v.user!==id||v.version!==version||v.exp<=Date.now()||!inRoot(v.path)||!segment(v.name)||!Number.isSafeInteger(v.offset)||!Number.isSafeInteger(v.size)||v.offset<0||v.offset>v.size||v.size>maxBytes||typeof v.sid!=='string'||!v.sid)throw Error();return v;}catch(_){throw new Failure('UPLOAD_TICKET',403);}}
 
 export default {async fetch(request,env){
  if(env.ATTACHMENT_ENV!=='staging'||env.ATTACHMENT_ENABLED!=='1')return json({ok:false,error:'DISABLED'},503);
