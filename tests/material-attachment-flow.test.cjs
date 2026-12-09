@@ -9,7 +9,7 @@ const url='https://www.dropbox.com/scl/fi/example/test.pdf';
 const folder='/材料';
 function harness(){
  let role='write',owner='user',uploads=0,shares=0,shareFailure=false,uploadFailure=false,switchDuringShare=false;
- const target={value:'old attachment'},nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#recoverAttachPath':{value:'/QA/test.txt',dataset:{}},'#attachmentPathNote':{},'#attachmentDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentStatus':{},'#attachmentFileSummary':{},'#attachmentFolderSummary':{},'#attachmentUploadSummary':{},'#attachmentRecoverySummary':{},'#attachmentBrowsePath':{},'#attachmentFolderDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentFolders':{hidden:true},'#attachmentFolderSelect':{replaceChildren(){this.options=[];},appendChild(o){this.options.push(o);}}};
+ const target={value:'old attachment'},nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#recoverAttachPath':{value:folder+'/test.txt',dataset:{}},'#attachmentPathNote':{},'#attachmentDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentStatus':{},'#attachmentFileSummary':{},'#attachmentFolderSummary':{},'#attachmentUploadSummary':{},'#attachmentRecoverySummary':{},'#attachmentBrowsePath':{},'#attachmentFolderDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentFolders':{hidden:true},'#attachmentFolderSelect':{replaceChildren(){this.options=[];},appendChild(o){this.options.push(o);}}};
  const client={existingFile:async p=>({id:'id:existing',path_display:p}),folders:async p=>[{name:'子目錄',path:p+'/子目錄'}],upload:async(p,f)=>{uploads++;if(uploadFailure)throw Error('network');return {id:'id:test',path_display:p+'/'+f.name};},share:async()=>{shares++;if(shareFailure)throw Error('sharing');if(switchDuringShare)owner='other';return url;}};
  const ctx=vm.createContext({attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner,role}),canEdit:()=>role==='write'||role==='admin',qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},window:{prompt:()=>'/QA/test.txt',confirm:()=>true,TasunMaterialDropbox:{DEFAULT_FOLDER:folder,MAX_BYTES:150000000,sessionManager:()=>({get:async(o,check)=>{assert.ok(check());return client;},clear(){}})}},document:{createElement:()=>({})}});
  const start=page.indexOf('    var attachmentSession=null;'),end=page.indexOf('    function scheduleSync(',start);
@@ -191,7 +191,7 @@ test('planned path autofills and actual Dropbox autorename replaces only automat
  const h=harness(),input=h.nodes['#recoverAttachPath'];input.value='';await h.prepare();assert.equal(input.value,folder+'/test.pdf');
  assert.match(h.nodes['#attachmentPathNote'].textContent,/預計路徑/);assert.equal(await h.ctx.recoverAttachmentLink(),false);assert.deepEqual(h.counts(),[0,0]);
  h.ctx.attachmentAutoPath(folder+'/test (1).pdf',true);assert.equal(input.value,folder+'/test (1).pdf');assert.match(h.nodes['#attachmentPathNote'].textContent,/實際路徑/);
- input.value='/manual/other.pdf';h.ctx.attachmentAutoPath(folder+'/test (2).pdf',true);assert.equal(input.value,'/manual/other.pdf');
+ input.value=folder+'/manual/other.pdf';h.ctx.attachmentAutoPath(folder+'/test (2).pdf',true);assert.equal(input.value,folder+'/manual/other.pdf');
 });
 test('actual upload path is filled even if link generation fails, without repeated upload',async()=>{
  const h=harness(),input=h.nodes['#recoverAttachPath'];input.value='';await h.prepare();h.shareFailure(true);
@@ -216,7 +216,7 @@ test('Dropbox folder picker opens separately, displays current path and confirms
  await c.browseAttachmentFolder(folder+'/子目錄');assert.equal(c.attachmentFlow.path,folder);
  c.attachmentUseFolder();assert.equal(p.open,false);assert.equal(c.attachmentFlow.path,folder+'/子目錄');
  assert.match(h.nodes['#attachmentFolderSummary'].textContent,/子目錄/);
- await c.setupAttachmentFolder();await c.browseAttachmentFolder('');c.closeAttachmentFolderPicker();
+ await c.setupAttachmentFolder();assert.equal(await c.browseAttachmentFolder(''),false);c.closeAttachmentFolderPicker();
  assert.equal(c.attachmentFlow.path,folder+'/子目錄');assert.equal(c.attachmentFlow.selected,true);assert.equal(p.open,false);
  assert.equal(await c.confirmAttachmentLink(),true);assert.match(h.nodes['#attachmentUploadSummary'].textContent,/上傳成功/);assert.deepEqual(h.counts(),[1,1]);
 });
@@ -224,3 +224,5 @@ test('folder explorer and selected results remain under respective steps',()=>{
  assert.match(page,/<dialog id="attachmentFolderDialog"/);assert.match(page,/id="attachmentFolderSelect" size="7"/);
  for(const [button,summary] of [['openAttachBtn','attachmentFileSummary'],['setupAttachFolderBtn','attachmentFolderSummary'],['confirmAttachBtn','attachmentUploadSummary'],['recoverAttachConfirmBtn','attachmentRecoverySummary']]){const i=page.indexOf('id="'+button+'"'),j=page.indexOf('id="'+summary+'"');assert.ok(i>=0&&j>i&&j-i<500);}
 });
+
+test('B3 frontend blocks parent/sibling and recovery outside root',async()=>{const h=harness();await h.prepare();assert.equal(await h.ctx.browseAttachmentFolder(folder+'-outside'),false);assert.equal(await h.ctx.browseAttachmentFolder(folder+'/../other'),false);h.nodes['#recoverAttachPath'].value='/outside/file.pdf';assert.equal(await h.ctx.recoverAttachmentLink(),false);assert.deepEqual(h.counts(),[0,0]);assert.equal(await h.ctx.attachmentCreateFolder(),false);});
