@@ -118,13 +118,14 @@ function client(token,check,expiresAt=Infinity){
   active(check);
   if(!file||!file.id)throw Error("缺少已上傳檔案識別碼。");
   const tag=x=>{const t=typeof x==="string"?x:x&&x[".tag"];return typeof t==="string"&&/^[a-z_]{1,60}$/.test(t)?t:"missing";};
-  let link, candidates=[], reason="none";
+  let link, candidates=[], reason="none", settingsReason="";
   const path=file.path_display||file.id;
-  try{link=await call("sharing/create_shared_link_with_settings",{path,settings:{audience:{".tag":"members"},access:{".tag":"viewer"}}});candidates.push(link);}
+  try{link=await call("sharing/create_shared_link_with_settings",{path,settings:{audience:{".tag":"no_one"},access:{".tag":"viewer"}}});candidates.push(link);}
   catch(e){
    if(e.status!==409)throw e;
    const problem=e.dropboxError||{};
    reason=tag(problem);
+   if(reason==="settings_error")settingsReason=tag(problem.settings_error);
    const existing=problem.shared_link_already_exists;
    if(reason==="shared_link_already_exists"&&existing&&existing.metadata)candidates.push(existing.metadata);
    // Do not silently reinterpret arbitrary conflicts as an existing link.
@@ -142,7 +143,7 @@ function client(token,check,expiresAt=Infinity){
   const url=eligible.map(x=>safeLink(x)).find(Boolean)||eligible.filter(x=>x!==link&&reason==="shared_link_already_exists"&&matches(x)).map(x=>safeLink(x,true)).find(Boolean);
   if(!url){
    const details=candidates.slice(0,8).map(x=>{const p=(x&&x.link_permissions)||{};return "visibility="+tag(p.resolved_visibility)+", audience="+tag(p.effective_audience)+", access="+tag(p.link_access_level)+", fileMatch="+(x===link||matches(x)?"yes":"no");});
-   throw Error("未取得符合限制的分享連結（reason="+reason+", candidates="+candidates.length+(details.length?"; "+details.join(" | "):"")+"）。未放寬權限。");
+   throw Error("未取得符合限制的分享連結（reason="+reason+", candidates="+candidates.length+(settingsReason?", settings="+settingsReason:"")+(details.length?"; "+details.join(" | "):"")+"）。未放寬權限。");
   }
   return url;
  }
