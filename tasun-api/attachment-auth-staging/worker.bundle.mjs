@@ -1,7 +1,7 @@
 // Generated staging-only bundle; source blobs:
 // storage.mjs 7d972df6af632dfdbad52c4d75fce668b44015ad
 // vault.mjs dd8146cae6394c1fcc9c3464ac7b7b207d521c30
-// worker.mjs a8b8233191e5fd35cb9f26fd4b07b68b51059add
+// worker.mjs 3b4254afbdc3b8571be5edc9136b1a9e95b9fc1d
 // Dedicated staging credential DB only. Never bind the engineering DB.
 function createStorage(db){
  if(!db||typeof db.prepare!=='function')throw Error('missing credential storage');
@@ -55,7 +55,13 @@ const redirect=origin+'/dropbox-attachment-callback.html';
 const app='9wyaszrqob5ha9d';
 const scopes='files.metadata.read files.content.write sharing.read sharing.write';
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':origin,'Vary':'Origin','Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type, X-Attachment-Args','X-Content-Type-Options':'nosniff'}});
-class Failure extends Error{constructor(code,status){super(code);this.status=status;}}
+class Failure extends Error{
+ constructor(code,status){
+  super(code);this.status=status;
+  /** @type {unknown} */
+  this.dropboxError=null;
+ }
+}
 async function identity(request,env){
  const token=request.headers.get('Authorization')||'';
  if(!/^Bearer [^\s]+$/.test(token)||token.length>8192)throw new Failure('UNAUTH',401);
