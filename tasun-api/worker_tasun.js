@@ -1,4 +1,8 @@
-import { restrictQaLink } from './b1-dropbox-qa.mjs';
+// Lazy load only on the isolated B1 route; legacy Worker loaders remain self-contained.
+async function restrictQaLink(input) {
+  const module = await import('./b1-dropbox-qa.mjs');
+  return module.restrictQaLink(input);
+}
 // tasun-worker-stable-v4_2-auth-sync.js
 // Cloudflare Worker (D1) - login + auth table sync + generic row sync
 // Required bindings:
