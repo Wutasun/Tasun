@@ -102,3 +102,39 @@ test('B3 backend enforces exact root, admin creation, existing parents and prote
   h.role('read');assert.equal((await call('folders',{path:root})).status,403);
  }finally{global.fetch=oldFetch;if(!oldCrypto)delete global.crypto;}
 });
+
+
+test('B3 folder 409 diagnostics distinguish metadata/list/continue and redact provider data',async()=>{
+ const h=fixture(),oldFetch=global.fetch,oldCrypto=global.crypto,oldWarn=console.warn,logs=[];
+ if(!global.crypto)Object.defineProperty(global,'crypto',{value:webcrypto,configurable:true});
+ const root='/捷運汐止東湖線監造專案/施工查驗/材料';
+ let failAt='files/get_metadata',problem={'.tag':'path',path:{'.tag':'not_found',secret:'mock-private-path'}},badJson=false,folderCalls=0;
+ console.warn=value=>logs.push(JSON.parse(value));
+ global.fetch=async(url,opts)=>{
+  if(url.endsWith('/oauth2/token'))return h.mock(url,opts);
+  const op=url.split('/2/')[1];folderCalls++;
+  if(op===failAt)return badJson?new Response('mock-private-raw',{status:409}):Response.json({error:problem,error_summary:'mock-private-summary',token:'mock-private-token'},{status:409});
+  if(op==='files/get_metadata')return Response.json({'.tag':'folder',id:'id:mock-private-id',name:'材料',path_display:root});
+  if(op==='files/list_folder')return Response.json({entries:[],has_more:true,cursor:'mock-private-cursor'});
+  if(op==='files/list_folder/continue')return Response.json({entries:[],has_more:false});
+  throw Error('unexpected endpoint');
+ };
+ try{
+  const {default:worker}=await import('../tasun-api/attachment-auth-staging/worker.mjs');
+  const call=(op,body)=>worker.fetch(new Request(endpoint+'/b3/'+op,{method:'POST',headers:{Origin:origin,Authorization:'Bearer a','Content-Type':'application/json'},body:JSON.stringify(body)}),h.env);
+  assert.equal((await call('exchange',{code:'mock-code',verifier:'a'.repeat(43),version:0})).status,200);
+  async function expectConflict(ep,tag,detail){
+   const r=await call('folders',{path:root});assert.equal(r.status,409);assert.deepEqual(await r.json(),{ok:false,error:'DROPBOX_CONFLICT'});
+   assert.deepEqual(logs.at(-1),{event:'B3_FOLDER_CONFLICT',endpoint:ep,status:409,tag,detail});
+  }
+  await expectConflict(failAt,'path','not_found');
+  failAt='files/list_folder';problem={'.tag':'path',path:{'.tag':'not_folder'}};await expectConflict(failAt,'path','not_folder');
+  failAt='files/list_folder/continue';problem={'.tag':'reset'};await expectConflict(failAt,'reset','unknown');
+  problem={'.tag':'path',path:{'.tag':'mock-private-path'}};await expectConflict(failAt,'path','unknown');
+  badJson=true;await expectConflict(failAt,'unknown','unknown');
+  assert.doesNotMatch(JSON.stringify(logs),/mock-private|捷運|材料|Bearer/);
+  const before=folderCalls;assert.equal((await call('folders',{path:root+'-outside'})).status,403);assert.equal((await call('create-folder',{path:root,name:'qa'})).status,403);assert.equal(folderCalls,before);
+  assert.equal(logs.length,5);
+  failAt='';const ok=await call('folders',{path:root});assert.equal(ok.status,200);assert.deepEqual(await ok.json(),{ok:true,result:[]});assert.equal(logs.length,5);
+ }finally{global.fetch=oldFetch;console.warn=oldWarn;if(!oldCrypto)delete global.crypto;}
+});
