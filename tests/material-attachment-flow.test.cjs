@@ -9,7 +9,7 @@ const url='https://www.dropbox.com/scl/fi/example/test.pdf';
 const folder='/材料';
 function harness(){
  let role='write',owner='user',uploads=0,shares=0,shareFailure=false,uploadFailure=false,switchDuringShare=false;
- const target={value:'old attachment'},nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#recoverAttachPath':{value:'/QA/test.txt',dataset:{}},'#attachmentPathNote':{},'#attachmentDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentStatus':{},'#attachmentFolders':{hidden:true},'#attachmentFolderSelect':{replaceChildren(){this.options=[];},appendChild(o){this.options.push(o);}}};
+ const target={value:'old attachment'},nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#recoverAttachPath':{value:'/QA/test.txt',dataset:{}},'#attachmentPathNote':{},'#attachmentDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentStatus':{},'#attachmentFileSummary':{},'#attachmentFolderSummary':{},'#attachmentUploadSummary':{},'#attachmentRecoverySummary':{},'#attachmentBrowsePath':{},'#attachmentFolderDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentFolders':{hidden:true},'#attachmentFolderSelect':{replaceChildren(){this.options=[];},appendChild(o){this.options.push(o);}}};
  const client={existingFile:async p=>({id:'id:existing',path_display:p}),folders:async p=>[{name:'子目錄',path:p+'/子目錄'}],upload:async(p,f)=>{uploads++;if(uploadFailure)throw Error('network');return {id:'id:test',path_display:p+'/'+f.name};},share:async()=>{shares++;if(shareFailure)throw Error('sharing');if(switchDuringShare)owner='other';return url;}};
  const ctx=vm.createContext({attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner,role}),canEdit:()=>role==='write'||role==='admin',qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},window:{prompt:()=>'/QA/test.txt',confirm:()=>true,TasunMaterialDropbox:{DEFAULT_FOLDER:folder,MAX_BYTES:150000000,sessionManager:()=>({get:async(o,check)=>{assert.ok(check());return client;},clear(){}})}},document:{createElement:()=>({})}});
  const start=page.indexOf('    var attachmentSession=null;'),end=page.indexOf('    function scheduleSync(',start);
@@ -205,3 +205,22 @@ test('main attachment input and launcher precede native dialog, recovery path is
 });
 
 test('native modal keeps toast feedback visible in its top layer',()=>{assert.match(page,/d&&d\.open\?qs\("#attachmentDialogToast"\):qs\("#toast"\)/);assert.match(page,/id="attachmentDialogToast" role="status"/);});
+
+
+test('Dropbox folder picker opens separately, displays current path and confirms only on explicit selection',async()=>{
+ const h=harness(),c=h.ctx,p=h.nodes['#attachmentFolderDialog'];
+ c.openDropboxDrive({target:{files:[{name:'file.pdf',size:20}]}});
+ assert.match(h.nodes['#attachmentFileSummary'].textContent,/file.pdf/);
+ assert.equal(await c.setupAttachmentFolder(),true);assert.equal(p.open,true);assert.equal(h.nodes['#attachmentBrowsePath'].textContent,folder);
+ assert.equal(c.attachmentFlow.selected,false);assert.equal(await c.confirmAttachmentLink(),false);
+ await c.browseAttachmentFolder(folder+'/子目錄');assert.equal(c.attachmentFlow.path,folder);
+ c.attachmentUseFolder();assert.equal(p.open,false);assert.equal(c.attachmentFlow.path,folder+'/子目錄');
+ assert.match(h.nodes['#attachmentFolderSummary'].textContent,/子目錄/);
+ await c.setupAttachmentFolder();await c.browseAttachmentFolder('');c.closeAttachmentFolderPicker();
+ assert.equal(c.attachmentFlow.path,folder+'/子目錄');assert.equal(c.attachmentFlow.selected,true);assert.equal(p.open,false);
+ assert.equal(await c.confirmAttachmentLink(),true);assert.match(h.nodes['#attachmentUploadSummary'].textContent,/上傳成功/);assert.deepEqual(h.counts(),[1,1]);
+});
+test('folder explorer and selected results remain under respective steps',()=>{
+ assert.match(page,/<dialog id="attachmentFolderDialog"/);assert.match(page,/id="attachmentFolderSelect" size="7"/);
+ for(const [button,summary] of [['openAttachBtn','attachmentFileSummary'],['setupAttachFolderBtn','attachmentFolderSummary'],['confirmAttachBtn','attachmentUploadSummary'],['recoverAttachConfirmBtn','attachmentRecoverySummary']]){const i=page.indexOf('id="'+button+'"'),j=page.indexOf('id="'+summary+'"');assert.ok(i>=0&&j>i&&j-i<500);}
+});
