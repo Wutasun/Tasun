@@ -77,7 +77,7 @@ test('B3 backend enforces exact root, admin creation, existing parents and prote
   if(op==='files/upload_session/start')return Response.json({session_id:'mock-session'});
   if(op==='files/upload_session/append_v2')return new Response(null,{status:200});
   if(op==='files/upload_session/finish')return Response.json(fileMeta);
-  if(op==='sharing/create_shared_link_with_settings')return Response.json({id:'id:qa',url:'https://www.dropbox.com/scl/fi/example/qa.pdf',link_permissions:{effective_audience:{'.tag':'no_one'},link_access_level:{'.tag':'viewer'}}});
+  if(op==='sharing/create_shared_link_with_settings'||op==='sharing/get_shared_link_metadata')return Response.json({'.tag':'file',id:'id:qa',url:'https://www.dropbox.com/scl/fi/example/qa.pdf',link_permissions:{effective_audience:{'.tag':'no_one'},link_access_level:{'.tag':'viewer'}}});
   throw Error('unexpected Dropbox op '+op);
  };
  try{
@@ -93,7 +93,7 @@ test('B3 backend enforces exact root, admin creation, existing parents and prote
   assert.equal((await call('upload',{path:root,name:'../qa.pdf'},new Uint8Array([1]))).status,400);
   const upload=await call('upload',{path:root,name:'qa.pdf'},new Uint8Array([1,2]));assert.equal(upload.status,200);assert.equal((await upload.json()).result.id,'id:qa');assert.equal(calls.at(-1).b.mode['.tag'],'add');
   assert.equal((await call('share',{path:file,id:'id:wrong'})).status,409);
-  const shared=await call('share',{path:file,id:'id:qa'});assert.equal(shared.status,200);assert.match((await shared.json()).result,/dropbox\.com/);assert.equal(calls.at(-1).b.settings.audience['.tag'],'no_one');
+  const shared=await call('share',{path:file,id:'id:qa'});assert.equal(shared.status,200);assert.match((await shared.json()).result,/dropbox\.com/);assert.equal(calls.at(-2).b.settings.audience['.tag'],'no_one');assert.equal(calls.at(-1).op,'sharing/get_shared_link_metadata');assert.equal(calls.at(-1).b.url,'https://www.dropbox.com/scl/fi/example/qa.pdf');
   h.role('admin');assert.equal((await call('create-folder',{path:root,name:'new'})).status,200);assert.equal(calls.at(-1).b.autorename,false);
   assert.equal((await call('create-folder',{path:root,name:'bad/name'})).status,400);
   h.role('write');const size=8*1024*1024+3,start=await call('upload-start',{path:root,name:'qa.pdf',size},new Uint8Array(size-3));assert.equal(start.status,200);const ticket=(await start.json()).result.ticket;
@@ -184,4 +184,47 @@ test('B3 root conflict offers one explicit fresh Dropbox login, preserves scope 
  cancel=true;await assert.rejects(manager.get('b',()=>true),/授權未完成/);
  assert.equal(requests.filter(x=>x.op==='exchange').length,1);
  assert.ok(!requests.some(x=>x.op==='revoke'));
+});
+
+test('B3 share fails closed on public, mismatched, missing and contradictory metadata, including conflict fallback',async()=>{
+ const h=fixture(),oldFetch=global.fetch,oldCrypto=global.crypto;
+ if(!global.crypto)Object.defineProperty(global,'crypto',{value:webcrypto,configurable:true});
+ const file='/捷運汐止東湖線監造專案/施工查驗/材料/qa.pdf',url='https://www.dropbox.com/scl/fi/example/qa.pdf?rlkey=mock';
+ const perm=(a='no_one',v)=>({effective_audience:{'.tag':a},link_access_level:{'.tag':'viewer'},...(v?{resolved_visibility:{'.tag':v}}:{})});
+ const good={'.tag':'file',id:'id:qa',url,link_permissions:perm()};
+ let candidate=good,verified=good,conflict=false,failLookup=false,calls=[];
+ global.fetch=async(u,opts)=>{
+  if(u.endsWith('/oauth2/token'))return h.mock(u,opts);
+  const op=u.split('/2/')[1],b=JSON.parse(opts.body);calls.push(op);
+  if(op==='files/get_metadata')return Response.json({'.tag':'file',id:'id:qa',name:'qa.pdf',path_display:file});
+  if(op==='sharing/create_shared_link_with_settings')return conflict?Response.json({error:{'.tag':'shared_link_already_exists',shared_link_already_exists:{metadata:candidate}}},{status:409}):Response.json(candidate);
+  if(op==='sharing/list_shared_links'){assert.equal(b.direct_only,true);return Response.json({links:[candidate],has_more:false});}
+  if(op==='sharing/get_shared_link_metadata'){assert.equal(b.url,url);return failLookup?Response.json({error:{'.tag':'shared_link_not_found'}},{status:409}):Response.json(verified);}
+  throw Error('unexpected Dropbox call '+op);
+ };
+ try{
+  const {default:worker}=await import('../tasun-api/attachment-auth-staging/worker.mjs');
+  const call=(op,b)=>worker.fetch(new Request(endpoint+'/b3/'+op,{method:'POST',headers:{Origin:origin,Authorization:'Bearer a','Content-Type':'application/json'},body:JSON.stringify(b)}),h.env);
+  assert.equal((await call('exchange',{code:'mock-code',verifier:'a'.repeat(43),version:0})).status,200);
+  const share=()=>call('share',{path:file,id:'id:qa'});
+  const reject=async()=>{const r=await share();assert.equal(r.status,409);assert.deepEqual(await r.json(),{ok:false,error:'SHARE_POLICY'});};
+  let r=await share();assert.equal(r.status,200);assert.equal((await r.json()).result,url);assert.equal(calls.at(-1),'sharing/get_shared_link_metadata');
+  for(const bad of [
+   {...good,link_permissions:perm('public','public')},
+   {...good,id:'id:other'}, {...good,id:undefined}, {...good,'.tag':'folder'},
+   {...good,link_permissions:{}},
+   {...good,link_permissions:{effective_audience:{'.tag':'no_one'}}},
+   {...good,link_permissions:perm('no_one','public')},
+   {...good,link_permissions:perm('team','no_one')},
+   {...good,link_permissions:perm('other')},
+   {...good,link_permissions:{...perm(),link_access_level:{'.tag':'editor'}}},
+   {...good,link_permissions:{...perm(),resolved_visibility:{}}},
+  ]){candidate=bad;verified=good;conflict=false;await reject();candidate=good;verified=bad;await reject();}
+  verified=good;candidate={...good,link_permissions:perm('public','public')};conflict=true;await reject();
+  candidate=good;verified={...good,url:url.replace('example','different')};await reject();
+  verified={...good,url:url.replace('rlkey=mock','rlkey=different')};await reject();
+  verified=good;failLookup=true;await reject();failLookup=false;
+  r=await share();assert.equal(r.status,200);assert.equal((await r.json()).result,url);
+  assert.ok(!calls.some(x=>/modify_shared_link|revoke_shared_link|files\/upload/.test(x)));
+ }finally{global.fetch=oldFetch;if(!oldCrypto)delete global.crypto;}
 });

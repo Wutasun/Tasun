@@ -68,23 +68,26 @@ async function exchange(params){
  return t;
 }
 function asciiJson(obj){return JSON.stringify(obj).replace(/[\u007f-\uffff]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));}
-function safeLink(link,existingPublic=false){
+// B3: only provider-confirmed, explicitly restricted viewer links are eligible.
+function safeLink(link,file){
  try{
+  if(!link||link[".tag"]!=="file"||typeof file?.id!=="string"||!file.id||link.id!==file.id)return "";
   const u=new URL(link.url);
-  const p=link.link_permissions||{};
-  const visibility=p.resolved_visibility&&p.resolved_visibility[".tag"];
-  const audience=p.effective_audience&&p.effective_audience[".tag"];
   if(u.protocol!=="https:"||u.hostname!=="www.dropbox.com"||u.username||u.password||u.port||!/^\/(?:scl\/fi|s)\/[^/]+\/[^/]+\/?$/.test(u.pathname))return "";
-  const access=p.link_access_level&&p.link_access_level[".tag"];
-  if(existingPublic&&visibility==="public"&&audience==="public"&&access==="viewer")return u.href;
-  const restrictedVisibility=["team_only","shared_folder_only","no_one"];
-  const restrictedAudience=["members","team","no_one"];
-  if(visibility&&!restrictedVisibility.includes(visibility))return "";
-  if(audience&&!restrictedAudience.includes(audience))return "";
-  if(!visibility&&!audience)return "";
-  if(access&&access!=="viewer")return "";
+  const p=link.link_permissions||{};
+  const hasV=Object.prototype.hasOwnProperty.call(p,"resolved_visibility"),hasA=Object.prototype.hasOwnProperty.call(p,"effective_audience");
+  const visibility=p.resolved_visibility?.[".tag"],audience=p.effective_audience?.[".tag"];
+  const pairs={team_only:"team",shared_folder_only:"members",no_one:"no_one"};
+  if(!hasV&&!hasA)return "";
+  if(hasV&&!Object.prototype.hasOwnProperty.call(pairs,visibility))return "";
+  if(hasA&&!["members","team","no_one"].includes(audience))return "";
+  if(hasV&&hasA&&pairs[visibility]!==audience)return "";
+  if(p.link_access_level?.[".tag"]!=="viewer")return "";
   return u.href;
  }catch(_e){return "";}
+}
+function sameLink(a,b){
+ try{const x=new URL(a),y=new URL(b);return x.origin===y.origin&&x.pathname.split('/').slice(0,x.pathname.startsWith('/scl/fi/')?4:3).join('/')===y.pathname.split('/').slice(0,y.pathname.startsWith('/scl/fi/')?4:3).join('/')&&x.searchParams.get('rlkey')===y.searchParams.get('rlkey');}catch(_){return false;}
 }
 
 const materialRoot='/捷運汐止東湖線監造專案/施工查驗/材料';
@@ -147,38 +150,35 @@ function dropboxClient(token,guard,diagnoseFolders=false){
  async function append(id,offset,bytes){await call('files/upload_session/append_v2',{cursor:{session_id:id,offset},close:false},bytes);return {};}
  async function finish(path,name,id,offset,bytes){if(!segment(name))throw new Failure('BAD_INPUT',400);const base=await folder(path);const dest=base.path_display+'/'+name;checkedPath(dest,true);const r=await call('files/upload_session/finish',{cursor:{session_id:id,offset},commit:{path:dest,mode:{'.tag':'add'},autorename:true,mute:false,strict_conflict:false}},bytes);return uploaded(r,base);}
  async function share(file){
-
-  if(!file||!file.id)throw Error("缺少已上傳檔案識別碼。");
-  const tag=x=>{const t=typeof x==="string"?x:x&&x[".tag"];return typeof t==="string"&&/^[a-z_]{1,60}$/.test(t)?t:"missing";};
-  let link, candidates=[], reason="none", settingsReason="";
-  const path=file.path_display||file.id;
-  try{link=await call("sharing/create_shared_link_with_settings",{path,settings:{audience:{".tag":"no_one"},access:{".tag":"viewer"}}});candidates.push(link);}
-  catch(e){
-   if(e.status!==409||!e.dropboxError)throw e;
-   const problem=e.dropboxError||{};
-   reason=tag(problem);
-   if(reason==="settings_error")settingsReason=tag(problem.settings_error);
-   const existing=problem.shared_link_already_exists;
-   if(reason==="shared_link_already_exists"&&existing&&existing.metadata)candidates.push(existing.metadata);
-   // Do not silently reinterpret arbitrary conflicts as an existing link.
-   // A read-only list lookup is safe even when a creation policy rejected the request.
-   let data=await call("sharing/list_shared_links",{path,direct_only:true});
-   for(;;){
-    if(Array.isArray(data.links))candidates.push(...data.links);
-    if(!data.has_more||!data.cursor)break;
-    data=await call("sharing/list_shared_links",{cursor:data.cursor});
+   if(!file||!file.id)throw new Failure("SHARE_POLICY",409);
+   const path=file.path_display;
+   let candidates=[];
+   try{candidates.push(await call("sharing/create_shared_link_with_settings",{path,settings:{audience:{".tag":"no_one"},access:{".tag":"viewer"}}}));}
+   catch(e){
+    if(e.status!==409||!e.dropboxError)throw e;
+    const problem=e.dropboxError;
+    if(problem[".tag"]==="shared_link_already_exists"&&problem.shared_link_already_exists?.metadata)candidates.push(problem.shared_link_already_exists.metadata);
+    let data=await call("sharing/list_shared_links",{path,direct_only:true});
+    for(let page=0;;page++){
+     if(!Array.isArray(data.links))throw new Failure("SHARE_POLICY",409);
+     candidates.push(...data.links);
+     if(!data.has_more)break;
+     if(page>=9||typeof data.cursor!=="string"||!data.cursor)throw new Failure("SHARE_POLICY",409);
+     data=await call("sharing/list_shared_links",{cursor:data.cursor});
+    }
    }
-  }
-  const matches=x=>x&&x[".tag"]!=="folder"&&(x.id?x.id===file.id:((file.path_lower&&x.path_lower===file.path_lower)||(typeof file.path_display==="string"&&x.path_lower===file.path_display.toLowerCase())));
-  // A successful create is scoped to the requested file; list/409 candidates must identify it.
-  const eligible=candidates.filter(x=>x===link||matches(x));
-  const url=eligible.map(x=>safeLink(x)).find(Boolean)||eligible.filter(x=>x!==link&&reason==="shared_link_already_exists"&&matches(x)).map(x=>safeLink(x,true)).find(Boolean);
-  if(!url){
-   const details=candidates.slice(0,8).map(x=>{const p=(x&&x.link_permissions)||{};return "visibility="+tag(p.resolved_visibility)+", audience="+tag(p.effective_audience)+", access="+tag(p.link_access_level)+", fileMatch="+(x===link||matches(x)?"yes":"no");});
+   // Never trust a public, ambiguous, or mismatched candidate, even on create success.
+   // Independently resolve the exact candidate URL before returning it to the browser.
+   for(const candidate of candidates){
+    const url=safeLink(candidate,file);if(!url)continue;
+    let verified;
+    try{verified=await call("sharing/get_shared_link_metadata",{url});}
+    catch(e){if(e instanceof Failure&&["DROPBOX_CONFLICT","DROPBOX_RESPONSE"].includes(e.message))continue;throw e;}
+    const checked=safeLink(verified,file);
+    if(checked&&sameLink(url,checked))return url;
+   }
    throw new Failure("SHARE_POLICY",409);
   }
-  return url;
- }
 
  return {folders,createFolder,upload,start,append,finish,existingFile,share};
 }
