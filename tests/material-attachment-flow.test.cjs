@@ -175,7 +175,7 @@ test('attachment UI separates required normal upload from optional existing-file
  ordered(recovery,['recoverAttachBtn','recoverAttachPanel','recoverAttachPath','recoverAttachConfirmBtn']);
  assert.doesNotMatch(upload,/id="recoverAttach/);assert.doesNotMatch(recovery,/id="(?:openAttachBtn|confirmAttachBtn|setupAttachFolderBtn)"/);
  assert.match(recovery,/既有檔案連結補救（選擇性使用）/);assert.match(recovery,/id="recoverAttachPanel" hidden/);
- assert.match(recovery,/A2 成功後直接儲存，不必再按確認上傳3/);
+ assert.match(recovery,/A2 成功後返回主表單並儲存，不必再按確認上傳3/);
  assert.match(upload,/必要｜/);assert.match(upload,/上一層（選擇性）/);
  assert.match(page,/\.form #attachmentFolders\[hidden\],\.form #recoverAttachPanel\[hidden\]/);
 });
@@ -203,3 +203,5 @@ test('main attachment input and launcher precede native dialog, recovery path is
  const path=page.match(/<input type="text" id="recoverAttachPath"[^>]*>/)[0];assert.doesNotMatch(path,/readonly|disabled/);
  assert.match(page,/d\.showModal\(\)/);
 });
+
+test('native modal keeps toast feedback visible in its top layer',()=>{assert.match(page,/d&&d\.open\?qs\("#attachmentDialogToast"\):qs\("#toast"\)/);assert.match(page,/id="attachmentDialogToast" role="status"/);});
