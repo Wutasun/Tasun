@@ -162,5 +162,20 @@ test('settings rejection reports subtype without any public creation or repeated
  try{await assert.rejects(api.client('mock-token',()=>true).share({id:'id:target',path_display:'/QA/test.pdf'}),/reason=settings_error, candidates=0, settings=invalid_settings/);assert.equal(calls.length,2);assert.equal(calls[0][1].settings.audience['.tag'],'no_one');assert.match(calls[1][0],/list_shared_links$/);}finally{global.fetch=previous;}
 });
 test('attachment workflow suffixes are visible without changing click targets',()=>{
- for(const [id,label] of [['openAttachBtn','附件上傳1'],['setupAttachFolderBtn','選擇資料夾2'],['attachmentEnterBtn','進入子目錄2-1'],['attachmentUseFolderBtn','使用目前目錄2-2'],['confirmAttachBtn','確認3'],['recoverAttachBtn','取得既有檔案連結A1'],['recoverAttachConfirmBtn','確認取得受限連結A2']])assert.ok(page.includes('id="'+id+'">'+label+'</button>'));
+ for(const [id,label] of [['openAttachBtn','附件上傳1'],['setupAttachFolderBtn','選擇資料夾2'],['attachmentEnterBtn','進入子目錄2-1'],['attachmentUseFolderBtn','使用目前目錄2-2'],['confirmAttachBtn','確認上傳3'],['recoverAttachBtn','取得既有檔案連結A1'],['recoverAttachConfirmBtn','確認取得既有檔案連結A2']])assert.ok(new RegExp('id="'+id+'"[^>]*>'+label+'</button>').test(page));
+});
+
+
+test('attachment UI separates required normal upload from optional existing-file recovery in order',()=>{
+ const start=page.indexOf('id="attachmentUploadGroup"'),split=page.indexOf('id="attachmentRecoveryGroup"'),end=page.indexOf('id="attachmentStatus"',split);
+ assert.ok(start>=0&&start<split&&split<end);
+ const upload=page.slice(start,split),recovery=page.slice(split,end);
+ const ordered=(html,ids)=>{let last=-1;for(const id of ids){const pos=html.indexOf('id="'+id+'"');assert.ok(pos>last,id+' out of order');last=pos;}};
+ ordered(upload,['openAttachBtn','setupAttachFolderBtn','attachmentFolders','attachmentParentBtn','attachmentFolderSelect','attachmentEnterBtn','attachmentUseFolderBtn','confirmAttachBtn']);
+ ordered(recovery,['recoverAttachBtn','recoverAttachPanel','recoverAttachPath','recoverAttachConfirmBtn']);
+ assert.doesNotMatch(upload,/id="recoverAttach/);assert.doesNotMatch(recovery,/id="(?:openAttachBtn|confirmAttachBtn|setupAttachFolderBtn)"/);
+ assert.match(recovery,/既有檔案連結補救（選擇性使用）/);assert.match(recovery,/id="recoverAttachPanel" hidden/);
+ assert.match(recovery,/A2 成功後直接儲存，不必再按確認上傳3/);
+ assert.match(upload,/必要｜/);assert.match(upload,/上一層（選擇性）/);
+ assert.match(page,/\.form #attachmentFolders\[hidden\],\.form #recoverAttachPanel\[hidden\]/);
 });
