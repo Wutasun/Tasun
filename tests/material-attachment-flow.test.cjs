@@ -4,12 +4,18 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const page=fs.readFileSync(require('node:path').join(__dirname,'../捷運汐止東湖線-材料查驗管控表.html'),'utf8');
-function harness(){
+function harness(staging=false){
  const folder='https://www.dropbox.com/scl/fo/example/folder?rlkey=test';
  const file='https://www.dropbox.com/scl/fi/example/test.pdf?rlkey=test';
  const target={value:'old attachment'},store=new Map(),nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#attachmentFlowHint':{appendChild(){}}};
  let role=true, owner='user',clipboard=file,opened=[],promptValue=folder,confirmed=true;
  const ctx=vm.createContext({URL,ATTACH_DRIVE_SETTING_KEY:'setting',ATTACH_DRIVE_TAB_NAME:'tab',attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner}),canEdit:()=>role,qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},navigator:{clipboard:{readText:async()=>clipboard}},window:{prompt:()=>promptValue,confirm:()=>confirmed,open:(url)=>{opened.push(url);return {focus(){}};}},document:{createElement:()=>({})}});
+ const setupStart=page.indexOf('    var b1VerifiedAttachment=null'),setupEnd=page.indexOf('    var ATTACH_DRIVE_TAB_NAME',setupStart);
+ assert.ok(setupStart>=0&&setupEnd>setupStart);
+ ctx.location={hostname:staging?'tasun-g3-pr104-preview.pages.dev':'wutasun.github.io'};
+ ctx.API_BASE=staging?'https://tasun-worker-staging.wutasun.workers.dev':'https://tasun-worker.wutasun.workers.dev';
+ ctx.apiPost=async()=>({ok:false});
+ vm.runInContext(page.slice(setupStart,setupEnd),ctx);
  const start=page.indexOf('    function dropboxAttachmentUrl('),end=page.indexOf('    function scheduleSync(',start);
  assert.ok(start>=0&&end>start);vm.runInContext(page.slice(start,end),ctx);
  return {ctx,target,folder,file,opened,nodes,role:v=>role=v,owner:v=>owner=v,clipboard:v=>clipboard=v,prompt:v=>promptValue=v,confirm:v=>confirmed=v};
@@ -47,4 +53,14 @@ test('attachment UI hooks are present and config never embeds a shared folder UR
  assert.match(page,/navigator\.clipboard\.readText\(\)/);
  assert.match(page,/sessionStorage\.setItem\(attachmentFolderKey\(\),url\)/);
  assert.doesNotMatch(page,/https:\/\/www\.dropbox\.com\/scl\/fo\//);
+});
+
+test('B1 staging rejects failed verification and only fills verified restricted URL',async()=>{
+ const h=harness(true),c=h.ctx;
+ c.startAttachmentSelection();c.openDropboxDrive({target:{files:[{name:'Tasun-B1-QA-20261209.txt'}]}});
+ assert.equal(await c.confirmAttachmentLink(),false);assert.equal(h.target.value,'old attachment');
+ c.apiPost=async(path,body)=>{assert.equal(path,'/api/tasun/b1/attachment/restrict');return {ok:true,audience:'no_one',url:body.url};};
+ assert.equal(await c.confirmAttachmentLink(),true);assert.equal(h.target.value,h.file);
+ assert.equal(c.b1Verified(h.file),true);
+ h.owner('another');assert.equal(c.b1Verified(h.file),false);
 });
