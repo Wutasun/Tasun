@@ -1,7 +1,7 @@
 // Generated staging-only bundle; source blobs:
 // storage.mjs 7d972df6af632dfdbad52c4d75fce668b44015ad
 // vault.mjs dd8146cae6394c1fcc9c3464ac7b7b207d521c30
-// worker.mjs 3b4254afbdc3b8571be5edc9136b1a9e95b9fc1d
+// worker.mjs ad664e9639cb8d6366c442e6f61adcb474b3e4a4
 // Dedicated staging credential DB only. Never bind the engineering DB.
 function createStorage(db){
  if(!db||typeof db.prepare!=='function')throw Error('missing credential storage');
@@ -160,13 +160,22 @@ function metadata(result,kind,expected){
  if(!result||result['.tag']&&result['.tag']!==kind||typeof result.id!=='string'||!result.id||!inRoot(result.path_display,kind==='file')||(expected&&!samePath(result.path_display,expected)))throw new Failure('PATH_FORBIDDEN',403);
  return {id:result.id,name:result.name,path_display:result.path_display,path_lower:result.path_display.toLowerCase()};
 }
-function dropboxClient(token,guard){
+// Staging-only folder conflict diagnostics: never log raw provider bodies, paths, credentials or IDs.
+function logFolderConflict(endpoint,problem){
+ if(!['files/get_metadata','files/list_folder','files/list_folder/continue'].includes(endpoint))return;
+ const allowed=['path','path_lookup','not_found','not_folder','not_file','restricted_content','malformed_path','locked','unsupported_content_type','reset','other','internal_error'];
+ const tag=value=>allowed.includes(value)?value:'unknown';
+ const top=tag(problem?.['.tag']);
+ const detail=top==='path'||top==='path_lookup'?tag(problem?.[top]?.['.tag']):'unknown';
+ console.warn(JSON.stringify({event:'B3_FOLDER_CONFLICT',endpoint,status:409,tag:top,detail}));
+}
+function dropboxClient(token,guard,diagnoseFolders=false){
  async function call(endpoint,arg,bytes){
   await guard();
   const headers={Authorization:'Bearer '+token,'Content-Type':bytes!==undefined?'application/octet-stream':'application/json'};
   if(bytes!==undefined)headers['Dropbox-API-Arg']=asciiJson(arg);
   const r=await fetch((bytes!==undefined?'https://content.dropboxapi.com/2/':'https://api.dropboxapi.com/2/')+endpoint,{method:'POST',headers,body:bytes!==undefined?bytes:JSON.stringify(arg),redirect:'manual'});
-  if(!r.ok){const e=new Failure(r.status===409?'DROPBOX_CONFLICT':r.status===401?'DROPBOX_REAUTHORIZE':'DROPBOX_RESPONSE',r.status===409||r.status===401?409:502);if(r.status===409){try{e.dropboxError=(await r.json()).error;}catch(_){}}throw e;}
+  if(!r.ok){const e=new Failure(r.status===409?'DROPBOX_CONFLICT':r.status===401?'DROPBOX_REAUTHORIZE':'DROPBOX_RESPONSE',r.status===409||r.status===401?409:502);if(r.status===409){try{e.dropboxError=(await r.json()).error;}catch(_){}if(diagnoseFolders)logFolderConflict(endpoint,e.dropboxError);}throw e;}
   if(endpoint==='files/upload_session/append_v2')return {};
   return r.json();
  }
@@ -274,7 +283,7 @@ export default {async fetch(request,env){
   const version=t.refresh_token&&t.refresh_token!==record.refreshToken?record.version+1:record.version;
   if(op==='refresh')return json({ok:true,authorized:true,protocol:'b3',expiresAt:Date.now()+t.expires_in*1000});
   const guard=async()=>{await recheck();if(!await vault.isVersion(id,version))throw new Failure('GRANT_CHANGED',409);};
-  const client=dropboxClient(t.access_token,guard);
+  const client=dropboxClient(t.access_token,guard,op==='folders');
   let result;
   if(op==='folders')result=await client.folders(b.path);
   else if(op==='create-folder')result=await client.createFolder(b.path,b.name);
