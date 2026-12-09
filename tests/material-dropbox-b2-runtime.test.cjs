@@ -138,3 +138,50 @@ test('B3 folder 409 diagnostics distinguish metadata/list/continue and redact pr
   failAt='';const ok=await call('folders',{path:root});assert.equal(ok.status,200);assert.deepEqual(await ok.json(),{ok:true,result:[]});assert.equal(logs.length,5);
  }finally{global.fetch=oldFetch;console.warn=oldWarn;if(!oldCrypto)delete global.crypto;}
 });
+
+
+test('B3 root conflict offers one explicit fresh Dropbox login, preserves scope and never revokes grants',async()=>{
+ const source=fs.readFileSync(require('node:path').join(__dirname,'../tasun-material-dropbox.js'),'utf8');
+ const root='/捷運汐止東湖線監造專案/施工查驗/材料',requests=[],popups=[],listeners=new Map();
+ let rootConflict=true,cancel=false;
+ const ctx={location:{origin,protocol:'https:',hostname:new URL(origin).hostname,href:origin+'/material.html'},URL,URLSearchParams,Date,crypto:webcrypto,TextEncoder,btoa,setInterval,clearInterval,setTimeout,clearTimeout,
+ fetch:async(url,opts)=>{
+  const op=url.split('/b3/')[1],body=JSON.parse(opts.body);requests.push({op,body});
+  assert.equal(opts.headers.Authorization,'Bearer mock');
+  const auth={ok:true,authorized:true,protocol:'b3',expiresAt:Date.now()+3600000};
+  if(op==='refresh'||op==='exchange')return Response.json(auth);
+  if(op==='grant-version')return Response.json({ok:true,version:3});
+  if(op==='folders')return rootConflict?Response.json({ok:false,error:'DROPBOX_CONFLICT'},{status:409}):Response.json({ok:true,result:[]});
+  throw Error('unexpected op: '+op);
+ }};
+ ctx.window={addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name)=>listeners.delete(name),open:()=>{
+  const popup={closed:false,close(){this.closed=true;},location:{replace(value){
+   const url=new URL(value);popups.push(url);
+   queueMicrotask(()=>listeners.get('message')?.({origin,source:popup,data:{type:'tasun-dropbox-attachment-oauth-v1',state:url.searchParams.get('state'),...(cancel?{error:'access_denied'}:{code:'mock-code'})}}));
+  }}};
+  return popup;
+ }};
+ vm.runInNewContext(source,ctx);
+ const manager=ctx.window.TasunMaterialDropbox.stagingSessionManager(()=> 'Bearer mock');
+ let client=await manager.get('a',()=>true);
+ await assert.rejects(client.folders(root+'/child'),/DROPBOX_CONFLICT/);
+ assert.equal(await manager.get('a',()=>true),client);
+ await assert.rejects(client.folders(root),/再次按「選擇資料夾2」/);
+ assert.equal(popups.length,0);assert.equal(client.valid(),false);
+ client=await manager.get('a',()=>true);
+ assert.equal(popups.length,1);
+ assert.equal(popups[0].searchParams.get('force_reauthentication'),'true');
+ assert.equal(popups[0].searchParams.get('token_access_type'),'offline');
+ assert.equal(popups[0].searchParams.get('code_challenge_method'),'S256');
+ assert.equal(popups[0].searchParams.get('scope'),'files.metadata.read files.content.write sharing.read sharing.write');
+ assert.equal(requests.filter(x=>x.op==='exchange').length,1);
+ assert.equal(requests.find(x=>x.op==='exchange').body.version,3);
+ await assert.rejects(client.folders(root),/停止重試/);
+ assert.equal(await manager.get('a',()=>true),client);assert.equal(popups.length,1);
+ rootConflict=false;assert.equal((await client.folders(root)).length,0);
+ const other=await manager.get('b',()=>true);rootConflict=true;
+ await assert.rejects(other.folders(root),/再次按/);
+ cancel=true;await assert.rejects(manager.get('b',()=>true),/授權未完成/);
+ assert.equal(requests.filter(x=>x.op==='exchange').length,1);
+ assert.ok(!requests.some(x=>x.op==='revoke'));
+});
