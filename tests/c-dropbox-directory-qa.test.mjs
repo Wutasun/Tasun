@@ -133,3 +133,34 @@ test('C default transport preserves native Worker fetch receiver and reports par
  const badJson=await listFolders({role:'write',path:MATERIAL_ROOT,token:'mock',fetchImpl:async()=>({ok:true,json:async()=>{throw Error('private response');}})});
  assert.deepEqual(badJson,{ok:false,error:'DROPBOX_RESPONSE_INVALID'});
 });
+
+test('C transport works with older redirect modes and refuses redirects without forwarding credentials',async()=>{
+ const original=globalThis.fetch;
+ try{
+  const calls=[];
+  globalThis.fetch=async function(u,o){
+   if(o.redirect!=='manual')throw new TypeError('Unsupported redirect mode');
+   calls.push(u);
+   return response(u.endsWith('/get_metadata')?folder(root):{has_more:false,entries:[folder(sub)]});
+  };
+  assert.equal((await listFolders({role:'write',path:MATERIAL_ROOT,token:'mock'})).ok,true);
+  assert.equal(calls.length,2);
+  for(const status of [301,302,303,307,308]){
+   const seen=[];
+   const redirect=async(u,o)=>{
+    seen.push(u);assert.equal(o.redirect,'manual');
+    return {ok:false,status,headers:new Headers({Location:'https://outside.invalid/'})};
+   };
+   assert.deepEqual(await listFolders({role:'write',path:MATERIAL_ROOT,token:'mock',fetchImpl:redirect}),{ok:false,error:'DROPBOX_REDIRECT_DENIED'});
+   assert.equal(seen.length,1);assert.ok(seen[0].startsWith('https://api.dropboxapi.com/'));
+  }
+  const uploads=[];
+  const upload=async(u,o)=>{
+   uploads.push(u);assert.equal(o.redirect,'manual');
+   return u.endsWith('/get_metadata')?response(folder(sub)):{ok:false,status:307,headers:new Headers({Location:'https://outside.invalid/'})};
+  };
+  assert.deepEqual(await uploadDirectoryQa({role:'write',token:'mock',folder:sub,name:qa,base64:'QUI=',fetchImpl:upload}),{ok:false,error:'DROPBOX_REDIRECT_DENIED'});
+  assert.equal(uploads.length,2);
+  assert.ok(uploads.every(u=>u.startsWith('https://api.dropboxapi.com/')||u.startsWith('https://content.dropboxapi.com/')));
+ }finally{globalThis.fetch=original;}
+});
