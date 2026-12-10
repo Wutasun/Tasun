@@ -61,3 +61,34 @@ test('C uploads synthetic files without overwrite, then verifies restricted link
  assert.equal((await uploadDirectoryQa(args)).ok,true);
  assert.equal(calls.filter(u=>u.endsWith('/files/upload')).length,1);
 });
+
+test('C authorization accepts exact staging preview origins and rejects unauthorized contexts',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const {runInNewContext}=await import('node:vm');
+ const source=readFileSync(new URL('../tasun-api/worker_tasun.js',import.meta.url),'utf8');
+ const names=['isStagingPreviewCorsOriginAllowed','isB1Staging','isCDirectoryStaging','isCDirectoryRequestAuthorized'];
+ const definitions=names.map(name=>{
+  const start=source.indexOf('function '+name+'(');
+  assert.ok(start>=0,name);
+  const end=source.indexOf('\n}',start);
+  assert.ok(end>start,name);
+  return source.slice(start,end+2);
+ }).join('\n');
+ const auth=runInNewContext(definitions+'\nisCDirectoryRequestAuthorized',{URL,norm:s=>String(s||'').trim()});
+ const env={STAGING_PREVIEW_CORS_PROJECT_DOMAIN:'tasun-g3-pr104-preview.pages.dev',TASUN_ALLOW_BROWSER_SESSION_BRIDGE:'0',TASUN_C_QA_ENABLED:'1'};
+ const req=(origin,host='tasun-worker-staging.wutasun.workers.dev')=>({url:'https://'+host+'/api/tasun/c/attachment/folders',headers:{get:k=>k==='Origin'?origin:null}});
+ const write={r:'write',source:'cookie'},admin={r:'admin'};
+ const preview='https://a8e12c95.tasun-g3-pr104-preview.pages.dev';
+ for(const origin of [preview,'https://tasun-c-dropbox-qa.tasun-g3-pr104-preview.pages.dev','https://tasun-g3-pr104-preview.pages.dev']){
+  assert.equal(auth(req(origin),env,write),true);
+  assert.equal(auth(req(origin),env,admin),true);
+ }
+ for(const origin of ['', 'null','https://wutasun.github.io','http://a8e12c95.tasun-g3-pr104-preview.pages.dev',preview+':444',preview+'.evil.example','https://x.y.tasun-g3-pr104-preview.pages.dev',preview+'/','https://evil.example']){
+  assert.equal(auth(req(origin),env,write),false,origin);
+ }
+ for(const me of [{r:'read'},{r:'admin',source:'access'},{r:'write',source:'bridge'},null])assert.equal(auth(req(preview),env,me),false);
+ assert.equal(auth(req(preview,'tasun-worker.wutasun.workers.dev'),env,write),false);
+ assert.equal(auth(req(preview),{...env,TASUN_C_QA_ENABLED:'0'},write),false);
+ assert.equal(auth(req(preview),{...env,TASUN_ALLOW_BROWSER_SESSION_BRIDGE:'1'},write),false);
+ assert.match(source,/if \(!isCDirectoryRequestAuthorized\(request, env, me\)\)/);
+});
