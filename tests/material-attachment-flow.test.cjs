@@ -72,12 +72,12 @@ test('B1 private App Folder URL is accepted only on isolated preview and Staging
  assert.equal(c.dropboxAttachmentUrl(privateUrl,'folder'),canonical);
  assert.equal(c.dropboxAttachmentUrl('https://www.dropbox.com/home/Apps/Tasun-B1-Staging-QA','folder'),'https://www.dropbox.com/home/Apps/Tasun-B1-Staging-QA');
  assert.equal(c.dropboxAttachmentUrl(privateUrl,'file'),'');
- h.prompt(privateUrl);c.startAttachmentSelection();
+ h.prompt(privateUrl);assert.equal(c.setupAttachmentFolder(),canonical);c.startAttachmentSelection();
  assert.equal(h.nodes['#attachmentFileInput'].clicked,true);
  assert.equal(c.configuredAttachmentFolder(),canonical);
  assert.equal(c.openDropboxDrive({target:{files:[{name:'Tasun-B1-QA-20261210.txt'}]}}),true);
  assert.deepEqual(h.opened,[canonical]);
- h.owner('another');assert.equal(c.configuredAttachmentFolder(),'');
+ h.owner('another');assert.equal(c.configuredAttachmentFolder(),'https://www.dropbox.com/home/Apps/Tasun-B1-Staging-QA');
  for(const bad of ['https://dropbox.com/home/材料','https://dropbox.com/home/Apps/Other','https://dropbox.com/home/Apps/Tasun-B1-Staging-QA/subfolder','https://dropbox.com.evil.example/home/Apps/Tasun-B1-Staging-QA','https://user@dropbox.com/home/Apps/Tasun-B1-Staging-QA','http://dropbox.com/home/Apps/Tasun-B1-Staging-QA',privateUrl+'?redirect=1',privateUrl+'#test']){
    assert.equal(c.dropboxAttachmentUrl(bad,'folder'),'');
  }
@@ -85,3 +85,19 @@ test('B1 private App Folder URL is accepted only on isolated preview and Staging
  c.API_BASE='https://tasun-worker.wutasun.workers.dev';
  assert.equal(c.dropboxAttachmentUrl(privateUrl,'folder'),'');
 });
+
+ test('B1 fresh session opens picker without prompt; default is private and isolated',()=>{
+ const h=harness(true),c=h.ctx;
+ const defaultFolder='https://www.dropbox.com/home/Apps/Tasun-B1-Staging-QA';
+ c.window.prompt=()=>{throw Error('unexpected automatic folder prompt');};
+ c.startAttachmentSelection();
+ assert.equal(h.nodes['#attachmentFileInput'].clicked,true);
+ assert.equal(c.configuredAttachmentFolder(),defaultFolder);
+ assert.equal(c.openDropboxDrive({target:{files:[{name:'qa.txt'}]}}),true);
+ assert.deepEqual(h.opened,[defaultFolder]);
+ c.API_BASE='https://tasun-worker.wutasun.workers.dev';
+ assert.equal(c.configuredAttachmentFolder(),'');
+ assert.equal(harness().ctx.configuredAttachmentFolder(),'');
+ const denied=harness(true);denied.role(false);denied.ctx.startAttachmentSelection();
+ assert.equal(denied.nodes['#attachmentFileInput'].clicked,undefined);
+ });
