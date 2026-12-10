@@ -175,7 +175,7 @@ export default {
       if (['/api/tasun/c/attachment/folders', '/api/tasun/c/attachment/upload', '/api/tasun/c/attachment/verify'].includes(path)) {
         if (!isCDirectoryStaging(request, env)) return json({ ok: false, error: 'NOT_FOUND' }, 404, cors);
         if (request.method !== 'POST') return json({ ok: false, error: 'METHOD' }, 405, cors);
-        if (!isAllowedOrigin(request, env) || !['admin', 'write'].includes(me.r) || me.source === 'access' || me.source === 'bridge') {
+        if (!isCDirectoryRequestAuthorized(request, env, me)) {
           return json({ ok: false, error: 'FORBIDDEN' }, 403, cors);
         }
         const operation = path.split('/').pop();
@@ -1662,6 +1662,15 @@ function isB1Staging(request, env) {
   return new URL(request.url).hostname === 'tasun-worker-staging.wutasun.workers.dev' &&
     norm(env.STAGING_PREVIEW_CORS_PROJECT_DOMAIN) === 'tasun-g3-pr104-preview.pages.dev' &&
     String(env.TASUN_ALLOW_BROWSER_SESSION_BRIDGE || '0') === '0';
+}
+
+// C directory operations require the same exact HTTPS preview origin accepted by
+// staging CORS, plus an authoritative non-bridge Admin/Write session.
+function isCDirectoryRequestAuthorized(request, env, me) {
+  return isCDirectoryStaging(request, env) &&
+    isStagingPreviewCorsOriginAllowed(request.headers.get('Origin') || '', env) &&
+    !!me && ['admin', 'write'].includes(me.r) &&
+    me.source !== 'access' && me.source !== 'bridge';
 }
 
 function isCDirectoryStaging(request, env) {
