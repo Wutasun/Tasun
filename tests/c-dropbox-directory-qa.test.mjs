@@ -92,3 +92,24 @@ test('C authorization accepts exact staging preview origins and rejects unauthor
  assert.equal(auth(req(preview),{...env,TASUN_ALLOW_BROWSER_SESSION_BRIDGE:'1'},write),false);
  assert.match(source,/if \(!isCDirectoryRequestAuthorized\(request, env, me\)\)/);
 });
+
+test('C folder diagnostics classify provider failures without returning secrets or raw errors',async()=>{
+ const cases=[
+ [409,{'.tag':'path',path:{'.tag':'not_found'}},'DROPBOX_FOLDER_NOT_FOUND'],
+ [409,{'.tag':'path',path:{'.tag':'not_folder'}},'DROPBOX_PATH_NOT_FOLDER'],
+ [401,{'.tag':'expired_access_token'},'DROPBOX_TOKEN_EXPIRED'],
+ [401,{'.tag':'invalid_access_token'},'DROPBOX_AUTH_FAILED'],
+ [403,{'.tag':'missing_scope'},'DROPBOX_SCOPE_MISSING'],
+ [403,{'.tag':'other'},'DROPBOX_ACCESS_DENIED'],
+ [400,null,'DROPBOX_BAD_REQUEST'],[429,null,'DROPBOX_RATE_LIMITED'],[503,null,'DROPBOX_SERVICE_UNAVAILABLE'],
+ [409,{'.tag':'unrecognized'},'DROPBOX_REQUEST_FAILED']
+ ];
+ for(const [status,error,expected] of cases){
+  const r=await listFolders({role:'write',path:MATERIAL_ROOT,token:'mock-secret',fetchImpl:async()=>({ok:false,status,json:async()=>({error,error_summary:'private-path mock-secret'})})});
+  assert.deepEqual(r,{ok:false,error:expected});
+ }
+ const failed=await listFolders({role:'write',path:MATERIAL_ROOT,token:'mock-secret',fetchImpl:async()=>{throw Error('mock-secret private-path');}});
+ assert.deepEqual(failed,{ok:false,error:'FOLDER_UNAVAILABLE'});
+ const denied=await listFolders({role:'write',path:QA_ROOT,token:'mock-secret',fetchImpl:async()=>{throw Error('must not call');}});
+ assert.deepEqual(denied,{ok:false,error:'FOLDER_FORBIDDEN'});
+});
