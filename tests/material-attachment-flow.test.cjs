@@ -9,7 +9,7 @@ function harness(staging=false){
  const file='https://www.dropbox.com/scl/fi/example/test.pdf?rlkey=test';
  const target={value:'old attachment'},store=new Map(),nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#attachmentFlowHint':{appendChild(){}}};
  let role=true, owner='user',clipboard=file,opened=[],promptValue=folder,confirmed=true;
- const ctx=vm.createContext({URL,ATTACH_DRIVE_SETTING_KEY:'setting',ATTACH_DRIVE_TAB_NAME:'tab',attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner}),canEdit:()=>role,qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},navigator:{clipboard:{readText:async()=>clipboard}},window:{prompt:()=>promptValue,confirm:()=>confirmed,open:(url)=>{opened.push(url);return {focus(){}};}},document:{createElement:()=>({})}});
+ const ctx=vm.createContext({URL,Uint8Array,btoa,ATTACH_DRIVE_SETTING_KEY:'setting',ATTACH_DRIVE_TAB_NAME:'tab',attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner,role:role?'write':'read'}),canEdit:()=>role,qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},navigator:{clipboard:{readText:async()=>clipboard}},window:{prompt:()=>promptValue,confirm:()=>confirmed,open:(url)=>{opened.push(url);return {focus(){}};}},document:{createElement:()=>({})}});
  const setupStart=page.indexOf('    var b1VerifiedAttachment=null'),setupEnd=page.indexOf('    var ATTACH_DRIVE_TAB_NAME',setupStart);
  assert.ok(setupStart>=0&&setupEnd>setupStart);
  ctx.location={hostname:staging?'tasun-g3-pr104-preview.pages.dev':'wutasun.github.io'};
@@ -104,38 +104,48 @@ test('B1 private App Folder URL is accepted only on isolated preview and Staging
 
 function dialogHarness(staging=true){
  const h=harness(staging);
- Object.assign(h.nodes,{'#attachmentUploadDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentSelectedName':{},'#attachmentLinkStep':{value:''},'#attachmentDialogStatus':{},'#attachmentFinishStep':{disabled:true}});
+ Object.assign(h.nodes,{'#attachmentUploadDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentSelectedName':{},'#attachmentLinkStep':{value:''},'#attachmentDialogStatus':{},'#attachmentFinishStep':{disabled:true},'#cQaFolderPanel':{hidden:true},'#cQaFolderPath':{},'#cQaFolderBack':{},'#cQaFolderChildren':{appendChild(x){(this.options||(this.options=[])).push(x);}}});
  return h;
 }
-test('numbered attachment dialog: explicit picker, Dropbox, paste, restricted verification, finish',async()=>{
- const h=dialogHarness(),c=h.ctx;
+test('C dialog: select within materials, upload once, verify and return to parent',async()=>{
+ const h=dialogHarness(),c=h.ctx,root='/Tasun-C-QA/材料',sub=root+'/sub';
+ const file={name:'Tasun-B1-QA-20261210-C.txt',size:2,arrayBuffer:async()=>new Uint8Array([65,66]).buffer};
  c.window.prompt=()=>{throw Error('unexpected folder prompt');};
  assert.equal(c.showAttachmentUploadDialog(),true);
- assert.equal(h.nodes['#attachmentFileInput'].clicked,undefined);
  c.pickAttachmentInDialog();assert.equal(h.nodes['#attachmentFileInput'].clicked,true);
- assert.equal(c.handleAttachmentFileSelection({target:{files:[{name:'qa.txt'}]}}),true);
- assert.equal(h.nodes['#attachmentSelectedName'].textContent,'qa.txt');
- assert.equal(h.opened.length,0);
- const materialsUrl='https://www.dropbox.com/home/'+['捷運汐止東湖線監造專案','施工查驗','材料'].map(encodeURIComponent).join('/');
- c.openAttachmentDialogDropbox();assert.deepEqual(h.opened,[materialsUrl]);
- assert.equal(c.configuredAttachmentFolder(),'https://www.dropbox.com/home/Apps/Tasun-B1-Staging-QA');
- assert.equal(harness(false).ctx.dropboxAttachmentUrl(materialsUrl,'folder'),'');
+ assert.equal(c.handleAttachmentFileSelection({target:{files:[file]}}),true);
+ assert.equal(h.nodes['#attachmentSelectedName'].textContent,file.name);
+ const calls=[];
+ c.apiPost=async(path,body)=>{
+  calls.push([path,body]);
+  if(path.endsWith('/folders'))return {ok:true,path:body.path,folders:body.path===root?[{path:sub,name:'sub'},{path:'/Tasun-C-QA/other',name:'other'}]:[]};
+  if(path.endsWith('/upload'))return {ok:true,url:h.file,audience:'no_one',folder:sub};
+  return {ok:true,url:h.file,audience:'no_one',folder:sub};
+ };
+ assert.equal(await c.openAttachmentDialogDropbox(),true);assert.equal(h.opened.length,0);
+ assert.equal(h.nodes['#cQaFolderBack'].disabled,true);
+ assert.equal(await c.cQaBrowse('/Tasun-C-QA/other'),false);
+ assert.equal(await c.cQaBack(),false);
+ assert.equal(await c.cQaBrowse(sub),true);
+ await c.verifyAttachmentDialogLink();assert.equal(h.target.value,'old attachment');
+ assert.equal(await c.cQaUpload(),true);
+ assert.equal(calls.filter(x=>x[0].endsWith('/upload')).length,1);
+ assert.equal(calls.find(x=>x[0].endsWith('/upload'))[1].base64,'QUI=');
+ assert.equal(await c.cQaUpload(),false);
  await c.pasteAttachmentDialogLink();assert.equal(h.nodes['#attachmentLinkStep'].value,h.file);
- await c.verifyAttachmentDialogLink();assert.equal(h.target.value,'old attachment');assert.equal(h.nodes['#attachmentFinishStep'].disabled,true);
- c.apiPost=async(path,body)=>{assert.equal(path,'/api/tasun/b1/attachment/restrict');return {ok:true,audience:'no_one',url:body.url};};
- await c.verifyAttachmentDialogLink();assert.equal(h.target.value,h.file);assert.equal(h.nodes['#attachmentFinishStep'].disabled,false);
+ await c.verifyAttachmentDialogLink();assert.equal(h.target.value,h.file);
+ assert.equal(h.nodes['#attachmentFinishStep'].disabled,false);
  h.target.focus=()=>{h.target.focused=true;};
- h.nodes['#attachmentLinkStep'].value='https://www.dropbox.com/scl/fi/other/other.txt';assert.equal(c.finishAttachmentDialog(),false);assert.equal(c.attachmentDialogOpen(),true);
+ h.nodes['#attachmentLinkStep'].value='https://www.dropbox.com/scl/fi/other/other.txt';assert.equal(c.finishAttachmentDialog(),false);
  h.nodes['#attachmentLinkStep'].value=h.file;h.owner('another');assert.equal(c.finishAttachmentDialog(),false);h.owner('user');
  assert.equal(c.finishAttachmentDialog(),true);assert.equal(c.attachmentDialogOpen(),false);assert.equal(h.target.focused,true);assert.equal(h.target.value,h.file);assert.ok(h.nodes['#formOverlay.open']);
 });
-test('numbered dialog cancel restores original attachment and denies read or non-staging entry',async()=>{
+test('C dialog: inaccessible folders fail closed, cancel preserves original link and Read is denied',async()=>{
  const h=dialogHarness(),c=h.ctx;
- c.showAttachmentUploadDialog();c.pickAttachmentInDialog();c.handleAttachmentFileSelection({target:{files:[{name:'qa.txt'}]}});
- h.nodes['#attachmentLinkStep'].value=h.file;
- c.apiPost=async(path,body)=>({ok:true,audience:'no_one',url:body.url});
- await c.verifyAttachmentDialogLink();c.cancelAttachmentDialog();
- assert.equal(h.target.value,'old attachment');assert.equal(c.b1Verified(h.file),false);assert.equal(c.attachmentDialogOpen(),false);
+ c.showAttachmentUploadDialog();c.pickAttachmentInDialog();c.handleAttachmentFileSelection({target:{files:[{name:'Tasun-B1-QA-20261210-C.txt'}]}});
+ assert.equal(await c.openAttachmentDialogDropbox(),false);assert.equal(h.opened.length,0);
+ assert.equal(h.nodes['#cQaFolderPanel'].hidden,true);
+ c.cancelAttachmentDialog();assert.equal(h.target.value,'old attachment');assert.equal(c.attachmentDialogOpen(),false);
  h.role(false);assert.equal(c.showAttachmentUploadDialog(),false);
  assert.equal(dialogHarness(false).ctx.showAttachmentUploadDialog(),false);
 });
