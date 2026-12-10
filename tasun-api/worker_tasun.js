@@ -876,9 +876,7 @@ async function reserveMaterialItemNumber(env, now = Date.now()) {
   `).bind(String(now), String(now), MATERIAL_ITEM_SEQUENCE_KEY).first();
   const number = materialItemNumber(row && row.json);
   if (!number) {
-    const error = new Error('Could not reserve a unique material item number.');
-    error.status = 503;
-    error.code = 'ITEM_NUMBER_SEQUENCE_UNAVAILABLE';
+    const error = Object.assign(new Error('Could not reserve a unique material item number.'), { status: 503, code: 'ITEM_NUMBER_SEQUENCE_UNAVAILABLE' });
     throw error;
   }
   return number;
@@ -893,9 +891,7 @@ async function reserveExplicitMaterialItemNumber(env, number, now = Date.now()) 
     RETURNING json
   `).bind(String(number), String(now), String(now), MATERIAL_ITEM_SEQUENCE_KEY, number).first();
   if (materialItemNumber(row && row.json) === number) return number;
-  const error = new Error('項次 has already been issued or reserved.');
-  error.status = 409;
-  error.code = 'ITEM_NUMBER_RETIRED';
+  const error = Object.assign(new Error('項次 has already been issued or reserved.'), { status: 409, code: 'ITEM_NUMBER_RETIRED' });
   throw error;
 }
 
@@ -942,17 +938,13 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
       if (requestedRaw) {
         const requested = materialItemNumber(requestedRaw);
         if (!requested) {
-          const error = new Error('項次 must be a positive whole number.');
-          error.status = 400;
-          error.code = 'ITEM_NUMBER_INVALID';
+          const error = Object.assign(new Error('項次 must be a positive whole number.'), { status: 400, code: 'ITEM_NUMBER_INVALID' });
           throw error;
         }
         const previousNumber = materialItemNumber(previous && previous['項次']);
         if (!previous || requested !== previousNumber) explicitNumbers.set(uid, requested);
       } else if (previous && materialItemNumber(previous['項次'])) {
-        const error = new Error('項次 cannot be blank.');
-        error.status = 400;
-        error.code = 'ITEM_NUMBER_INVALID';
+        const error = Object.assign(new Error('項次 cannot be blank.'), { status: 400, code: 'ITEM_NUMBER_INVALID' });
         throw error;
       }
     }
@@ -964,9 +956,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   for (const [uid, number] of explicitNumbers) {
     const other = explicitOwners.get(number);
     if (other && other !== uid) {
-      const error = new Error('項次 is already assigned to another row.');
-      error.status = 409;
-      error.code = 'ITEM_NUMBER_DUPLICATE';
+      const error = Object.assign(new Error('項次 is already assigned to another row.'), { status: 409, code: 'ITEM_NUMBER_DUPLICATE' });
       throw error;
     }
     explicitOwners.set(number, uid);
@@ -974,9 +964,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   for (const [uid, number] of explicitNumbers) {
     const holder = items.find(item => String(item.uid) !== uid && materialItemNumber(item['項次']) === number && !explicitNumbers.has(String(item.uid)));
     if (holder) {
-      const error = new Error('項次 is already assigned to another row, including deleted rows.');
-      error.status = 409;
-      error.code = 'ITEM_NUMBER_DUPLICATE';
+      const error = Object.assign(new Error('項次 is already assigned to another row, including deleted rows.'), { status: 409, code: 'ITEM_NUMBER_DUPLICATE' });
       throw error;
     }
   }
@@ -987,9 +975,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   const knownHighWater = materialItemNumber(sequenceRow && sequenceRow.json);
   for (const number of explicitNumbers.values()) {
     if (knownHighWater && number <= knownHighWater) {
-      const error = new Error('項次 numbers already passed by the sequence cannot be reused.');
-      error.status = 409;
-      error.code = 'ITEM_NUMBER_RETIRED';
+      const error = Object.assign(new Error('項次 numbers already passed by the sequence cannot be reused.'), { status: 409, code: 'ITEM_NUMBER_RETIRED' });
       throw error;
     }
   }
@@ -1022,9 +1008,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
     const owner = number ? used.get(number) : null;
     if (!number || (owner && owner !== uid)) {
       if (previous && role !== 'admin' && oldNumber) {
-        const error = new Error('Existing item numbers require one admin synchronization before other users can sync.');
-        error.status = 409;
-        error.code = 'ITEM_NUMBER_REPAIR_ADMIN_REQUIRED';
+        const error = Object.assign(new Error('Existing item numbers require one admin synchronization before other users can sync.'), { status: 409, code: 'ITEM_NUMBER_REPAIR_ADMIN_REQUIRED' });
         throw error;
       }
       number = await reserveMaterialItemNumber(env, now);
@@ -1093,21 +1077,18 @@ async function prepareInspectionRowsForMerge(env, incomingRows, role, now = Date
       item['項次'] = previous['項次'];
     } else if (previous && role === 'admin' && Object.prototype.hasOwnProperty.call(source, '項次')) {
       if (!requested) {
-        const error = new Error('項次 must be a positive whole number.');
-        error.status = 400; error.code = 'ITEM_NUMBER_INVALID'; throw error;
+        const error = Object.assign(new Error('項次 must be a positive whole number.'), { status: 400, code: 'ITEM_NUMBER_INVALID' }); throw error;
       }
       const owner = usedNumbers.get(requested);
       if (owner && owner !== uid) {
-        const error = new Error('項次 is already assigned to another row.');
-        error.status = 409; error.code = 'ITEM_NUMBER_DUPLICATE'; throw error;
+        const error = Object.assign(new Error('項次 is already assigned to another row.'), { status: 409, code: 'ITEM_NUMBER_DUPLICATE' }); throw error;
       }
       item['項次'] = requested;
     } else if (!previous) {
       if (role === 'admin' && requested) {
         const owner = usedNumbers.get(requested);
         if (owner) {
-          const error = new Error('項次 is already assigned to another row.');
-          error.status = 409; error.code = 'ITEM_NUMBER_DUPLICATE'; throw error;
+          const error = Object.assign(new Error('項次 is already assigned to another row.'), { status: 409, code: 'ITEM_NUMBER_DUPLICATE' }); throw error;
         }
         item['項次'] = requested;
       } else {
@@ -1116,14 +1097,12 @@ async function prepareInspectionRowsForMerge(env, incomingRows, role, now = Date
     }
     const finalNumber = itemNumber(item['項次']);
     if (!finalNumber) {
-      const error = new Error('項次 must be a positive whole number.');
-      error.status = 400; error.code = 'ITEM_NUMBER_INVALID'; throw error;
+      const error = Object.assign(new Error('項次 must be a positive whole number.'), { status: 400, code: 'ITEM_NUMBER_INVALID' }); throw error;
     }
     if (!previous || finalNumber !== previousNumber) {
       const owner = usedNumbers.get(finalNumber);
       if (owner && owner !== uid) {
-        const error = new Error('項次 is already assigned to another row.');
-        error.status = 409; error.code = 'ITEM_NUMBER_DUPLICATE'; throw error;
+        const error = Object.assign(new Error('項次 is already assigned to another row.'), { status: 409, code: 'ITEM_NUMBER_DUPLICATE' }); throw error;
       }
     }
     usedNumbers.set(finalNumber, uid);
@@ -1679,9 +1658,7 @@ async function verifyB1MaterialAttachments(env, incomingRows) {
     try { name = decodeURIComponent(new URL(link).pathname.split('/').filter(Boolean).pop() || ''); } catch {}
     const result = await restrictQaLink({ token: env.DROPBOX_ACCESS_TOKEN, name, url: link });
     if (!result.ok) {
-      const error = new Error('B1 attachment permission could not be verified.');
-      error.status = 422;
-      error.code = 'B1_ATTACHMENT_UNVERIFIED';
+      const error = Object.assign(new Error('B1 attachment permission could not be verified.'), { status: 422, code: 'B1_ATTACHMENT_UNVERIFIED' });
       throw error;
     }
   }
