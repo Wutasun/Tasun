@@ -109,7 +109,27 @@ test('C folder diagnostics classify provider failures without returning secrets 
   assert.deepEqual(r,{ok:false,error:expected});
  }
  const failed=await listFolders({role:'write',path:MATERIAL_ROOT,token:'mock-secret',fetchImpl:async()=>{throw Error('mock-secret private-path');}});
- assert.deepEqual(failed,{ok:false,error:'FOLDER_UNAVAILABLE'});
+ assert.deepEqual(failed,{ok:false,error:'DROPBOX_TRANSPORT_FAILED'});
  const denied=await listFolders({role:'write',path:QA_ROOT,token:'mock-secret',fetchImpl:async()=>{throw Error('must not call');}});
  assert.deepEqual(denied,{ok:false,error:'FOLDER_FORBIDDEN'});
+});
+
+test('C default transport preserves native Worker fetch receiver and reports parse errors safely',async()=>{
+ const original=globalThis.fetch;
+ let calls=0;
+ try{
+  globalThis.fetch=async function(u,o){
+   if(this!==globalThis)throw new TypeError('Illegal invocation: incorrect this reference');
+   calls++;
+   return response(u.endsWith('/get_metadata')?folder(root):{has_more:false,entries:[folder(sub)]});
+  };
+  // No injected fetchImpl: exercises exactly the production default.
+  const result=await listFolders({role:'write',path:MATERIAL_ROOT,token:'mock'});
+  assert.equal(result.ok,true);assert.equal(calls,2);
+  assert.deepEqual(result.folders,[{path:sub,name:'sub'}]);
+ }finally{globalThis.fetch=original;}
+ const badReceiver=await listFolders({role:'write',path:MATERIAL_ROOT,token:'mock',fetchImpl:async()=>{throw new TypeError('Illegal invocation: private detail');}});
+ assert.deepEqual(badReceiver,{ok:false,error:'DROPBOX_FETCH_RECEIVER_ERROR'});
+ const badJson=await listFolders({role:'write',path:MATERIAL_ROOT,token:'mock',fetchImpl:async()=>({ok:true,json:async()=>{throw Error('private response');}})});
+ assert.deepEqual(badJson,{ok:false,error:'DROPBOX_RESPONSE_INVALID'});
 });
