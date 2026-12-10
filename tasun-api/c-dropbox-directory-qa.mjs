@@ -4,6 +4,9 @@ export const MATERIAL_ROOT=QA_ROOT+'/材料';
 const tag=x=>x?.['.tag'];
 const fail=error=>({ok:false,error});
 const lower=s=>s.toLowerCase();
+// Keep the Workers native fetch receiver intact when injecting the testable transport.
+const workerFetch=(input,init)=>globalThis.fetch(input,init);
+function safeFailure(code){const e=new Error('DROPBOX_REQUEST_FAILED');e.safeCode=code;return e;}
 const qaName=s=>typeof s==='string' && /^Tasun-B1-QA-[0-9]{8}(?:-[A-Za-z0-9-]{1,32})?\.txt$/i.test(s);
 function validPath(s){
  return typeof s==='string' && s.length<=1024 && s.startsWith('/') &&
@@ -21,7 +24,9 @@ function fileUrl(s){
 function restricted(m){return tag(m?.link_permissions?.effective_audience)==='no_one'&&(!m.link_permissions.resolved_visibility||tag(m.link_permissions.resolved_visibility)==='no_one');}
 function parent(path){return path.slice(0,path.lastIndexOf('/'));}
 async function rpc(token,route,body,fetchImpl){
- const r=await fetchImpl('https://api.dropboxapi.com/2/'+route,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ let r;
+ try{r=await fetchImpl('https://api.dropboxapi.com/2/'+route,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});}
+ catch(e){throw safeFailure(e instanceof TypeError&&/illegal invocation/i.test(e.message)?'DROPBOX_FETCH_RECEIVER_ERROR':'DROPBOX_TRANSPORT_FAILED');}
  if(!r.ok){
   // Classify only known provider tags. Never expose raw Dropbox response, path, or token.
   let code='DROPBOX_REQUEST_FAILED';
@@ -40,26 +45,26 @@ async function rpc(token,route,body,fetchImpl){
    else if(kind==='path'&&tag(error.path)==='not_folder')code='DROPBOX_PATH_NOT_FOLDER';
    else if(kind==='path'&&tag(error.path)==='restricted_content')code='DROPBOX_ACCESS_DENIED';
   }
-  const e=new Error('DROPBOX_REQUEST_FAILED');e.safeCode=code;throw e;
+  throw safeFailure(code);
  }
- return r.json();
+ try{return await r.json();}catch{throw safeFailure('DROPBOX_RESPONSE_INVALID');}
 }
-export async function listFolders({role,path,token,fetchImpl=fetch}){
+export async function listFolders({role,path,token,fetchImpl=workerFetch}){
  if(!permittedFolder(role,path))return fail('FOLDER_FORBIDDEN');
  if(!token)return fail('DROPBOX_UNCONFIGURED');
  try{
   const m=await rpc(token,'files/get_metadata',{path},fetchImpl);
   if(tag(m)!=='folder'||typeof m.path_lower!=='string'||!permittedFolder(role,m.path_lower)||lower(m.path_lower)!==lower(path))return fail('FOLDER_UNVERIFIED');
   const r=await rpc(token,'files/list_folder',{path:m.path_lower,recursive:false,include_deleted:false,limit:200},fetchImpl);
-  if(!Array.isArray(r.entries)||r.has_more!==false)return fail('FOLDER_LIST_INCOMPLETE');
+  if(!r||!Array.isArray(r.entries)||r.has_more!==false)return fail('FOLDER_LIST_INCOMPLETE');
   const folders=r.entries.filter(x=>tag(x)==='folder'&&permittedFolder(role,x.path_lower)&&lower(parent(x.path_lower))===lower(path)).map(x=>({path:x.path_lower,name:x.name}));
   return {ok:true,path:m.path_lower,folders,root:role==='admin'?QA_ROOT:MATERIAL_ROOT};
  }catch(e){
-  const codes=['DROPBOX_AUTH_FAILED','DROPBOX_ACCESS_DENIED','DROPBOX_RATE_LIMITED','DROPBOX_SERVICE_UNAVAILABLE','DROPBOX_BAD_REQUEST','DROPBOX_SCOPE_MISSING','DROPBOX_TOKEN_EXPIRED','DROPBOX_FOLDER_NOT_FOUND','DROPBOX_PATH_NOT_FOLDER','DROPBOX_REQUEST_FAILED'];
+  const codes=['DROPBOX_AUTH_FAILED','DROPBOX_ACCESS_DENIED','DROPBOX_RATE_LIMITED','DROPBOX_SERVICE_UNAVAILABLE','DROPBOX_BAD_REQUEST','DROPBOX_SCOPE_MISSING','DROPBOX_TOKEN_EXPIRED','DROPBOX_FOLDER_NOT_FOUND','DROPBOX_PATH_NOT_FOLDER','DROPBOX_REQUEST_FAILED','DROPBOX_FETCH_RECEIVER_ERROR','DROPBOX_TRANSPORT_FAILED','DROPBOX_RESPONSE_INVALID'];
   return fail(codes.includes(e?.safeCode)?e.safeCode:'FOLDER_UNAVAILABLE');
  }
 }
-export async function verifyDirectoryLink({role,token,url,name,folder,fetchImpl=fetch}){
+export async function verifyDirectoryLink({role,token,url,name,folder,fetchImpl=workerFetch}){
  const link=fileUrl(url);
  if(!link||!qaName(name))return fail('QA_FILE_REQUIRED');
  if(folder!==undefined&&!permittedFolder(role,folder))return fail('FOLDER_FORBIDDEN');
@@ -76,7 +81,7 @@ export async function verifyDirectoryLink({role,token,url,name,folder,fetchImpl=
  }catch{return fail('LINK_UNVERIFIED');}
 }
 // C only creates synthetic files under the authorized isolated namespace. Never overwrite.
-export async function uploadDirectoryQa({role,token,folder,name,base64,fetchImpl=fetch}){
+export async function uploadDirectoryQa({role,token,folder,name,base64,fetchImpl=workerFetch}){
  if(!permittedFolder(role,folder))return fail('FOLDER_FORBIDDEN');
  if(!qaName(name)||typeof base64!=='string'||!base64||base64.length>90000||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))return fail('QA_FILE_REQUIRED');
  if(!token)return fail('DROPBOX_UNCONFIGURED');
