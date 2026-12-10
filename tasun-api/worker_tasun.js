@@ -3,11 +3,17 @@ async function restrictQaLink(input) {
   const module = await import('./b1-dropbox-qa.mjs');
   return module.restrictQaLink(input);
 }
+async function cDirectoryTokenProvider(request, env) {
+  if (!isCDirectoryStaging(request, env)) return async () => ({ok:false,error:'DROPBOX_OAUTH_DISABLED'});
+  const oauth = await import('./d2-dropbox-oauth-qa.mjs');
+  return oauth.createStagingDropboxTokenProvider(env);
+}
 async function cDirectoryOperation(operation, input) {
   const module = await import('./c-dropbox-directory-qa.mjs');
   if (operation === 'folders') return module.listFolders(input);
   if (operation === 'upload') return module.uploadDirectoryQa(input);
-  return module.verifyDirectoryLink(input);
+  if (operation === 'verify') return module.verifyDirectoryLink(input);
+  return {ok:false,error:'NOT_FOUND'};
 }
 // tasun-worker-stable-v4_2-auth-sync.js
 // Cloudflare Worker (D1) - login + auth table sync + generic row sync
@@ -181,7 +187,8 @@ export default {
         const operation = path.split('/').pop();
         if (operation === 'upload' && Number(request.headers.get('Content-Length') || 0) > 100000) return json({ ok: false, error: 'QA_FILE_REQUIRED' }, 413, cors);
         const body = await readJson(request);
-        const input = { role: me.r, token: env.DROPBOX_ACCESS_TOKEN, path: body.path, folder: body.folder, name: body.name, url: body.url, base64: body.base64 };
+        const getToken = await cDirectoryTokenProvider(request, env);
+        const input = { role: me.r, getToken, path: body.path, folder: body.folder, name: body.name, url: body.url, base64: body.base64 };
         const result = await cDirectoryOperation(operation, input);
         return json(result, result.ok ? 200 : result.error === 'FOLDER_FORBIDDEN' ? 403 : 422, cors);
       }
@@ -306,7 +313,7 @@ export default {
         const now = Date.now();
         let incomingRows = normalizeIncomingRows(db, resourceKey, now);
         if (resourceKey === MATERIAL_RESOURCE_KEY) {
-          if (isB1Staging(request, env)) await verifyB1MaterialAttachments(env, incomingRows, isCDirectoryStaging(request, env) ? me : null);
+          if (isB1Staging(request, env)) await verifyB1MaterialAttachments(env, incomingRows, isCDirectoryStaging(request, env) ? me : null, request);
           incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now);
         } else if (resourceKey === INSPECTION_RESOURCE_KEY) {
           incomingRows = await prepareInspectionRowsForMerge(env, incomingRows, me.r, now);
@@ -1679,7 +1686,8 @@ function isCDirectoryStaging(request, env) {
 
 // Check changed, nonempty attachments before any material merge writes.
 // Existing unchanged links and deletions remain untouched.
-async function verifyB1MaterialAttachments(env, incomingRows, cSession = null) {
+async function verifyB1MaterialAttachments(env, incomingRows, cSession = null, request = null) {
+  const getToken = cSession && request ? await cDirectoryTokenProvider(request, env) : async () => ({ok:false,error:'DROPBOX_OAUTH_DISABLED'});
   const rs = await env.DB.prepare('SELECT resourceKey, uid, data, updatedAt, rev, deleted FROM tasun_rows WHERE resourceKey=?').bind(MATERIAL_RESOURCE_KEY).all();
   const prior = new Map((rs.results || []).map(hydrateRow).map(row => [String(row.uid), row]));
   for (const row of incomingRows) {
@@ -1689,7 +1697,7 @@ async function verifyB1MaterialAttachments(env, incomingRows, cSession = null) {
     if (!link || link === norm(old?.['附件']) || (old && !materialVersionWins(row, old))) continue;
     let name = '';
     try { name = decodeURIComponent(new URL(link).pathname.split('/').filter(Boolean).pop() || ''); } catch {}
-    const result = cSession ? (cSession.source === 'access' || cSession.source === 'bridge' ? {ok:false} : await cDirectoryOperation('verify', {role:cSession.r,token:env.DROPBOX_ACCESS_TOKEN,name,url:link})) : await restrictQaLink({ token: env.DROPBOX_ACCESS_TOKEN, name, url: link });
+    const result = cSession ? (cSession.source === 'access' || cSession.source === 'bridge' ? {ok:false} : await cDirectoryOperation('verify', {role:cSession.r,getToken,name,url:link})) : await restrictQaLink({ token: env.DROPBOX_ACCESS_TOKEN, name, url: link });
     if (!result.ok) {
       const error = Object.assign(new Error('B1 attachment permission could not be verified.'), { status: 422, code: 'B1_ATTACHMENT_UNVERIFIED' });
       throw error;
