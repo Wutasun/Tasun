@@ -124,7 +124,10 @@ test('numbered attachment dialog: explicit picker, Dropbox, paste, restricted ve
  await c.verifyAttachmentDialogLink();assert.equal(h.target.value,'old attachment');assert.equal(h.nodes['#attachmentFinishStep'].disabled,true);
  c.apiPost=async(path,body)=>{assert.equal(path,'/api/tasun/b1/attachment/restrict');return {ok:true,audience:'no_one',url:body.url};};
  await c.verifyAttachmentDialogLink();assert.equal(h.target.value,h.file);assert.equal(h.nodes['#attachmentFinishStep'].disabled,false);
- c.finishAttachmentDialog();assert.equal(c.attachmentDialogOpen(),false);
+ h.target.focus=()=>{h.target.focused=true;};
+ h.nodes['#attachmentLinkStep'].value='https://www.dropbox.com/scl/fi/other/other.txt';assert.equal(c.finishAttachmentDialog(),false);assert.equal(c.attachmentDialogOpen(),true);
+ h.nodes['#attachmentLinkStep'].value=h.file;h.owner('another');assert.equal(c.finishAttachmentDialog(),false);h.owner('user');
+ assert.equal(c.finishAttachmentDialog(),true);assert.equal(c.attachmentDialogOpen(),false);assert.equal(h.target.focused,true);assert.equal(h.target.value,h.file);assert.ok(h.nodes['#formOverlay.open']);
 });
 test('numbered dialog cancel restores original attachment and denies read or non-staging entry',async()=>{
  const h=dialogHarness(),c=h.ctx;
@@ -138,7 +141,7 @@ test('numbered dialog cancel restores original attachment and denies read or non
 });
 test('numbered dialog buttons appear in workflow order',()=>{
  let previous=-1;
- for(const [id,label] of [['attachmentPickStep','開啟本端檔案（1）'],['attachmentDropboxStep','開啟 Dropbox（2）'],['attachmentPasteStep','貼上分享連結（3）'],['attachmentVerifyStep','確認附件（4）'],['attachmentFinishStep','完成（5）']]){
+ for(const [id,label] of [['attachmentPickStep','開啟本端檔案（1）'],['attachmentDropboxStep','開啟 Dropbox（2）'],['attachmentPasteStep','貼上分享連結（3）'],['attachmentVerifyStep','確認附件（4）'],['attachmentFinishStep','確定並返回輸入表單（5）']]){
   const at=page.indexOf('id="'+id+'"');assert.ok(at>previous);assert.ok(page.slice(at,at+120).includes(label));previous=at;
  }
 });
