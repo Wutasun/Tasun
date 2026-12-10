@@ -6,6 +6,8 @@ const fail=error=>({ok:false,error});
 const lower=s=>s.toLowerCase();
 // Keep the Workers native fetch receiver intact when injecting the testable transport.
 const workerFetch=(input,init)=>globalThis.fetch(input,init);
+// Older Workers compatibility dates do not support redirect:error.
+// Manual redirects must never be followed, especially with Authorization.
 function safeFailure(code){const e=new Error('DROPBOX_REQUEST_FAILED');e.safeCode=code;return e;}
 const qaName=s=>typeof s==='string' && /^Tasun-B1-QA-[0-9]{8}(?:-[A-Za-z0-9-]{1,32})?\.txt$/i.test(s);
 function validPath(s){
@@ -25,8 +27,9 @@ function restricted(m){return tag(m?.link_permissions?.effective_audience)==='no
 function parent(path){return path.slice(0,path.lastIndexOf('/'));}
 async function rpc(token,route,body,fetchImpl){
  let r;
- try{r=await fetchImpl('https://api.dropboxapi.com/2/'+route,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});}
+ try{r=await fetchImpl('https://api.dropboxapi.com/2/'+route,{method:'POST',redirect:'manual',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});}
  catch(e){throw safeFailure(e instanceof TypeError&&/illegal invocation/i.test(e.message)?'DROPBOX_FETCH_RECEIVER_ERROR':'DROPBOX_TRANSPORT_FAILED');}
+ if(r.status>=300&&r.status<400)throw safeFailure('DROPBOX_REDIRECT_DENIED');
  if(!r.ok){
   // Classify only known provider tags. Never expose raw Dropbox response, path, or token.
   let code='DROPBOX_REQUEST_FAILED';
@@ -60,7 +63,7 @@ export async function listFolders({role,path,token,fetchImpl=workerFetch}){
   const folders=r.entries.filter(x=>tag(x)==='folder'&&permittedFolder(role,x.path_lower)&&lower(parent(x.path_lower))===lower(path)).map(x=>({path:x.path_lower,name:x.name}));
   return {ok:true,path:m.path_lower,folders,root:role==='admin'?QA_ROOT:MATERIAL_ROOT};
  }catch(e){
-  const codes=['DROPBOX_AUTH_FAILED','DROPBOX_ACCESS_DENIED','DROPBOX_RATE_LIMITED','DROPBOX_SERVICE_UNAVAILABLE','DROPBOX_BAD_REQUEST','DROPBOX_SCOPE_MISSING','DROPBOX_TOKEN_EXPIRED','DROPBOX_FOLDER_NOT_FOUND','DROPBOX_PATH_NOT_FOLDER','DROPBOX_REQUEST_FAILED','DROPBOX_FETCH_RECEIVER_ERROR','DROPBOX_TRANSPORT_FAILED','DROPBOX_RESPONSE_INVALID'];
+  const codes=['DROPBOX_AUTH_FAILED','DROPBOX_ACCESS_DENIED','DROPBOX_RATE_LIMITED','DROPBOX_SERVICE_UNAVAILABLE','DROPBOX_BAD_REQUEST','DROPBOX_SCOPE_MISSING','DROPBOX_TOKEN_EXPIRED','DROPBOX_FOLDER_NOT_FOUND','DROPBOX_PATH_NOT_FOLDER','DROPBOX_REQUEST_FAILED','DROPBOX_FETCH_RECEIVER_ERROR','DROPBOX_TRANSPORT_FAILED','DROPBOX_RESPONSE_INVALID','DROPBOX_REDIRECT_DENIED'];
   return fail(codes.includes(e?.safeCode)?e.safeCode:'FOLDER_UNAVAILABLE');
  }
 }
@@ -93,7 +96,8 @@ export async function uploadDirectoryQa({role,token,folder,name,base64,fetchImpl
   if(tag(m)!=='folder'||!permittedFolder(role,m.path_lower)||lower(m.path_lower)!==lower(folder))return fail('FOLDER_UNVERIFIED');
   const path=m.path_lower+'/'+name;
   const arg=JSON.stringify({path,mode:'add',autorename:false,mute:true,strict_conflict:true}).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
-  const response=await fetchImpl('https://content.dropboxapi.com/2/files/upload',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream','Dropbox-API-Arg':arg},body:bytes});
+  const response=await fetchImpl('https://content.dropboxapi.com/2/files/upload',{method:'POST',redirect:'manual',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream','Dropbox-API-Arg':arg},body:bytes});
+  if(response.status>=300&&response.status<400)return fail('DROPBOX_REDIRECT_DENIED');
   if(!response.ok)return fail('UPLOAD_FAILED_OR_CONFLICT');
   uploaded=true;
   const file=await response.json();
