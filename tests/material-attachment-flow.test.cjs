@@ -101,3 +101,41 @@ test('B1 private App Folder URL is accepted only on isolated preview and Staging
  const denied=harness(true);denied.role(false);denied.ctx.startAttachmentSelection();
  assert.equal(denied.nodes['#attachmentFileInput'].clicked,undefined);
  });
+
+function dialogHarness(staging=true){
+ const h=harness(staging);
+ Object.assign(h.nodes,{'#attachmentUploadDialog':{open:false,showModal(){this.open=true;},close(){this.open=false;}},'#attachmentSelectedName':{},'#attachmentLinkStep':{value:''},'#attachmentDialogStatus':{},'#attachmentFinishStep':{disabled:true}});
+ return h;
+}
+test('numbered attachment dialog: explicit picker, Dropbox, paste, restricted verification, finish',async()=>{
+ const h=dialogHarness(),c=h.ctx;
+ c.window.prompt=()=>{throw Error('unexpected folder prompt');};
+ assert.equal(c.showAttachmentUploadDialog(),true);
+ assert.equal(h.nodes['#attachmentFileInput'].clicked,undefined);
+ c.pickAttachmentInDialog();assert.equal(h.nodes['#attachmentFileInput'].clicked,true);
+ assert.equal(c.handleAttachmentFileSelection({target:{files:[{name:'qa.txt'}]}}),true);
+ assert.equal(h.nodes['#attachmentSelectedName'].textContent,'qa.txt');
+ assert.equal(h.opened.length,0);
+ c.openAttachmentDialogDropbox();assert.deepEqual(h.opened,['https://www.dropbox.com/home/Apps/Tasun-B1-Staging-QA']);
+ await c.pasteAttachmentDialogLink();assert.equal(h.nodes['#attachmentLinkStep'].value,h.file);
+ await c.verifyAttachmentDialogLink();assert.equal(h.target.value,'old attachment');assert.equal(h.nodes['#attachmentFinishStep'].disabled,true);
+ c.apiPost=async(path,body)=>{assert.equal(path,'/api/tasun/b1/attachment/restrict');return {ok:true,audience:'no_one',url:body.url};};
+ await c.verifyAttachmentDialogLink();assert.equal(h.target.value,h.file);assert.equal(h.nodes['#attachmentFinishStep'].disabled,false);
+ c.finishAttachmentDialog();assert.equal(c.attachmentDialogOpen(),false);
+});
+test('numbered dialog cancel restores original attachment and denies read or non-staging entry',async()=>{
+ const h=dialogHarness(),c=h.ctx;
+ c.showAttachmentUploadDialog();c.pickAttachmentInDialog();c.handleAttachmentFileSelection({target:{files:[{name:'qa.txt'}]}});
+ h.nodes['#attachmentLinkStep'].value=h.file;
+ c.apiPost=async(path,body)=>({ok:true,audience:'no_one',url:body.url});
+ await c.verifyAttachmentDialogLink();c.cancelAttachmentDialog();
+ assert.equal(h.target.value,'old attachment');assert.equal(c.b1Verified(h.file),false);assert.equal(c.attachmentDialogOpen(),false);
+ h.role(false);assert.equal(c.showAttachmentUploadDialog(),false);
+ assert.equal(dialogHarness(false).ctx.showAttachmentUploadDialog(),false);
+});
+test('numbered dialog buttons appear in workflow order',()=>{
+ let previous=-1;
+ for(const [id,label] of [['attachmentPickStep','開啟本端檔案（1）'],['attachmentDropboxStep','開啟 Dropbox（2）'],['attachmentPasteStep','貼上分享連結（3）'],['attachmentVerifyStep','確認附件（4）'],['attachmentFinishStep','完成（5）']]){
+  const at=page.indexOf('id="'+id+'"');assert.ok(at>previous);assert.ok(page.slice(at,at+120).includes(label));previous=at;
+ }
+});
