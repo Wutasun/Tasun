@@ -22,7 +22,27 @@ function restricted(m){return tag(m?.link_permissions?.effective_audience)==='no
 function parent(path){return path.slice(0,path.lastIndexOf('/'));}
 async function rpc(token,route,body,fetchImpl){
  const r=await fetchImpl('https://api.dropboxapi.com/2/'+route,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
- if(!r.ok)throw Error('DROPBOX_REQUEST_FAILED');return r.json();
+ if(!r.ok){
+  // Classify only known provider tags. Never expose raw Dropbox response, path, or token.
+  let code='DROPBOX_REQUEST_FAILED';
+  if(r.status===401)code='DROPBOX_AUTH_FAILED';
+  else if(r.status===403)code='DROPBOX_ACCESS_DENIED';
+  else if(r.status===429)code='DROPBOX_RATE_LIMITED';
+  else if(r.status>=500)code='DROPBOX_SERVICE_UNAVAILABLE';
+  else if(r.status===400)code='DROPBOX_BAD_REQUEST';
+  if(r.status===401||r.status===403||r.status===409){
+   let payload;try{payload=await r.json();}catch{}
+   const error=payload?.error,kind=tag(error);
+   if(kind==='missing_scope')code='DROPBOX_SCOPE_MISSING';
+   else if(kind==='expired_access_token')code='DROPBOX_TOKEN_EXPIRED';
+   else if(kind==='invalid_access_token')code='DROPBOX_AUTH_FAILED';
+   else if(kind==='path'&&tag(error.path)==='not_found')code='DROPBOX_FOLDER_NOT_FOUND';
+   else if(kind==='path'&&tag(error.path)==='not_folder')code='DROPBOX_PATH_NOT_FOLDER';
+   else if(kind==='path'&&tag(error.path)==='restricted_content')code='DROPBOX_ACCESS_DENIED';
+  }
+  const e=new Error('DROPBOX_REQUEST_FAILED');e.safeCode=code;throw e;
+ }
+ return r.json();
 }
 export async function listFolders({role,path,token,fetchImpl=fetch}){
  if(!permittedFolder(role,path))return fail('FOLDER_FORBIDDEN');
@@ -34,7 +54,10 @@ export async function listFolders({role,path,token,fetchImpl=fetch}){
   if(!Array.isArray(r.entries)||r.has_more!==false)return fail('FOLDER_LIST_INCOMPLETE');
   const folders=r.entries.filter(x=>tag(x)==='folder'&&permittedFolder(role,x.path_lower)&&lower(parent(x.path_lower))===lower(path)).map(x=>({path:x.path_lower,name:x.name}));
   return {ok:true,path:m.path_lower,folders,root:role==='admin'?QA_ROOT:MATERIAL_ROOT};
- }catch{return fail('FOLDER_UNAVAILABLE');}
+ }catch(e){
+  const codes=['DROPBOX_AUTH_FAILED','DROPBOX_ACCESS_DENIED','DROPBOX_RATE_LIMITED','DROPBOX_SERVICE_UNAVAILABLE','DROPBOX_BAD_REQUEST','DROPBOX_SCOPE_MISSING','DROPBOX_TOKEN_EXPIRED','DROPBOX_FOLDER_NOT_FOUND','DROPBOX_PATH_NOT_FOLDER','DROPBOX_REQUEST_FAILED'];
+  return fail(codes.includes(e?.safeCode)?e.safeCode:'FOLDER_UNAVAILABLE');
+ }
 }
 export async function verifyDirectoryLink({role,token,url,name,folder,fetchImpl=fetch}){
  const link=fileUrl(url);
