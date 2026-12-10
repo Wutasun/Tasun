@@ -116,7 +116,10 @@ test('numbered attachment dialog: explicit picker, Dropbox, paste, restricted ve
  assert.equal(c.handleAttachmentFileSelection({target:{files:[{name:'qa.txt'}]}}),true);
  assert.equal(h.nodes['#attachmentSelectedName'].textContent,'qa.txt');
  assert.equal(h.opened.length,0);
- c.openAttachmentDialogDropbox();assert.deepEqual(h.opened,['https://www.dropbox.com/home/Apps/Tasun-B1-Staging-QA']);
+ const materialsUrl='https://www.dropbox.com/home/'+['捷運汐止東湖線監造專案','施工查驗','材料'].map(encodeURIComponent).join('/');
+ c.openAttachmentDialogDropbox();assert.deepEqual(h.opened,[materialsUrl]);
+ assert.equal(c.configuredAttachmentFolder(),'https://www.dropbox.com/home/Apps/Tasun-B1-Staging-QA');
+ assert.equal(harness(false).ctx.dropboxAttachmentUrl(materialsUrl,'folder'),'');
  await c.pasteAttachmentDialogLink();assert.equal(h.nodes['#attachmentLinkStep'].value,h.file);
  await c.verifyAttachmentDialogLink();assert.equal(h.target.value,'old attachment');assert.equal(h.nodes['#attachmentFinishStep'].disabled,true);
  c.apiPost=async(path,body)=>{assert.equal(path,'/api/tasun/b1/attachment/restrict');return {ok:true,audience:'no_one',url:body.url};};
