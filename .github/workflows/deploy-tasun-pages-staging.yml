@@ -20,14 +20,14 @@ concurrency:
 
 jobs:
   deploy-staging-preview:
-    if: ${{ github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging) }}
+    if: ${{ (github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || ((github.ref == 'refs/heads/fix/b1-dropbox-restricted-staging-20261209' || github.ref == 'refs/heads/fix/staging-api-isolation-20261210' || github.ref == 'refs/heads/fix/staging-dropbox-directory-acl-20261210') && github.event_name == 'workflow_dispatch' && inputs.confirm_staging) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_PREVIEW_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       PAGES_PROJECT: tasun-g3-pr104-preview
-      PREVIEW_BRANCH: tasun-auth-roster-preview
+      PREVIEW_BRANCH: ${{ github.ref == 'refs/heads/fix/staging-dropbox-directory-acl-20261210' && 'tasun-c-dropbox-qa' || (github.ref == 'refs/heads/fix/b1-dropbox-restricted-staging-20261209' || github.ref == 'refs/heads/fix/staging-api-isolation-20261210') && 'tasun-b1-dropbox-qa' || 'tasun-auth-roster-preview' }}
       PRODUCTION_WORKER_HOST: tasun-worker.wutasun.workers.dev
       STAGING_WORKER_HOST: tasun-worker-staging.wutasun.workers.dev
     steps:
@@ -46,7 +46,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = "refs/heads/fix/staging-auth-release-gate-20261203"
+          case "$GITHUB_REF" in
+            refs/heads/fix/staging-auth-release-gate-20261203) test "$PREVIEW_BRANCH" = "tasun-auth-roster-preview" ;;
+            refs/heads/fix/b1-dropbox-restricted-staging-20261209|refs/heads/fix/staging-api-isolation-20261210) test "$GITHUB_EVENT_NAME" = "workflow_dispatch"; test "$PREVIEW_BRANCH" = "tasun-b1-dropbox-qa" ;;
+            refs/heads/fix/staging-dropbox-directory-acl-20261210) test "$GITHUB_EVENT_NAME" = "workflow_dispatch"; test "$PREVIEW_BRANCH" = "tasun-c-dropbox-qa"; grep -Fxq 'TASUN_C_QA_ENABLED = "1"' tasun-api/wrangler.staging.toml ;;
+            *) exit 1 ;;
+          esac
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           grep -Fxq 'name = "tasun-worker-staging"' tasun-api/wrangler.staging.toml
@@ -95,7 +100,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$PAGES_PROJECT" = "tasun-g3-pr104-preview"
-          test "$PREVIEW_BRANCH" = "tasun-auth-roster-preview"
+          case "$PREVIEW_BRANCH" in
+            tasun-auth-roster-preview|tasun-b1-dropbox-qa|tasun-c-dropbox-qa) ;;
+            *) exit 1 ;;
+          esac
           python3 - <<'PY'
           import json, os, urllib.request
           account = os.environ["CLOUDFLARE_ACCOUNT_ID"]

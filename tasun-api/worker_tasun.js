@@ -1,3 +1,20 @@
+// Lazy load only on the isolated B1 route; legacy Worker loaders remain self-contained.
+async function restrictQaLink(input) {
+  const module = await import('./b1-dropbox-qa.mjs');
+  return module.restrictQaLink(input);
+}
+async function cDirectoryTokenProvider(request, env) {
+  if (!isCDirectoryStaging(request, env)) return async () => ({ok:false,error:'DROPBOX_OAUTH_DISABLED'});
+  const oauth = await import('./d2-dropbox-oauth-qa.mjs');
+  return oauth.createStagingDropboxTokenProvider(env);
+}
+async function cDirectoryOperation(operation, input) {
+  const module = await import('./c-dropbox-directory-qa.mjs');
+  if (operation === 'folders') return module.listFolders(input);
+  if (operation === 'upload') return module.uploadDirectoryQa(input);
+  if (operation === 'verify') return module.verifyDirectoryLink(input);
+  return {ok:false,error:'NOT_FOUND'};
+}
 // tasun-worker-stable-v4_2-auth-sync.js
 // Cloudflare Worker (D1) - login + auth table sync + generic row sync
 // Required bindings:
@@ -160,6 +177,34 @@ export default {
       if (!session.ok) return json({ ok: false, error: session.error }, 401, cors);
       const me = session.me;
 
+      // C QA only: session-derived roles; never trust a submitted role or root.
+      if (['/api/tasun/c/attachment/folders', '/api/tasun/c/attachment/upload', '/api/tasun/c/attachment/verify'].includes(path)) {
+        if (!isCDirectoryStaging(request, env)) return json({ ok: false, error: 'NOT_FOUND' }, 404, cors);
+        if (request.method !== 'POST') return json({ ok: false, error: 'METHOD' }, 405, cors);
+        if (!isCDirectoryRequestAuthorized(request, env, me)) {
+          return json({ ok: false, error: 'FORBIDDEN' }, 403, cors);
+        }
+        const operation = path.split('/').pop();
+        if (operation === 'upload' && Number(request.headers.get('Content-Length') || 0) > 100000) return json({ ok: false, error: 'QA_FILE_REQUIRED' }, 413, cors);
+        const body = await readJson(request);
+        const getToken = await cDirectoryTokenProvider(request, env);
+        const input = { role: me.r, getToken, path: body.path, folder: body.folder, name: body.name, url: body.url, base64: body.base64 };
+        const result = await cDirectoryOperation(operation, input);
+        return json(result, result.ok ? 200 : result.error === 'FOLDER_FORBIDDEN' ? 403 : 422, cors);
+      }
+      // B1 QA only: never expose Dropbox operations on Production.
+      if (path === '/api/tasun/b1/attachment/restrict') {
+        if (!isB1Staging(request, env) || isCDirectoryStaging(request, env)) return json({ ok: false, error: 'NOT_FOUND' }, 404, cors);
+        if (request.method !== 'POST') return json({ ok: false, error: 'METHOD' }, 405, cors);
+        if (!isAllowedOrigin(request, env) || !['admin', 'write'].includes(me.r) || me.source === 'access' || me.source === 'bridge') {
+          return json({ ok: false, error: 'FORBIDDEN' }, 403, cors);
+        }
+        const body = await readJson(request);
+        const result = await restrictQaLink({ token: env.DROPBOX_ACCESS_TOKEN, name: body.name, url: body.url });
+        return json(result, result.ok ? 200 : 422, cors);
+      }
+
+
       if (path === '/api/tasun/me') {
         return json({ ok: true, user: me.u, role: me.r, exp: me.exp || null }, 200, cors);
       }
@@ -268,6 +313,7 @@ export default {
         const now = Date.now();
         let incomingRows = normalizeIncomingRows(db, resourceKey, now);
         if (resourceKey === MATERIAL_RESOURCE_KEY) {
+          if (isB1Staging(request, env)) await verifyB1MaterialAttachments(env, incomingRows, isCDirectoryStaging(request, env) ? me : null, request);
           incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now);
         } else if (resourceKey === INSPECTION_RESOURCE_KEY) {
           incomingRows = await prepareInspectionRowsForMerge(env, incomingRows, me.r, now);
@@ -857,9 +903,7 @@ async function reserveMaterialItemNumber(env, now = Date.now()) {
   `).bind(String(now), String(now), MATERIAL_ITEM_SEQUENCE_KEY).first();
   const number = materialItemNumber(row && row.json);
   if (!number) {
-    const error = new Error('Could not reserve a unique material item number.');
-    error.status = 503;
-    error.code = 'ITEM_NUMBER_SEQUENCE_UNAVAILABLE';
+    const error = Object.assign(new Error('Could not reserve a unique material item number.'), { status: 503, code: 'ITEM_NUMBER_SEQUENCE_UNAVAILABLE' });
     throw error;
   }
   return number;
@@ -874,9 +918,7 @@ async function reserveExplicitMaterialItemNumber(env, number, now = Date.now()) 
     RETURNING json
   `).bind(String(number), String(now), String(now), MATERIAL_ITEM_SEQUENCE_KEY, number).first();
   if (materialItemNumber(row && row.json) === number) return number;
-  const error = new Error('項次 has already been issued or reserved.');
-  error.status = 409;
-  error.code = 'ITEM_NUMBER_RETIRED';
+  const error = Object.assign(new Error('項次 has already been issued or reserved.'), { status: 409, code: 'ITEM_NUMBER_RETIRED' });
   throw error;
 }
 
@@ -923,17 +965,13 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
       if (requestedRaw) {
         const requested = materialItemNumber(requestedRaw);
         if (!requested) {
-          const error = new Error('項次 must be a positive whole number.');
-          error.status = 400;
-          error.code = 'ITEM_NUMBER_INVALID';
+          const error = Object.assign(new Error('項次 must be a positive whole number.'), { status: 400, code: 'ITEM_NUMBER_INVALID' });
           throw error;
         }
         const previousNumber = materialItemNumber(previous && previous['項次']);
         if (!previous || requested !== previousNumber) explicitNumbers.set(uid, requested);
       } else if (previous && materialItemNumber(previous['項次'])) {
-        const error = new Error('項次 cannot be blank.');
-        error.status = 400;
-        error.code = 'ITEM_NUMBER_INVALID';
+        const error = Object.assign(new Error('項次 cannot be blank.'), { status: 400, code: 'ITEM_NUMBER_INVALID' });
         throw error;
       }
     }
@@ -945,9 +983,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   for (const [uid, number] of explicitNumbers) {
     const other = explicitOwners.get(number);
     if (other && other !== uid) {
-      const error = new Error('項次 is already assigned to another row.');
-      error.status = 409;
-      error.code = 'ITEM_NUMBER_DUPLICATE';
+      const error = Object.assign(new Error('項次 is already assigned to another row.'), { status: 409, code: 'ITEM_NUMBER_DUPLICATE' });
       throw error;
     }
     explicitOwners.set(number, uid);
@@ -955,9 +991,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   for (const [uid, number] of explicitNumbers) {
     const holder = items.find(item => String(item.uid) !== uid && materialItemNumber(item['項次']) === number && !explicitNumbers.has(String(item.uid)));
     if (holder) {
-      const error = new Error('項次 is already assigned to another row, including deleted rows.');
-      error.status = 409;
-      error.code = 'ITEM_NUMBER_DUPLICATE';
+      const error = Object.assign(new Error('項次 is already assigned to another row, including deleted rows.'), { status: 409, code: 'ITEM_NUMBER_DUPLICATE' });
       throw error;
     }
   }
@@ -968,9 +1002,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   const knownHighWater = materialItemNumber(sequenceRow && sequenceRow.json);
   for (const number of explicitNumbers.values()) {
     if (knownHighWater && number <= knownHighWater) {
-      const error = new Error('項次 numbers already passed by the sequence cannot be reused.');
-      error.status = 409;
-      error.code = 'ITEM_NUMBER_RETIRED';
+      const error = Object.assign(new Error('項次 numbers already passed by the sequence cannot be reused.'), { status: 409, code: 'ITEM_NUMBER_RETIRED' });
       throw error;
     }
   }
@@ -1003,9 +1035,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
     const owner = number ? used.get(number) : null;
     if (!number || (owner && owner !== uid)) {
       if (previous && role !== 'admin' && oldNumber) {
-        const error = new Error('Existing item numbers require one admin synchronization before other users can sync.');
-        error.status = 409;
-        error.code = 'ITEM_NUMBER_REPAIR_ADMIN_REQUIRED';
+        const error = Object.assign(new Error('Existing item numbers require one admin synchronization before other users can sync.'), { status: 409, code: 'ITEM_NUMBER_REPAIR_ADMIN_REQUIRED' });
         throw error;
       }
       number = await reserveMaterialItemNumber(env, now);
@@ -1074,21 +1104,18 @@ async function prepareInspectionRowsForMerge(env, incomingRows, role, now = Date
       item['項次'] = previous['項次'];
     } else if (previous && role === 'admin' && Object.prototype.hasOwnProperty.call(source, '項次')) {
       if (!requested) {
-        const error = new Error('項次 must be a positive whole number.');
-        error.status = 400; error.code = 'ITEM_NUMBER_INVALID'; throw error;
+        const error = Object.assign(new Error('項次 must be a positive whole number.'), { status: 400, code: 'ITEM_NUMBER_INVALID' }); throw error;
       }
       const owner = usedNumbers.get(requested);
       if (owner && owner !== uid) {
-        const error = new Error('項次 is already assigned to another row.');
-        error.status = 409; error.code = 'ITEM_NUMBER_DUPLICATE'; throw error;
+        const error = Object.assign(new Error('項次 is already assigned to another row.'), { status: 409, code: 'ITEM_NUMBER_DUPLICATE' }); throw error;
       }
       item['項次'] = requested;
     } else if (!previous) {
       if (role === 'admin' && requested) {
         const owner = usedNumbers.get(requested);
         if (owner) {
-          const error = new Error('項次 is already assigned to another row.');
-          error.status = 409; error.code = 'ITEM_NUMBER_DUPLICATE'; throw error;
+          const error = Object.assign(new Error('項次 is already assigned to another row.'), { status: 409, code: 'ITEM_NUMBER_DUPLICATE' }); throw error;
         }
         item['項次'] = requested;
       } else {
@@ -1097,14 +1124,12 @@ async function prepareInspectionRowsForMerge(env, incomingRows, role, now = Date
     }
     const finalNumber = itemNumber(item['項次']);
     if (!finalNumber) {
-      const error = new Error('項次 must be a positive whole number.');
-      error.status = 400; error.code = 'ITEM_NUMBER_INVALID'; throw error;
+      const error = Object.assign(new Error('項次 must be a positive whole number.'), { status: 400, code: 'ITEM_NUMBER_INVALID' }); throw error;
     }
     if (!previous || finalNumber !== previousNumber) {
       const owner = usedNumbers.get(finalNumber);
       if (owner && owner !== uid) {
-        const error = new Error('項次 is already assigned to another row.');
-        error.status = 409; error.code = 'ITEM_NUMBER_DUPLICATE'; throw error;
+        const error = Object.assign(new Error('項次 is already assigned to another row.'), { status: 409, code: 'ITEM_NUMBER_DUPLICATE' }); throw error;
       }
     }
     usedNumbers.set(finalNumber, uid);
@@ -1637,4 +1662,45 @@ async function sha256Hex(str) {
   const buf = await crypto.subtle.digest('SHA-256', enc.encode(String(str || '')));
   const arr = Array.from(new Uint8Array(buf));
   return arr.map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+
+function isB1Staging(request, env) {
+  return new URL(request.url).hostname === 'tasun-worker-staging.wutasun.workers.dev' &&
+    norm(env.STAGING_PREVIEW_CORS_PROJECT_DOMAIN) === 'tasun-g3-pr104-preview.pages.dev' &&
+    String(env.TASUN_ALLOW_BROWSER_SESSION_BRIDGE || '0') === '0';
+}
+
+// C directory operations require the same exact HTTPS preview origin accepted by
+// staging CORS, plus an authoritative non-bridge Admin/Write session.
+function isCDirectoryRequestAuthorized(request, env, me) {
+  return isCDirectoryStaging(request, env) &&
+    isStagingPreviewCorsOriginAllowed(request.headers.get('Origin') || '', env) &&
+    !!me && ['admin', 'write'].includes(me.r) &&
+    me.source !== 'access' && me.source !== 'bridge';
+}
+
+function isCDirectoryStaging(request, env) {
+  return isB1Staging(request, env) && String(env.TASUN_C_QA_ENABLED || '0') === '1';
+}
+
+// Check changed, nonempty attachments before any material merge writes.
+// Existing unchanged links and deletions remain untouched.
+async function verifyB1MaterialAttachments(env, incomingRows, cSession = null, request = null) {
+  const getToken = cSession && request ? await cDirectoryTokenProvider(request, env) : async () => ({ok:false,error:'DROPBOX_OAUTH_DISABLED'});
+  const rs = await env.DB.prepare('SELECT resourceKey, uid, data, updatedAt, rev, deleted FROM tasun_rows WHERE resourceKey=?').bind(MATERIAL_RESOURCE_KEY).all();
+  const prior = new Map((rs.results || []).map(hydrateRow).map(row => [String(row.uid), row]));
+  for (const row of incomingRows) {
+    if (!row || row.deleted || !Object.prototype.hasOwnProperty.call(row, '附件')) continue;
+    const link = norm(row['附件']);
+    const old = prior.get(String(row.uid));
+    if (!link || link === norm(old?.['附件']) || (old && !materialVersionWins(row, old))) continue;
+    let name = '';
+    try { name = decodeURIComponent(new URL(link).pathname.split('/').filter(Boolean).pop() || ''); } catch {}
+    const result = cSession ? (cSession.source === 'access' || cSession.source === 'bridge' ? {ok:false} : await cDirectoryOperation('verify', {role:cSession.r,getToken,name,url:link})) : await restrictQaLink({ token: env.DROPBOX_ACCESS_TOKEN, name, url: link });
+    if (!result.ok) {
+      const error = Object.assign(new Error('B1 attachment permission could not be verified.'), { status: 422, code: 'B1_ATTACHMENT_UNVERIFIED' });
+      throw error;
+    }
+  }
 }

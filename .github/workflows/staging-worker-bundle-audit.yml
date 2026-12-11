@@ -1,0 +1,41 @@
+name: Staging Worker isolated bundle audit
+on:
+  push:
+    branches:
+      - fix/staging-worker-ts2339-20261210
+    paths:
+      - '.github/workflows/staging-worker-bundle-audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/fix/staging-worker-ts2339-20261210'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 4a8819e3175e403ce1e1392c38d2ee2729f491e7
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Bundle only - no deployment credentials
+        working-directory: tasun-api
+        env:
+          CI: 'true'
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          grep -Fxq 'name = "tasun-worker-staging"' wrangler.staging.toml
+          npx --yes wrangler@4 --version
+          npx --yes wrangler@4 deploy --dry-run --outdir "$RUNNER_TEMP/tasun-bundle" --config wrangler.staging.toml
+          test -f "$RUNNER_TEMP/tasun-bundle/worker_tasun.js"
+          actual=$(sha256sum "$RUNNER_TEMP/tasun-bundle/worker_tasun.js" | cut -d' ' -f1)
+          expected=088f4dbf3472e60bf63e63eb900f4d9c4a74838e195601e87ce842983a42c0d2
+          printf 'Expected module SHA256: %s\nActual module SHA256: %s\n' "$expected" "$actual"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Bundle digest differs. Toolchain and source differences must be investigated before any Worker changes."
+            exit 1
+          fi
+          echo 'Exact module digest match.'
