@@ -112,3 +112,29 @@ test('directory candidate denies invalid folder response, excessive size and unc
   assert.equal(uploads,mode==='upload-failure'?1:0);
  }
 });
+
+test('candidate save guard preserves existing links and blocks unverified changed links',async()=>{
+ const h=harness(),c=h.ctx;c.state.formInitial=JSON.stringify({'附件':'old attachment'});
+ assert.equal(c.materialAttachmentSaveAllowed(h.file),true);
+ c.materialAttachmentCandidateEnabled=()=>true;
+ assert.equal(c.materialAttachmentSaveAllowed('old attachment'),true);
+ assert.equal(c.materialAttachmentSaveAllowed(''),true);
+ assert.equal(c.materialAttachmentSaveAllowed(h.file),false);
+ c.startAttachmentSelection();c.openDropboxDrive({target:{files:[{name:'test.pdf'}]}});
+ c.apiPost=async()=>({ok:true,url:h.file,audience:'no_one',folder:'/example'});
+ assert.equal(await c.confirmAttachmentLink(),true);
+ assert.equal(c.materialAttachmentSaveAllowed(h.file),true);
+ assert.equal(c.materialAttachmentSaveAllowed(h.file+'x'),false);
+ h.owner('other');assert.equal(c.materialAttachmentSaveAllowed(h.file),false);
+ h.owner('user');c.state.formUid='other';assert.equal(c.materialAttachmentSaveAllowed(h.file),false);
+});
+test('candidate save guard blocks pending requests and form lifecycle clears proof',()=>{
+ const h=harness(),c=h.ctx;c.materialAttachmentDirectoryCandidateEnabled=()=>true;
+ c.state.formInitial=JSON.stringify({'附件':'old attachment'});
+ for(const pending of [{uploadBusy:true},{candidateVerifyBusy:true}]){
+  c.attachmentFlow=pending;assert.equal(c.materialAttachmentSaveAllowed('old attachment'),false);
+ }
+ assert.match(page,/function closeOverlay\(id\)\{ if\(id==="#formOverlay"\)\{attachmentFlow=null;materialAttachmentVerified=null;/);
+ assert.match(page,/attachmentFlow=null;materialAttachmentVerified=null;\s*state.formMode=row/);
+ assert.match(page,/if\(!materialAttachmentSaveAllowed\(data\["附件"\]\)\)/);
+});

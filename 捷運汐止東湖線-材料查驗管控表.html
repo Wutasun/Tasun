@@ -892,7 +892,7 @@
     function applySearch(){ closeOverlay("#searchOverlay"); renderRows(filteredRows(),"search"); toast("已套用搜尋條件"); }
     function clearFilter(){ ["#searchKw","#searchCategory","#searchSystem","#searchResult"].forEach(function(id){ var el=qs(id); if(el) el.value=""; }); renderRows(state.rows,"clear"); toast("已顯示全部資料"); }
     function openOverlay(id){ var o=qs(id); if(o){ o.classList.add("open"); o.setAttribute("aria-hidden","false"); } }
-    function closeOverlay(id){ if(id==="#formOverlay")attachmentFlow=null; var o=qs(id); if(o){ o.classList.remove("open"); o.setAttribute("aria-hidden","true"); } }
+    function closeOverlay(id){ if(id==="#formOverlay"){attachmentFlow=null;materialAttachmentVerified=null;} var o=qs(id); if(o){ o.classList.remove("open"); o.setAttribute("aria-hidden","true"); } }
     function buildForm(){
       ensureFormFieldMappingR572();
       var box=qs("#formFields"); if(!box) return;
@@ -933,7 +933,7 @@
     }
     function openForm(row){
       if(!canEdit()){ toast("目前權限不可新增／編輯。"); return; }
-      attachmentFlow=null;
+      attachmentFlow=null;materialAttachmentVerified=null;
       state.formMode=row ? "edit" : "add"; state.formUid=row ? row.uid : "";
       buildForm(); refreshOptions();
       qs("#formTitle").textContent=row ? "編輯查驗管控資料" : "新增查驗管控資料";
@@ -951,6 +951,7 @@
     function saveForm(){
       if(!canEdit()) return;
       var data=formData(), t=now(), rows=state.rows.slice();
+      if(!materialAttachmentSaveAllowed(data["附件"])){toast("附件尚未完成驗證，請先確認附件再儲存。");return false;}
       if(n(data["進料數量"]) && (!isFinite(Number(data["進料數量"])) || Number(data["進料數量"])<0)){ toast("進料數量請輸入 0 或以上的數值。"); var quantityInput=formFieldElR570("進料數量"); if(quantityInput) quantityInput.focus(); return false; }
       if(state.formMode==="edit" && isAdmin() && Object.prototype.hasOwnProperty.call(data,"項次")){
         var itemNo=validItemNumberR1171(data["項次"]);
@@ -1330,7 +1331,20 @@
     }
     // Candidate only: activation requires a separately reviewed server policy.
     // Do not read this flag from URL, browser storage or user-controlled configuration.
+    var materialAttachmentVerified=null;
     function materialAttachmentCandidateEnabled(){return false;}
+    // UX guard only. Server-side enforcement for changed links is required before activation.
+    function materialAttachmentSaveAllowed(value){
+      if(!materialAttachmentCandidateEnabled()&&!materialAttachmentDirectoryCandidateEnabled())return true;
+      if(attachmentFlow&&(attachmentFlow.uploadBusy||attachmentFlow.candidateVerifyBusy))return false;
+      var initial;try{initial=JSON.parse(state.formInitial||"{}");}catch(_e){return false;}
+      var url=String(value||"");
+      if(url===String(initial&&initial["附件"]||""))return true;
+      // Preserve the existing ability to explicitly clear an attachment.
+      if(!url)return true;
+      var proof=materialAttachmentVerified;
+      return !!(proof&&canEdit()&&qs("#formOverlay.open")&&proof.owner===attachmentOwner()&&proof.uid===state.formUid&&proof.mode===state.formMode&&proof.url===url);
+    }
     // Separate dormant directory/upload path; enabling requires approved server bindings.
     function materialAttachmentDirectoryCandidateEnabled(){return false;}
     function materialCandidatePath(path){
@@ -1418,6 +1432,7 @@
         if(!await verifyMaterialAttachmentCandidate(flow,target,url))return false;
         if(!attachmentFlowCurrent(flow)||target!==formFieldElR570("附件")||target.value!==original)return false;
       }
+      if(flow.directoryCandidate||materialAttachmentCandidateEnabled())materialAttachmentVerified={owner:flow.owner,uid:flow.uid,mode:flow.mode,url:url};
       target.value=url;attachmentFlow=null;
       toast("附件連結已回填，請儲存資料完成同步。");return true;
     }
