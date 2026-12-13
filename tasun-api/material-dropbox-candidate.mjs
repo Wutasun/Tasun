@@ -83,9 +83,12 @@ async function listFolders({role,path,fetchImpl=workerFetch}){
   return fail(codes.includes(e?.safeCode)?e.safeCode:'FOLDER_UNAVAILABLE');
  }
 }
-async function verifyDirectoryLink({role,url,name,folder,fetchImpl=workerFetch}){
+async function verifyDirectoryLink(args){return verifyLink(args,true);}
+// Merge verification derives the file name from provider metadata, never from client input.
+async function verifyStoredLink({role,url,fetchImpl=workerFetch}){return verifyLink({role,url,fetchImpl},false);}
+async function verifyLink({role,url,name,folder,fetchImpl=workerFetch},requireName){
  const link=fileUrl(url);
- if(!link||!allowedName(name))return fail('ATTACHMENT_FILE_REQUIRED');
+ if(!link||(requireName&&!allowedName(name)))return fail('ATTACHMENT_FILE_REQUIRED');
  if(folder!==undefined&&!permittedFolder(role,folder))return fail('FOLDER_FORBIDDEN');
  if(!['admin','write'].includes(role))return fail('FOLDER_FORBIDDEN');
  const credential=await resolveOperationToken();
@@ -93,7 +96,8 @@ async function verifyDirectoryLink({role,url,name,folder,fetchImpl=workerFetch})
  const token=credential.token;
  try{
   const m=await rpc(token,'sharing/get_shared_link_metadata',{url:link},fetchImpl);
-  if(tag(m)!=='file'||fileUrl(m.url)!==link||!restricted(m)||!allowedName(m.name)||m.name!==name||typeof m.id!=='string'||!m.id||!validPath(m.path_lower))return fail('LINK_UNVERIFIED');
+  if(tag(m)!=='file'||fileUrl(m.url)!==link||!restricted(m)||!allowedName(m.name)||(requireName&&m.name!==name)||typeof m.id!=='string'||!m.id||!validPath(m.path_lower))return fail('LINK_UNVERIFIED');
+  name=m.name;
   const p=parent(m.path_lower);
   if(!permittedFolder(role,p)||(folder!==undefined&&lower(folder)!==lower(p))||lower(m.path_lower)!==lower(p+'/'+name))return fail('FOLDER_FORBIDDEN');
   const actual=await rpc(token,'files/get_metadata',{path:m.path_lower},fetchImpl);
@@ -129,5 +133,5 @@ async function uploadDirectoryFile({role,folder,name,base64,fetchImpl=workerFetc
  }catch{return fail(uploaded?'UPLOADED_LINK_UNVERIFIED':'UPLOAD_FAILED');}
 }
 
- return Object.freeze({permittedFolder,listFolders,verifyDirectoryLink,uploadDirectoryFile});
+ return Object.freeze({permittedFolder,listFolders,verifyDirectoryLink,verifyStoredLink,uploadDirectoryFile});
 }

@@ -58,3 +58,11 @@ test('candidate discovers only server-configured role root with explicit size po
  assert.equal(r.ok,true);assert.equal(r.path,root);assert.equal(r.root,root);assert.equal(r.maxBytes,settings.maxBytes);
  assert.equal((await c.listFolders({role:'read',fetchImpl:async()=>{throw Error('unexpected');}})).ok,false);
 });
+
+test('stored-link verification derives actual name and rejects links outside policy',async()=>{
+ const c=createMaterialDropboxCandidate(settings);
+ const result=await c.verifyStoredLink({role:'write',url,fetchImpl:async u=>response(u.endsWith('/get_shared_link_metadata')?link(sub):file(sub))});
+ assert.equal(result.ok,true);
+ assert.equal((await c.verifyStoredLink({role:'write',url,fetchImpl:async()=>response(link('/example/other'))})).ok,false);
+ assert.equal((await c.verifyDirectoryLink({role:'write',url,fetchImpl:async()=>{throw Error('unexpected');}})).ok,false);
+});

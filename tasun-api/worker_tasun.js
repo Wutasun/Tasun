@@ -977,6 +977,13 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
     }
   }
 
+  // Candidate attachment enforcement must precede any item-sequence or row write.
+  // No approved production provider or page authority binding exists yet.
+  if (env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1') {
+    const { validateMaterialAttachmentMerge } = await import('./material-attachment-merge-candidate.mjs');
+    await validateMaterialAttachmentMerge({ enabled: true, candidates: items, storedByUid });
+  }
+
   const maxExisting = storedRows.reduce((max, item) => Math.max(max, materialItemNumber(item['項次'])), 0);
   await ensureMaterialSequence(env, maxExisting, now);
   const sequenceRow = await env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind(MATERIAL_ITEM_SEQUENCE_KEY).first();
