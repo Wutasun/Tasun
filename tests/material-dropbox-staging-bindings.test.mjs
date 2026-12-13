@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createMaterialQaBindings as bind} from '../tasun-api/material-dropbox-staging-bindings.mjs';
+import {createMaterialQaBindings as bind,materialQaCapability as capability} from '../tasun-api/material-dropbox-staging-bindings.mjs';
 const origin='https://qa.tasun-g3-pr104-preview.pages.dev';
 const host='https://tasun-worker-staging.wutasun.workers.dev';
 const request=(url=host,o=origin)=>new Request(url+'/api/tasun/material/attachment/folders',{headers:{Origin:o}});
@@ -37,4 +37,15 @@ test('QA binding uses existing OAuth provider and limits write role to material 
  assert.equal((await service.listFolders({path:'/Tasun-C-QA'})).ok,false);
  assert.equal((await service.uploadDirectoryFile({folder:'/Tasun-C-QA/材料',name:'bad.pdf',base64:'QUI='})).ok,false);
  assert.equal(exchanges,1);assert.equal(calls,2);
+});
+
+test('QA capability requires existing live isolated row and never accepts mixed data',async()=>{
+ const qa=bind(request(),env),me=user();
+ const good={qa,me,uid:'qa-row-1',loadRows:async()=>[{uid:'qa-row-1',deleted:0}]};
+ assert.deepEqual(await capability(good),{ok:true,enabled:true,user:'qa-write',uid:'qa-row-1'});
+ for(const loadRows of [async()=>[],async()=>[{uid:'qa-row-1',deleted:1}],async()=>[{uid:'qa-row-1'},{uid:'unrelated'}],async()=>{throw Error('D1 unavailable');}]){
+  assert.equal((await capability({...good,loadRows})).ok,false);
+ }
+ assert.equal((await capability({...good,me:user('other')})).ok,false);
+ assert.equal((await capability({...good,uid:'unrelated'})).ok,false);
 });

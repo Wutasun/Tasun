@@ -892,7 +892,7 @@
     function applySearch(){ closeOverlay("#searchOverlay"); renderRows(filteredRows(),"search"); toast("已套用搜尋條件"); }
     function clearFilter(){ ["#searchKw","#searchCategory","#searchSystem","#searchResult"].forEach(function(id){ var el=qs(id); if(el) el.value=""; }); renderRows(state.rows,"clear"); toast("已顯示全部資料"); }
     function openOverlay(id){ var o=qs(id); if(o){ o.classList.add("open"); o.setAttribute("aria-hidden","false"); } }
-    function closeOverlay(id){ if(id==="#formOverlay"){attachmentFlow=null;materialAttachmentVerified=null;} var o=qs(id); if(o){ o.classList.remove("open"); o.setAttribute("aria-hidden","true"); } }
+    function closeOverlay(id){ if(id==="#formOverlay"){attachmentFlow=null;materialAttachmentVerified=null;materialQaGrant=null;} var o=qs(id); if(o){ o.classList.remove("open"); o.setAttribute("aria-hidden","true"); } }
     function buildForm(){
       ensureFormFieldMappingR572();
       var box=qs("#formFields"); if(!box) return;
@@ -933,12 +933,13 @@
     }
     function openForm(row){
       if(!canEdit()){ toast("目前權限不可新增／編輯。"); return; }
-      attachmentFlow=null;materialAttachmentVerified=null;
+      attachmentFlow=null;materialAttachmentVerified=null;materialQaGrant=null;
       state.formMode=row ? "edit" : "add"; state.formUid=row ? row.uid : "";
       buildForm(); refreshOptions();
       qs("#formTitle").textContent=row ? "編輯查驗管控資料" : "新增查驗管控資料";
       setFormData(row || {});
       openOverlay("#formOverlay");
+      refreshMaterialQaCapability();
     }
     function closeForm(){
       var dirty=JSON.stringify(formData())!==state.formInitial;
@@ -1287,12 +1288,14 @@
     }
     function startAttachmentSelection(){
       if(!canEdit()||!qs("#formOverlay.open"))return;
+      if(materialQaPreviewContext()&&!materialAttachmentDirectoryCandidateEnabled()){toast("Staging 附件授權尚未確認，請勿上傳。");return;}
       if(!materialAttachmentDirectoryCandidateEnabled()&&!configuredAttachmentFolder()&&!setupAttachmentFolder())return;
       var input=qs("#attachmentFileInput");if(!input)return;
       attachmentFlow=null;input.value="";input.click();
     }
     function openDropboxDrive(ev){
       if(!canEdit()||!qs("#formOverlay.open"))return false;
+      if(materialQaPreviewContext()&&!materialAttachmentDirectoryCandidateEnabled())return false;
       if(materialAttachmentDirectoryCandidateEnabled()){
         var selected=ev&&ev.target&&ev.target.files&&ev.target.files[0];
         if(!selected)return false;
@@ -1332,9 +1335,30 @@
     // Candidate only: activation requires a separately reviewed server policy.
     // Do not read this flag from URL, browser storage or user-controlled configuration.
     var materialAttachmentVerified=null;
-    function materialAttachmentCandidateEnabled(){return false;}
+    var materialQaGrant=null,materialQaRequest=0;
+    function materialQaPreviewContext(){
+      try{
+        var h=window.location.hostname,d="tasun-g3-pr104-preview.pages.dev",prefix=h.slice(0,-d.length-1);
+        return window.location.protocol==="https:"&&(h===d||(h.endsWith("."+d)&&prefix&&!prefix.includes(".")))&&API_BASE==="https://tasun-worker-staging.wutasun.workers.dev";
+      }catch(_e){return false;}
+    }
+    async function refreshMaterialQaCapability(){
+      var id=++materialQaRequest;materialQaGrant=null;
+      if(!materialQaPreviewContext()||!canEdit()||!qs("#formOverlay.open")||state.formMode!=="edit"||!state.formUid)return false;
+      var owner=attachmentOwner(),uid=state.formUid,target=formFieldElR570("附件");
+      try{
+        var result=await apiPost("/api/tasun/material/attachment/capability",{uid:uid});
+        if(id!==materialQaRequest||!canEdit()||!qs("#formOverlay.open")||state.formMode!=="edit"||state.formUid!==uid||attachmentOwner()!==owner||target!==formFieldElR570("附件"))return false;
+        if(result&&result.ok===true&&result.enabled===true&&result.user===owner&&result.uid===uid){
+          materialQaGrant={owner:owner,uid:uid,target:target};return true;
+        }
+      }catch(_e){}
+      return false;
+    }
+    function materialAttachmentCandidateEnabled(){return materialAttachmentDirectoryCandidateEnabled();}
     // UX guard only. Server-side enforcement for changed links is required before activation.
     function materialAttachmentSaveAllowed(value){
+      if(materialQaPreviewContext()&&!materialAttachmentDirectoryCandidateEnabled())return false;
       if(!materialAttachmentCandidateEnabled()&&!materialAttachmentDirectoryCandidateEnabled())return true;
       if(attachmentFlow&&(attachmentFlow.uploadBusy||attachmentFlow.candidateVerifyBusy))return false;
       var initial;try{initial=JSON.parse(state.formInitial||"{}");}catch(_e){return false;}
@@ -1346,7 +1370,10 @@
       return !!(proof&&canEdit()&&qs("#formOverlay.open")&&proof.owner===attachmentOwner()&&proof.uid===state.formUid&&proof.mode===state.formMode&&proof.url===url);
     }
     // Separate dormant directory/upload path; enabling requires approved server bindings.
-    function materialAttachmentDirectoryCandidateEnabled(){return false;}
+    function materialAttachmentDirectoryCandidateEnabled(){
+      var grant=materialQaGrant;
+      return !!(materialQaPreviewContext()&&grant&&canEdit()&&qs("#formOverlay.open")&&state.formMode==="edit"&&grant.uid===state.formUid&&grant.owner===attachmentOwner()&&grant.target===formFieldElR570("附件"));
+    }
     function materialCandidatePath(path){
       return typeof path==="string"&&path.length<=1024&&path.startsWith("/")&&!/[\\%?#\x00-\x1f\x7f]/.test(path)&&path.slice(1).split("/").every(function(p){return p&&p!=="."&&p!==".."&&p===p.trim();});
     }
@@ -1408,6 +1435,7 @@
     }
     async function confirmAttachmentLink(){
       var flow=attachmentFlow, target=formFieldElR570("附件");
+      if(materialQaPreviewContext()&&!materialAttachmentDirectoryCandidateEnabled())return false;
       if(!attachmentFlowCurrent(flow)||!target){toast("請先選取附件並完成 Dropbox 上傳。");return false;}
       var raw="";
       if(flow.directoryCandidate){

@@ -135,6 +135,32 @@ test('candidate save guard blocks pending requests and form lifecycle clears pro
   c.attachmentFlow=pending;assert.equal(c.materialAttachmentSaveAllowed('old attachment'),false);
  }
  assert.match(page,/function closeOverlay\(id\)\{ if\(id==="#formOverlay"\)\{attachmentFlow=null;materialAttachmentVerified=null;/);
- assert.match(page,/attachmentFlow=null;materialAttachmentVerified=null;\s*state.formMode=row/);
+ assert.match(page,/attachmentFlow=null;materialAttachmentVerified=null;materialQaGrant=null;\s*state.formMode=row/);
  assert.match(page,/if\(!materialAttachmentSaveAllowed\(data\["附件"\]\)\)/);
+});
+
+test('staging attachment capability is bound to exact origin, current user, row and field',async()=>{
+ const h=harness(),c=h.ctx;const calls=[];
+ c.window.location={protocol:'https:',hostname:'qa.tasun-g3-pr104-preview.pages.dev'};
+ c.API_BASE='https://tasun-worker-staging.wutasun.workers.dev';
+ c.apiPost=async(path,body)=>{calls.push(path);return {ok:true,enabled:true,user:'user',uid:body.uid};};
+ assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),false);
+ c.startAttachmentSelection();assert.equal(h.nodes['#attachmentFileInput'].clicked,undefined);
+ assert.equal(await c.refreshMaterialQaCapability(),true);
+ assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),true);
+ c.startAttachmentSelection();assert.equal(h.nodes['#attachmentFileInput'].clicked,true);
+ h.owner('other');assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),false);
+ h.owner('user');c.state.formUid='other';assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),false);
+ c.window.location.hostname='production.example';assert.equal(await c.refreshMaterialQaCapability(),false);
+ assert.equal(calls.length,1);
+});
+test('staging capability rejects stale or denied response without falling back to manual attachment',async()=>{
+ const h=harness(),c=h.ctx;
+ c.window.location={protocol:'https:',hostname:'qa.tasun-g3-pr104-preview.pages.dev'};
+ c.API_BASE='https://tasun-worker-staging.wutasun.workers.dev';
+ c.apiPost=async()=>{h.owner('other');return {ok:true,enabled:true,user:'user',uid:'row-1'};};
+ assert.equal(await c.refreshMaterialQaCapability(),false);
+ assert.equal(c.openDropboxDrive({target:{files:[{name:'test.pdf'}]}}),false);
+ assert.equal(c.materialAttachmentSaveAllowed(h.file),false);
+ assert.deepEqual(h.opened,[]);
 });

@@ -24,3 +24,14 @@ export function createMaterialQaBindings(request,env,{fetchImpl}={}){
  };
  return {authorize,createService,maxRequestBytes:100000,allowsRows:items=>Array.isArray(items)&&items.every(row=>row&&rows.has(String(row.uid)))};
 }
+
+// Capability is request-scoped, checks the signed actor and the actual D1 row scope.
+// No Dropbox call, credentials, row contents or account roster is returned.
+export async function materialQaCapability({qa,me,uid,loadRows}={}){
+ if(!qa||!qa.authorize(me)||typeof uid!=='string'||!uid||!qa.allowsRows([{uid}])||typeof loadRows!=='function')return {ok:false,error:'ATTACHMENT_QA_SCOPE_DENIED'};
+ try{
+  const rows=await loadRows();
+  if(!qa.allowsRows(rows)||!rows.some(row=>String(row.uid)===uid&&!row.deleted))return {ok:false,error:'ATTACHMENT_QA_SCOPE_DENIED'};
+  return {ok:true,enabled:true,user:me.u,uid};
+ }catch{return {ok:false,error:'ATTACHMENT_QA_SCOPE_UNCONFIRMED'};}
+}

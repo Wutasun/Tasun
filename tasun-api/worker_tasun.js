@@ -162,6 +162,32 @@ export default {
         const { handleMaterialAttachmentCandidate } = await import('./material-attachment-route-candidate.mjs');
         const { createMaterialQaBindings } = await import('./material-dropbox-staging-bindings.mjs');
         const qa = createMaterialQaBindings(request, env);
+        if (path === '/api/tasun/material/attachment/capability') {
+          const headers = new Headers(cors); headers.set('Cache-Control','no-store');
+          if (request.method !== 'POST') return json({ok:false,error:'METHOD'},405,headers);
+          if (!qa) return json({ok:false,error:'ATTACHMENT_DISABLED'},503,headers);
+          const session = await requireSession(request, env, {allowAccessHeader:false});
+          if (!session.ok || !qa.authorize(session.me)) return json({ok:false,error:'FORBIDDEN'},403,headers);
+          // Fixed-size body, no Dropbox operation or data mutation.
+          const reader=request.body?.getReader();
+          if (!reader) return json({ok:false,error:'BAD_INPUT'},400,headers);
+          let size=0, chunks=[];
+          try {
+            while(true){
+              const {done,value}=await reader.read(); if(done)break;
+              size+=value.byteLength;
+              if(size>4096){await reader.cancel();return json({ok:false,error:'BAD_INPUT'},413,headers);}
+              chunks.push(value);
+            }
+          } finally {reader.releaseLock();}
+          let body;try{const bytes=new Uint8Array(size);let at=0;for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.byteLength;}body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return json({ok:false,error:'BAD_INPUT'},400,headers);}
+          const {materialQaCapability}=await import('./material-dropbox-staging-bindings.mjs');
+          const result=await materialQaCapability({qa,me:session.me,uid:body?.uid,loadRows:async()=>{
+            const rs=await env.DB.prepare('SELECT uid, deleted FROM tasun_rows WHERE resourceKey=?').bind(MATERIAL_RESOURCE_KEY).all();
+            return rs.results;
+          }});
+          return json(result,result.ok?200:403,headers);
+        }
         const result = await handleMaterialAttachmentCandidate({
           request, path, env,
           requireSession: () => requireSession(request, env, { allowAccessHeader: false }),
