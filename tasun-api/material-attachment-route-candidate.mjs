@@ -1,12 +1,13 @@
 // Draft adapter. Production authority/provider bindings intentionally absent.
 // A role is necessary, never sufficient; a server-side material-page grant is required.
 const operations = Object.freeze({
+ '/api/tasun/material/attachment/capability':'capability',
  '/api/tasun/material/attachment/folders':'listFolders',
  '/api/tasun/material/attachment/upload':'uploadDirectoryFile',
  '/api/tasun/material/attachment/verify':'verifyDirectoryLink'
 });
 const fail=(status,error)=>({status,body:{ok:false,error}});
-export async function handleMaterialAttachmentCandidate({request,path,env,requireSession,authorizeMaterial,createService,maxRequestBytes}){
+export async function handleMaterialAttachmentCandidate({request,path,env,requireSession,authorizeMaterial,authorizeRow,createService,maxRequestBytes}){
  if(!Object.hasOwn(operations,path))return fail(404,'NOT_FOUND');
  if(request.method!=='POST')return fail(405,'METHOD');
  // No fallback to existing generic write access or browser-provided identity.
@@ -32,8 +33,12 @@ export async function handleMaterialAttachmentCandidate({request,path,env,requir
   const bytes=new Uint8Array(count);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
   let body;try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return fail(400,'BAD_INPUT');}
   if(!body||typeof body!=='object'||Array.isArray(body))return fail(400,'BAD_INPUT');
-  const service=await createService(me);
   const op=operations[path];
+  if(op==='capability'){
+   if(typeof authorizeRow!=='function'||typeof body.uid!=='string'||!body.uid||body.uid.length>256||await authorizeRow(me,body.uid)!==true)return fail(403,'ATTACHMENT_FORBIDDEN');
+   return {status:200,body:{ok:true,enabled:true,user:me.u,uid:body.uid}};
+  }
+  const service=await createService(me);
   const args=op==='listFolders'?{role:me.r,path:body.path}:op==='verifyDirectoryLink'?{role:me.r,url:body.url,name:body.name,folder:body.folder}:{role:me.r,folder:body.folder,name:body.name,base64:body.base64};
   const result=await service[op](args);
   if(!result||typeof result.ok!=='boolean')return fail(502,'ATTACHMENT_RESPONSE_INVALID');

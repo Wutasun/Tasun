@@ -135,6 +135,26 @@ test('candidate save guard blocks pending requests and form lifecycle clears pro
   c.attachmentFlow=pending;assert.equal(c.materialAttachmentSaveAllowed('old attachment'),false);
  }
  assert.match(page,/function closeOverlay\(id\)\{ if\(id==="#formOverlay"\)\{attachmentFlow=null;materialAttachmentVerified=null;/);
- assert.match(page,/attachmentFlow=null;materialAttachmentVerified=null;\s*state.formMode=row/);
+ assert.match(page,/attachmentFlow=null;materialAttachmentVerified=null;materialCapabilityGrant=null;\s*state.formMode=row/);
  assert.match(page,/if\(!materialAttachmentSaveAllowed\(data\["附件"\]\)\)/);
+});
+
+test('explicit attachment opt-in waits for server capability and never falls back after denial',async()=>{
+ const h=harness(),c=h.ctx;
+ c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
+ c.apiPost=async()=>({ok:false,error:'ATTACHMENT_DISABLED'});
+ c.startAttachmentSelection();assert.equal(h.nodes['#attachmentFileInput'].clicked,undefined);
+ assert.equal(await c.refreshMaterialCapability(),false);
+ assert.equal(c.materialAttachmentSaveAllowed(h.file),false);
+ assert.equal(c.openDropboxDrive({target:{files:[{name:'test.pdf'}]}}),false);
+ assert.deepEqual(h.opened,[]);
+});
+test('attachment capability binds confirmed grant to active actor, row and form',async()=>{
+ const h=harness(),c=h.ctx;c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
+ c.apiPost=async(path,body)=>{assert.equal(path,'/api/tasun/material/attachment/capability');return {ok:true,enabled:true,user:'user',uid:body.uid};};
+ assert.equal(await c.refreshMaterialCapability(),true);
+ assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),true);
+ c.startAttachmentSelection();assert.equal(h.nodes['#attachmentFileInput'].clicked,true);
+ h.owner('other');assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),false);
+ h.owner('user');c.state.formUid='other';assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),false);
 });
