@@ -282,8 +282,9 @@ export default {
         let count = 0;
         const now = Date.now();
         let incomingRows = normalizeIncomingRows(db, resourceKey, now);
+        const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' ? {} : null;
         if (resourceKey === MATERIAL_RESOURCE_KEY) {
-          incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now);
+          incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now, attachmentGuard);
         } else if (resourceKey === INSPECTION_RESOURCE_KEY) {
           incomingRows = await prepareInspectionRowsForMerge(env, incomingRows, me.r, now);
         }
@@ -302,6 +303,13 @@ export default {
           delete clone.deleted;
           delete clone._deleted;
           const data = JSON.stringify(clone);
+
+          if (attachmentGuard) {
+            const { writeMaterialAttachmentCandidateRow } = await import('./material-attachment-merge-candidate.mjs');
+            await writeMaterialAttachmentCandidateRow({ db: env.DB, snapshot: attachmentGuard.snapshot, row: { resourceKey, uid, data, updatedAt, rev, deleted } });
+            count++;
+            continue;
+          }
 
           await env.DB.prepare(`
             INSERT INTO tasun_rows(resourceKey, uid, data, updatedAt, rev, deleted)
@@ -902,7 +910,7 @@ async function materialNextItemNumber(env, rows = []) {
   return Math.max(stored, maximum) + 1;
 }
 
-async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.now()) {
+async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.now(), attachmentGuard = null) {
   const rs = await env.DB.prepare(`
     SELECT resourceKey, uid, data, updatedAt, rev, deleted
     FROM tasun_rows
@@ -982,6 +990,11 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   if (env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1') {
     const { validateMaterialAttachmentMerge } = await import('./material-attachment-merge-candidate.mjs');
     await validateMaterialAttachmentMerge({ enabled: true, candidates: items, storedByUid });
+    // Preserve exact D1 values, not reconstructed JSON, for atomic row comparison.
+    if (!attachmentGuard || (rs.results || []).some((raw, i) => String(raw.uid) !== String(storedRows[i].uid) || raw.resourceKey !== MATERIAL_RESOURCE_KEY || storedRows[i].resourceKey !== MATERIAL_RESOURCE_KEY)) {
+      const error = new Error('ATTACHMENT_SNAPSHOT_INVALID'); error.code = 'ATTACHMENT_SNAPSHOT_INVALID'; error.status = 503; throw error;
+    }
+    attachmentGuard.snapshot = new Map((rs.results || []).map(raw => [String(raw.uid), { ...raw }]));
   }
 
   const maxExisting = storedRows.reduce((max, item) => Math.max(max, materialItemNumber(item['項次'])), 0);
