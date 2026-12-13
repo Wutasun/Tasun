@@ -160,10 +160,13 @@ export default {
       // Dropbox policy have been verified and explicitly approved.
       if (path.startsWith('/api/tasun/material/attachment/')) {
         const { handleMaterialAttachmentCandidate } = await import('./material-attachment-route-candidate.mjs');
+        const { createMaterialQaBindings } = await import('./material-dropbox-staging-bindings.mjs');
+        const qa = createMaterialQaBindings(request, env);
         const result = await handleMaterialAttachmentCandidate({
           request, path, env,
           requireSession: () => requireSession(request, env, { allowAccessHeader: false }),
-          // Deliberately no policy or provider binding in this candidate.
+          // Deliberately no policy or provider binding in this candidate for Production.
+          ...(qa ? { authorizeMaterial: qa.authorize, createService: qa.createService, maxRequestBytes: qa.maxRequestBytes } : {}),
         });
         const headers = new Headers(cors);
         headers.set('Cache-Control', 'no-store');
@@ -284,6 +287,11 @@ export default {
         let incomingRows = normalizeIncomingRows(db, resourceKey, now);
         const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' ? {} : null;
         const guardedRows = [];
+        if (attachmentGuard) {
+          const { createMaterialQaBindings } = await import('./material-dropbox-staging-bindings.mjs');
+          attachmentGuard.qa = createMaterialQaBindings(request, env);
+          attachmentGuard.me = me;
+        }
         if (resourceKey === MATERIAL_RESOURCE_KEY) {
           incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now, attachmentGuard);
         } else if (resourceKey === INSPECTION_RESOURCE_KEY) {
@@ -994,7 +1002,12 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   // No approved production provider or page authority binding exists yet.
   if (env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1') {
     const { validateMaterialAttachmentMerge } = await import('./material-attachment-merge-candidate.mjs');
-    await validateMaterialAttachmentMerge({ enabled: true, candidates: items, storedByUid });
+    const qa = attachmentGuard?.qa, actor = attachmentGuard?.me;
+    if (!qa || !qa.authorize(actor) || !qa.allowsRows(items)) {
+      const error = new Error('ATTACHMENT_QA_SCOPE_DENIED'); error.code = 'ATTACHMENT_QA_SCOPE_DENIED'; error.status = 403; throw error;
+    }
+    const service = qa.createService(actor);
+    await validateMaterialAttachmentMerge({ enabled: true, candidates: items, storedByUid, authorize: () => qa.authorize(actor), verify: url => service.verifyStoredLink({ url }) });
     // Preserve exact D1 values, not reconstructed JSON, for atomic row comparison.
     if (!attachmentGuard || (rs.results || []).some((raw, i) => String(raw.uid) !== String(storedRows[i].uid) || raw.resourceKey !== MATERIAL_RESOURCE_KEY || storedRows[i].resourceKey !== MATERIAL_RESOURCE_KEY)) {
       const error = new Error('ATTACHMENT_SNAPSHOT_INVALID'); error.code = 'ATTACHMENT_SNAPSHOT_INVALID'; error.status = 503; throw error;
