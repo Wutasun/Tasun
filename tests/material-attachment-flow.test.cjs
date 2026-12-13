@@ -9,7 +9,7 @@ function harness(){
  const file='https://www.dropbox.com/scl/fi/example/test.pdf?rlkey=test';
  const target={value:'old attachment'},store=new Map(),nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#attachmentFlowHint':{appendChild(){}}};
  let role=true, owner='user',clipboard=file,opened=[],promptValue=folder,confirmed=true;
- const ctx=vm.createContext({URL,ATTACH_DRIVE_SETTING_KEY:'setting',ATTACH_DRIVE_TAB_NAME:'tab',attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner}),canEdit:()=>role,qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},navigator:{clipboard:{readText:async()=>clipboard}},window:{prompt:()=>promptValue,confirm:()=>confirmed,open:(url)=>{opened.push(url);return {focus(){}};}},document:{createElement:()=>({})}});
+ const ctx=vm.createContext({URL,Uint8Array,btoa:s=>Buffer.from(s,"binary").toString("base64"),ATTACH_DRIVE_SETTING_KEY:'setting',ATTACH_DRIVE_TAB_NAME:'tab',attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner}),canEdit:()=>role,qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},navigator:{clipboard:{readText:async()=>clipboard}},window:{prompt:()=>promptValue,confirm:()=>confirmed,open:(url)=>{opened.push(url);return {focus(){}};}},document:{createElement:()=>({})}});
  const start=page.indexOf('    function dropboxAttachmentUrl('),end=page.indexOf('    function scheduleSync(',start);
  assert.ok(start>=0&&end>start);vm.runInContext(page.slice(start,end),ctx);
  return {ctx,target,folder,file,opened,nodes,role:v=>role=v,owner:v=>owner=v,clipboard:v=>clipboard=v,prompt:v=>promptValue=v,confirm:v=>confirmed=v};
@@ -81,4 +81,34 @@ test('candidate prevents duplicate verification while request is pending',async(
  assert.equal(await c.confirmAttachmentLink(),false);assert.equal(calls,1);
  resolve({ok:true,url:h.file,audience:'no_one',folder:'/example'});
  assert.equal(await first,true);
+});
+
+test('directory candidate is dormant and when enabled uses server root, uploads once, verifies before refill',async()=>{
+ const h=harness(),c=h.ctx;assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),false);
+ c.materialAttachmentDirectoryCandidateEnabled=()=>true;
+ const root='/example/material',calls=[];h.prompt('0');
+ c.apiPost=async(path,body)=>{
+  calls.push(path);
+  if(path.endsWith('/folders')){assert.equal(Object.keys(body).length,0);return {ok:true,path:root,root,folders:[],maxBytes:100};}
+  if(path.endsWith('/upload')){assert.equal(body.folder,root);assert.equal(body.base64,'QUI=');return {ok:true,url:h.file,audience:'no_one',folder:root};}
+  assert.equal(body.folder,root);return {ok:true,url:h.file,audience:'no_one',folder:root};
+ };
+ c.startAttachmentSelection();assert.equal(c.configuredAttachmentFolder(),'');
+ assert.equal(await c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),true);
+ assert.equal(h.target.value,'old attachment');assert.deepEqual(h.opened,[]);
+ assert.equal(await c.confirmAttachmentLink(),true);assert.equal(h.target.value,h.file);
+ assert.deepEqual(calls.map(x=>x.split('/').pop()),['folders','upload','verify']);
+});
+test('directory candidate denies invalid folder response, excessive size and uncertain upload without fallback',async()=>{
+ for(const mode of ['wrong-root','size','upload-failure']){
+  const h=harness(),c=h.ctx;c.materialAttachmentDirectoryCandidateEnabled=()=>true;h.prompt('0');
+  let uploads=0;
+  c.apiPost=async(path)=>{
+   if(path.endsWith('/folders'))return {ok:true,root:'/example',path:mode==='wrong-root'?'/other':'/example',folders:[],maxBytes:mode==='size'?1:10};
+   uploads++;return {ok:false};
+  };
+  assert.equal(await c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),false);
+  assert.equal(await c.confirmAttachmentLink(),false);assert.equal(h.target.value,'old attachment');assert.deepEqual(h.opened,[]);
+  assert.equal(uploads,mode==='upload-failure'?1:0);
+ }
 });

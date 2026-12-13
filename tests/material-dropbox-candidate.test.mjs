@@ -48,3 +48,13 @@ test('candidate upload enforces configured size and never overwrites',async()=>{
  assert.equal((await small.uploadDirectoryFile(args)).ok,false);
  assert.equal(uploads,1);
 });
+
+test('candidate discovers only server-configured role root with explicit size policy',async()=>{
+ const c=createMaterialDropboxCandidate(settings);
+ const r=await c.listFolders({role:'write',fetchImpl:async(u,o)=>{
+  assert.equal(JSON.parse(o.body).path,root);
+  return response(u.endsWith('/get_metadata')?folder(root):{has_more:false,entries:[]});
+ }});
+ assert.equal(r.ok,true);assert.equal(r.path,root);assert.equal(r.root,root);assert.equal(r.maxBytes,settings.maxBytes);
+ assert.equal((await c.listFolders({role:'read',fetchImpl:async()=>{throw Error('unexpected');}})).ok,false);
+});

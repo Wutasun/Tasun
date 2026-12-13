@@ -1286,12 +1286,19 @@
     }
     function startAttachmentSelection(){
       if(!canEdit()||!qs("#formOverlay.open"))return;
-      if(!configuredAttachmentFolder()&&!setupAttachmentFolder())return;
+      if(!materialAttachmentDirectoryCandidateEnabled()&&!configuredAttachmentFolder()&&!setupAttachmentFolder())return;
       var input=qs("#attachmentFileInput");if(!input)return;
       attachmentFlow=null;input.value="";input.click();
     }
     function openDropboxDrive(ev){
       if(!canEdit()||!qs("#formOverlay.open"))return false;
+      if(materialAttachmentDirectoryCandidateEnabled()){
+        var selected=ev&&ev.target&&ev.target.files&&ev.target.files[0];
+        if(!selected)return false;
+        var candidate={owner:attachmentOwner(),uid:state.formUid,mode:state.formMode,name:selected.name,directoryCandidate:true};
+        attachmentFlow=candidate;
+        return uploadMaterialAttachmentCandidate(candidate,selected);
+      }
       var url=configuredAttachmentFolder();
       if(!url){toast("請先設定 Dropbox 資料夾。");return false;}
       var file=ev&&ev.target&&ev.target.files&&ev.target.files[0];
@@ -1313,7 +1320,7 @@
       return !!opened;
     }
     function retryAttachmentOpen(){
-      if(!attachmentFlowCurrent(attachmentFlow))return false;
+      if(!attachmentFlowCurrent(attachmentFlow)||attachmentFlow.directoryCandidate)return false;
       var url=configuredAttachmentFolder();
       if(!url||!openAttachmentTab(url)){toast("無法開啟 Dropbox，請確認瀏覽器允許彈出視窗。");return false;}
       toast("請在 Dropbox 上傳已選取檔案並複製分享連結。");return true;
@@ -1324,14 +1331,61 @@
     // Candidate only: activation requires a separately reviewed server policy.
     // Do not read this flag from URL, browser storage or user-controlled configuration.
     function materialAttachmentCandidateEnabled(){return false;}
+    // Separate dormant directory/upload path; enabling requires approved server bindings.
+    function materialAttachmentDirectoryCandidateEnabled(){return false;}
+    function materialCandidatePath(path){
+      return typeof path==="string"&&path.length<=1024&&path.startsWith("/")&&!/[\\%?#\x00-\x1f\x7f]/.test(path)&&path.slice(1).split("/").every(function(p){return p&&p!=="."&&p!==".."&&p===p.trim();});
+    }
+    async function uploadMaterialAttachmentCandidate(flow,file){
+      var target=formFieldElR570("附件");
+      if(!materialAttachmentDirectoryCandidateEnabled()||!attachmentFlowCurrent(flow)||!target||flow.uploadBusy||flow.uploadAttempted)return false;
+      var original=target.value, path, root, listing;
+      function current(){return materialAttachmentDirectoryCandidateEnabled()&&attachmentFlowCurrent(flow)&&target===formFieldElR570("附件")&&target.value===original;}
+      flow.uploadBusy=true;
+      try{
+        for(var depth=0;depth<32;depth++){
+          listing=await apiPost("/api/tasun/material/attachment/folders",path===undefined?{}:{path:path});
+          if(!current())return false;
+          if(!listing||listing.ok!==true||!materialCandidatePath(listing.root)||!materialCandidatePath(listing.path)||!Array.isArray(listing.folders)||!Number.isSafeInteger(listing.maxBytes)||listing.maxBytes<1)break;
+          if(root===undefined)root=listing.root.toLowerCase();
+          var actual=listing.path.toLowerCase();
+          if(listing.root.toLowerCase()!==root||actual!==(path===undefined?root:path.toLowerCase())||!(actual===root||actual.startsWith(root+"/")))break;
+          var folders=listing.folders.filter(function(f){
+            return f&&materialCandidatePath(f.path)&&f.path.toLowerCase().slice(0,f.path.lastIndexOf("/"))===actual;
+          });
+          var choice=window.prompt("授權目錄："+listing.path+"\n0. 使用目前目錄"+folders.map(function(f,i){return "\n"+(i+1)+". "+f.path.slice(f.path.lastIndexOf("/")+1);}).join(""),"0");
+          if(choice===null||!current())return false;
+          if(!/^(0|[1-9][0-9]*)$/.test(choice)||Number(choice)>folders.length){toast("目錄選擇無效。");return false;}
+          if(choice!=="0"){path=folders[Number(choice)-1].path;continue;}
+          if(!Number.isSafeInteger(file.size)||file.size<1||file.size>listing.maxBytes){toast("檔案容量不符合授權設定。");return false;}
+          if(!window.confirm("上傳 "+flow.name+" 至 "+listing.path+"？不覆蓋既有檔案。")||!current())return false;
+          var bytes=new Uint8Array(await file.arrayBuffer());
+          if(!current()||bytes.length!==file.size)return false;
+          var binary="";
+          for(var i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+          flow.uploadAttempted=true;
+          var result=await apiPost("/api/tasun/material/attachment/upload",{folder:listing.path,name:flow.name,base64:btoa(binary)});
+          if(!current())return false;
+          if(!result||result.ok!==true||result.audience!=="no_one"||!materialCandidatePath(result.folder)||result.folder.toLowerCase()!==actual||dropboxAttachmentUrl(result.url,"file")!==result.url){
+            toast("上傳或驗證未完成；請先確認目錄，勿重複上傳。");return false;
+          }
+          flow.candidateFolder=result.folder;flow.candidateLink=result.url;
+          toast("已取得限制分享連結，請按確認後儲存。");return true;
+        }
+        toast("授權目錄未通過驗證。");return false;
+      }catch(_e){toast("附件操作未完成；若已送出上傳，請勿重複上傳。");return false;}
+      finally{flow.uploadBusy=false;}
+    }
     async function verifyMaterialAttachmentCandidate(flow,target,url){
       if(!attachmentFlowCurrent(flow)||target!==formFieldElR570("附件")||flow.candidateVerifyBusy)return false;
       var before=target.value;
       flow.candidateVerifyBusy=true;
       try{
-        var result=await apiPost("/api/tasun/material/attachment/verify",{name:flow.name,url:url});
+        var payload={name:flow.name,url:url};
+        if(flow.directoryCandidate)payload.folder=flow.candidateFolder;
+        var result=await apiPost("/api/tasun/material/attachment/verify",payload);
         if(!attachmentFlowCurrent(flow)||target!==formFieldElR570("附件")||target.value!==before)return false;
-        if(!result||result.ok!==true||result.audience!=="no_one"||result.url!==url||typeof result.folder!=="string"||!result.folder.startsWith("/")){
+        if(!result||result.ok!==true||result.audience!=="no_one"||result.url!==url||typeof result.folder!=="string"||!result.folder.startsWith("/")||(flow.directoryCandidate&&result.folder.toLowerCase()!==flow.candidateFolder.toLowerCase())){
           toast("附件分享權限未通過驗證，原附件保持不變。");return false;
         }
         return true;
@@ -1342,10 +1396,16 @@
       var flow=attachmentFlow, target=formFieldElR570("附件");
       if(!attachmentFlowCurrent(flow)||!target){toast("請先選取附件並完成 Dropbox 上傳。");return false;}
       var raw="";
-      try{raw=await navigator.clipboard.readText();}catch(_e){}
+      if(flow.directoryCandidate){
+        if(!materialAttachmentDirectoryCandidateEnabled()||flow.uploadBusy||!flow.candidateLink||!flow.candidateFolder)return false;
+        raw=flow.candidateLink;
+      }else{
+        try{raw=await navigator.clipboard.readText();}catch(_e){}
+      }
       if(!attachmentFlowCurrent(flow)||target!==formFieldElR570("附件"))return false;
       var url=dropboxAttachmentUrl(raw,"file");
       if(!url){
+        if(flow.directoryCandidate)return false;
         raw=window.prompt("請貼上剛才上傳的 Dropbox 檔案分享連結（不是資料夾網址）","");
         if(raw===null)return false;
         url=dropboxAttachmentUrl(raw,"file");
@@ -1353,7 +1413,7 @@
       if(!url){toast("未取得有效的 Dropbox 檔案分享連結，原附件保持不變。");return false;}
       if(!attachmentFlowCurrent(flow)||target!==formFieldElR570("附件"))return false;
       if(!window.confirm("請確認此連結屬於已上傳檔案："+flow.name+"\n"+url))return false;
-      if(materialAttachmentCandidateEnabled()){
+      if(flow.directoryCandidate||materialAttachmentCandidateEnabled()){
         var original=target.value;
         if(!await verifyMaterialAttachmentCandidate(flow,target,url))return false;
         if(!attachmentFlowCurrent(flow)||target!==formFieldElR570("附件")||target.value!==original)return false;

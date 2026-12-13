@@ -66,6 +66,7 @@ async function resolveOperationToken(){
  } catch { return fail('DROPBOX_OAUTH_UNAVAILABLE'); }
 }
 async function listFolders({role,path,fetchImpl=workerFetch}){
+ if(path===undefined&&['admin','write'].includes(role))path=roots[role];
  if(!permittedFolder(role,path))return fail('FOLDER_FORBIDDEN');
  const credential=await resolveOperationToken();
  if(!credential.ok)return credential;
@@ -76,7 +77,7 @@ async function listFolders({role,path,fetchImpl=workerFetch}){
   const r=await rpc(token,'files/list_folder',{path:m.path_lower,recursive:false,include_deleted:false,limit:200},fetchImpl);
   if(!r||!Array.isArray(r.entries)||r.has_more!==false)return fail('FOLDER_LIST_INCOMPLETE');
   const folders=r.entries.filter(x=>tag(x)==='folder'&&permittedFolder(role,x.path_lower)&&lower(parent(x.path_lower))===lower(path)).map(x=>({path:x.path_lower,name:x.name}));
-  return {ok:true,path:m.path_lower,folders,root:roots[role]};
+  return {ok:true,path:m.path_lower,folders,root:roots[role],maxBytes};
  }catch(e){
   const codes=['DROPBOX_AUTH_FAILED','DROPBOX_ACCESS_DENIED','DROPBOX_RATE_LIMITED','DROPBOX_SERVICE_UNAVAILABLE','DROPBOX_BAD_REQUEST','DROPBOX_SCOPE_MISSING','DROPBOX_TOKEN_EXPIRED','DROPBOX_FOLDER_NOT_FOUND','DROPBOX_PATH_NOT_FOLDER','DROPBOX_REQUEST_FAILED','DROPBOX_FETCH_RECEIVER_ERROR','DROPBOX_TRANSPORT_FAILED','DROPBOX_RESPONSE_INVALID','DROPBOX_REDIRECT_DENIED'];
   return fail(codes.includes(e?.safeCode)?e.safeCode:'FOLDER_UNAVAILABLE');
