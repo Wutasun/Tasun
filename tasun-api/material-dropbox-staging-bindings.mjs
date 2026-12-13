@@ -31,7 +31,46 @@ export async function materialQaCapability({qa,me,uid,loadRows}={}){
  if(!qa||!qa.authorize(me)||typeof uid!=='string'||!uid||!qa.allowsRows([{uid}])||typeof loadRows!=='function')return {ok:false,error:'ATTACHMENT_QA_SCOPE_DENIED'};
  try{
   const rows=await loadRows();
-  if(!qa.allowsRows(rows)||!rows.some(row=>String(row.uid)===uid&&!row.deleted))return {ok:false,error:'ATTACHMENT_QA_SCOPE_DENIED'};
+  if(!Array.isArray(rows)||rows.filter(row=>String(row.uid)===uid&&!row.deleted).length!==1)return {ok:false,error:'ATTACHMENT_QA_SCOPE_DENIED'};
   return {ok:true,enabled:true,user:me.u,uid};
  }catch{return {ok:false,error:'ATTACHMENT_QA_SCOPE_UNCONFIRMED'};}
+}
+
+// In mixed Staging collections only replace the attachment of an existing explicit QA UID.
+// Build from the authoritative raw D1 row, never from other submitted fields.
+// No item-number reservation, repair, row creation, deletion or unrelated-row writes.
+export async function prepareMaterialQaAttachmentRows({qa,me,incomingRows,rawRows,now=Date.now()}={}){
+ const deny=(code,status)=>{const error=new Error(code);error.code=code;error.status=status;throw error;};
+ if(!qa||!qa.authorize(me)||!Array.isArray(incomingRows)||!Array.isArray(rawRows))deny('ATTACHMENT_QA_SCOPE_DENIED',403);
+ const snapshot=new Map(),rows=[],seen=new Set();
+ const stored=new Map(rawRows.map(row=>[String(row.uid),row]));
+ const service=qa.createService(me);
+ for(const source of incomingRows){
+  const uid=String(source?.uid||'');
+  if(!qa.allowsRows([{uid}]))continue;
+  if(seen.has(uid))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
+  seen.add(uid);
+  const prior=stored.get(uid);
+  if(!prior||prior.deleted||source.deleted)deny('ATTACHMENT_QA_SCOPE_DENIED',403);
+  if(prior.resourceKey!=='sxdh-material-inspection-control'||typeof prior.data!=='string')deny('ATTACHMENT_SNAPSHOT_INVALID',503);
+  let data;try{data=JSON.parse(prior.data);}catch{deny('ATTACHMENT_SNAPSHOT_INVALID',503);}
+  if(!data||typeof data!=='object'||Array.isArray(data)||String(data.uid??uid)!==uid)deny('ATTACHMENT_SNAPSHOT_INVALID',503);
+  if(!Object.hasOwn(source,'附件'))continue;
+  const value=source['附件'],old=data['附件']??'';
+  if(value===old)continue;
+  if(typeof value!=='string'||!Number.isFinite(source.updatedAt)||!Number.isFinite(source.rev))deny('ATTACHMENT_UNVERIFIED',400);
+  const oldAt=Number(prior.updatedAt||0),oldRev=Number(prior.rev||0);
+  if(!(source.updatedAt>oldAt||(source.updatedAt===oldAt&&source.rev>oldRev)))deny('ATTACHMENT_CONCURRENT_WRITE',409);
+  if(value){
+   let result;try{result=await service.verifyStoredLink({url:value});}catch{deny('ATTACHMENT_UNVERIFIED',400);}
+   if(!result||result.ok!==true||result.url!==value||result.audience!=='no_one')deny('ATTACHMENT_UNVERIFIED',400);
+  }
+  if(!qa.authorize(me))deny('ATTACHMENT_QA_SCOPE_DENIED',403);
+  const at=Math.max(now,oldAt+1,source.updatedAt);
+  const rev=Math.max(at,oldRev+1,source.rev);
+  if(!Number.isSafeInteger(at)||!Number.isSafeInteger(rev))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
+  snapshot.set(uid,prior);
+  rows.push({resourceKey:prior.resourceKey,uid,data:JSON.stringify({...data,'附件':value}),updatedAt:at,rev,deleted:0});
+ }
+ return {snapshot,rows};
 }

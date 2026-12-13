@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createMaterialQaBindings as bind,materialQaCapability as capability} from '../tasun-api/material-dropbox-staging-bindings.mjs';
+import {createMaterialQaBindings as bind,materialQaCapability as capability,prepareMaterialQaAttachmentRows as prepare} from '../tasun-api/material-dropbox-staging-bindings.mjs';
 const origin='https://qa.tasun-g3-pr104-preview.pages.dev';
 const host='https://tasun-worker-staging.wutasun.workers.dev';
 const request=(url=host,o=origin)=>new Request(url+'/api/tasun/material/attachment/folders',{headers:{Origin:o}});
@@ -39,13 +39,35 @@ test('QA binding uses existing OAuth provider and limits write role to material 
  assert.equal(exchanges,1);assert.equal(calls,2);
 });
 
-test('QA capability requires existing live isolated row and never accepts mixed data',async()=>{
+test('QA capability requires existing live explicit QA row even with unrelated stored rows',async()=>{
  const qa=bind(request(),env),me=user();
  const good={qa,me,uid:'qa-row-1',loadRows:async()=>[{uid:'qa-row-1',deleted:0}]};
  assert.deepEqual(await capability(good),{ok:true,enabled:true,user:'qa-write',uid:'qa-row-1'});
- for(const loadRows of [async()=>[],async()=>[{uid:'qa-row-1',deleted:1}],async()=>[{uid:'qa-row-1'},{uid:'unrelated'}],async()=>{throw Error('D1 unavailable');}]){
+ assert.equal((await capability({...good,loadRows:async()=>[{uid:'qa-row-1'},{uid:'unrelated'}]})).ok,true);
+ for(const loadRows of [async()=>[],async()=>[{uid:'qa-row-1',deleted:1}],async()=>[{uid:'qa-row-1'},{uid:'qa-row-1'}],async()=>{throw Error('D1 unavailable');}]){
   assert.equal((await capability({...good,loadRows})).ok,false);
  }
  assert.equal((await capability({...good,me:user('other')})).ok,false);
  assert.equal((await capability({...good,uid:'unrelated'})).ok,false);
+});
+
+const key='sxdh-material-inspection-control';
+const record=(uid,attachment='old',deleted=0)=>({resourceKey:key,uid,data:JSON.stringify({uid,'附件':attachment,'項次':7,'抽查項目':'preserve'}),updatedAt:10,rev:10,deleted});
+const qaActor=user();
+const qaFixture={authorize:me=>me===qaActor,allowsRows:rows=>rows.every(r=>r.uid==='qa-row-1'),createService:()=>({verifyStoredLink:async({url})=>({ok:true,url,audience:'no_one'})})};
+test('QA attachment-only merge preserves unrelated rows and all nonattachment fields',async()=>{
+ const rawRows=[record('qa-row-1'),record('other')];
+ const incomingRows=[{uid:'other','附件':'forged',updatedAt:99,rev:99},{uid:'qa-row-1','附件':'new','項次':99,'抽查項目':'forged',updatedAt:11,rev:11}];
+ const result=await prepare({qa:qaFixture,me:qaActor,incomingRows,rawRows,now:20});
+ assert.equal(result.rows.length,1);assert.equal(result.snapshot.size,1);
+ assert.deepEqual(JSON.parse(result.rows[0].data),{uid:'qa-row-1','附件':'new','項次':7,'抽查項目':'preserve'});
+ assert.equal(result.rows[0].updatedAt,20);
+ assert.equal(JSON.parse(rawRows[1].data)['附件'],'old');
+});
+test('QA attachment-only merge refuses missing or deleted row, deletion, stale version and failed link verification',async()=>{
+ const valid={qa:qaFixture,me:qaActor,incomingRows:[{uid:'qa-row-1','附件':'new',updatedAt:11,rev:11}],rawRows:[record('qa-row-1')],now:20};
+ for(const override of [{rawRows:[]},{rawRows:[record('qa-row-1','old',1)]},{incomingRows:[{...valid.incomingRows[0],deleted:true}]}])await assert.rejects(prepare({...valid,...override}),{code:'ATTACHMENT_QA_SCOPE_DENIED'});
+ await assert.rejects(prepare({...valid,incomingRows:[{...valid.incomingRows[0],updatedAt:10,rev:10}]}),{code:'ATTACHMENT_CONCURRENT_WRITE'});
+ await assert.rejects(prepare({...valid,qa:{...qaFixture,createService:()=>({verifyStoredLink:async()=>({ok:false})})}}),{code:'ATTACHMENT_UNVERIFIED'});
+ const unchanged=await prepare({...valid,incomingRows:[{uid:'qa-row-1','附件':'old',updatedAt:10,rev:10}]});assert.equal(unchanged.rows.length,0);
 });

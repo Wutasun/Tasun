@@ -317,8 +317,14 @@ export default {
           const { createMaterialQaBindings } = await import('./material-dropbox-staging-bindings.mjs');
           attachmentGuard.qa = createMaterialQaBindings(request, env);
           attachmentGuard.me = me;
+          const { prepareMaterialQaAttachmentRows } = await import('./material-dropbox-staging-bindings.mjs');
+          const snapshotResult = await env.DB.prepare('SELECT resourceKey,uid,data,updatedAt,rev,deleted FROM tasun_rows WHERE resourceKey=?').bind(MATERIAL_RESOURCE_KEY).all();
+          const prepared = await prepareMaterialQaAttachmentRows({qa:attachmentGuard.qa,me,incomingRows,rawRows:snapshotResult.results,now});
+          attachmentGuard.snapshot = prepared.snapshot;
+          guardedRows.push(...prepared.rows);
+          incomingRows = [];
         }
-        if (resourceKey === MATERIAL_RESOURCE_KEY) {
+        if (resourceKey === MATERIAL_RESOURCE_KEY && !attachmentGuard) {
           incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now, attachmentGuard);
         } else if (resourceKey === INSPECTION_RESOURCE_KEY) {
           incomingRows = await prepareInspectionRowsForMerge(env, incomingRows, me.r, now);
