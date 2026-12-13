@@ -1,3 +1,8 @@
+// Lazy load only on the isolated B1 route; legacy Worker loaders remain self-contained.
+async function restrictQaLink(input) {
+  const module = await import('./b1-dropbox-qa.mjs');
+  return module.restrictQaLink(input);
+}
 // tasun-worker-stable-v4_2-auth-sync.js
 // Cloudflare Worker (D1) - login + auth table sync + generic row sync
 // Required bindings:
@@ -160,6 +165,19 @@ export default {
       if (!session.ok) return json({ ok: false, error: session.error }, 401, cors);
       const me = session.me;
 
+      // B1 QA only: never expose Dropbox operations on Production.
+      if (path === '/api/tasun/b1/attachment/restrict') {
+        if (!isB1Staging(request, env)) return json({ ok: false, error: 'NOT_FOUND' }, 404, cors);
+        if (request.method !== 'POST') return json({ ok: false, error: 'METHOD' }, 405, cors);
+        if (!isAllowedOrigin(request, env) || !['admin', 'write'].includes(me.r) || me.source === 'access' || me.source === 'bridge') {
+          return json({ ok: false, error: 'FORBIDDEN' }, 403, cors);
+        }
+        const body = await readJson(request);
+        const result = await restrictQaLink({ token: env.DROPBOX_ACCESS_TOKEN, name: body.name, url: body.url });
+        return json(result, result.ok ? 200 : 422, cors);
+      }
+
+
       if (path === '/api/tasun/me') {
         return json({ ok: true, user: me.u, role: me.r, exp: me.exp || null }, 200, cors);
       }
@@ -268,6 +286,7 @@ export default {
         const now = Date.now();
         let incomingRows = normalizeIncomingRows(db, resourceKey, now);
         if (resourceKey === MATERIAL_RESOURCE_KEY) {
+          if (isB1Staging(request, env)) await verifyB1MaterialAttachments(env, incomingRows);
           incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now);
         } else if (resourceKey === INSPECTION_RESOURCE_KEY) {
           incomingRows = await prepareInspectionRowsForMerge(env, incomingRows, me.r, now);
@@ -1637,4 +1656,33 @@ async function sha256Hex(str) {
   const buf = await crypto.subtle.digest('SHA-256', enc.encode(String(str || '')));
   const arr = Array.from(new Uint8Array(buf));
   return arr.map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+
+function isB1Staging(request, env) {
+  return new URL(request.url).hostname === 'tasun-worker-staging.wutasun.workers.dev' &&
+    norm(env.STAGING_PREVIEW_CORS_PROJECT_DOMAIN) === 'tasun-g3-pr104-preview.pages.dev' &&
+    String(env.TASUN_ALLOW_BROWSER_SESSION_BRIDGE || '0') === '0';
+}
+
+// Check changed, nonempty attachments before any material merge writes.
+// Existing unchanged links and deletions remain untouched.
+async function verifyB1MaterialAttachments(env, incomingRows) {
+  const rs = await env.DB.prepare('SELECT resourceKey, uid, data, updatedAt, rev, deleted FROM tasun_rows WHERE resourceKey=?').bind(MATERIAL_RESOURCE_KEY).all();
+  const prior = new Map((rs.results || []).map(hydrateRow).map(row => [String(row.uid), row]));
+  for (const row of incomingRows) {
+    if (!row || row.deleted || !Object.prototype.hasOwnProperty.call(row, '附件')) continue;
+    const link = norm(row['附件']);
+    const old = prior.get(String(row.uid));
+    if (!link || link === norm(old?.['附件']) || (old && !materialVersionWins(row, old))) continue;
+    let name = '';
+    try { name = decodeURIComponent(new URL(link).pathname.split('/').filter(Boolean).pop() || ''); } catch {}
+    const result = await restrictQaLink({ token: env.DROPBOX_ACCESS_TOKEN, name, url: link });
+    if (!result.ok) {
+      const error = new Error('B1 attachment permission could not be verified.');
+      error.status = 422;
+      error.code = 'B1_ATTACHMENT_UNVERIFIED';
+      throw error;
+    }
+  }
 }

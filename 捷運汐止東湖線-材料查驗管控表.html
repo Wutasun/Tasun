@@ -424,6 +424,12 @@
     var ATTACH_DRIVE_SETTING_KEY="tasun_material_attachment_folder_session_v1";
     var ATTACH_DRIVE_URL="";
     var attachmentFlow=null;
+    var b1VerifiedAttachment=null, b1AttachmentBusy=false;
+    var b1Preview=/(^|\.)tasun-g3-pr104-preview\.pages\.dev$/i.test(location.hostname);
+    function b1StagingApi(){try{return new URL(API_BASE).origin==="https://tasun-worker-staging.wutasun.workers.dev";}catch(_e){return false;}}
+    function b1Active(){return b1Preview||b1StagingApi();}
+    function b1Verified(url){return !!(b1VerifiedAttachment&&b1VerifiedAttachment.url===url&&b1VerifiedAttachment.owner===attachmentOwner()&&b1VerifiedAttachment.uid===state.formUid&&b1VerifiedAttachment.mode===state.formMode);}
+
     var ATTACH_DRIVE_TAB_NAME = "tasun_sxdh_material_inspection_control_dropbox_drive";
     window.__TASUN_INSPECTION_CONTROL_DROPBOX_SINGLE_TAB_NO_REDIRECT_R565__=true;
     window.__TASUN_INSPECTION_CONTROL_DROPBOX_SINGLE_TAB_NO_REDIRECT_R565__ = true;
@@ -933,7 +939,7 @@
     }
     function openForm(row){
       if(!canEdit()){ toast("目前權限不可新增／編輯。"); return; }
-      attachmentFlow=null;
+      attachmentFlow=null; b1VerifiedAttachment=null;
       state.formMode=row ? "edit" : "add"; state.formUid=row ? row.uid : "";
       buildForm(); refreshOptions();
       qs("#formTitle").textContent=row ? "編輯查驗管控資料" : "新增查驗管控資料";
@@ -951,6 +957,8 @@
     function saveForm(){
       if(!canEdit()) return;
       var data=formData(), t=now(), rows=state.rows.slice();
+      if(b1Active() && n(data["附件"]) && n(data["附件"])!==n(parse(state.formInitial||"{}",{})["附件"]) && !b1Verified(n(data["附件"]))){toast("請先完成附件分享權限驗證；原資料保持不變。");return false;}
+
       if(n(data["進料數量"]) && (!isFinite(Number(data["進料數量"])) || Number(data["進料數量"])<0)){ toast("進料數量請輸入 0 或以上的數值。"); var quantityInput=formFieldElR570("進料數量"); if(quantityInput) quantityInput.focus(); return false; }
       if(state.formMode==="edit" && isAdmin() && Object.prototype.hasOwnProperty.call(data,"項次")){
         var itemNo=validItemNumberR1171(data["項次"]);
@@ -1242,6 +1250,7 @@
         var excelRows=await parseExcelFile(file);
         if(!excelRows.length){ toast("Excel 未讀到可匯入資料，請確認第一列欄名或資料內容。"); return false; }
         var importFields=excelRows.__tasunExcelImportFieldsR577 || EXCEL_FIELDS.filter(function(f){ return f!=="項次"; });
+        if(b1Active() && excelRows.some(function(row){return n(row["附件"]);})){toast("Staging 附件不得透過 Excel 匯入；請使用附件確認功能。");return false;}
         var merged=dedupeRows([].concat(state.rows,deletedRows(),mergeExcelImportRows(state.rows,excelRows,importFields)), true);
         saveLocal(merged);
         refreshOptions(); renderRows(state.rows,"excel-upload-local");
@@ -1265,7 +1274,15 @@
     function dropboxAttachmentUrl(value,kind){
       try{
         var u=new URL(String(value||"").trim());
-        if(u.protocol!=="https:" || u.hostname!=="www.dropbox.com" || u.username || u.password || u.port) return "";
+        if(u.protocol!=="https:" || u.username || u.password || u.port) return "";
+        // B1: the private App Folder has no folder share link. Accept only its exact
+        // authenticated Dropbox home path, and only on the isolated preview + API.
+        if(kind==="folder" && b1Preview && b1StagingApi() &&
+          (u.hostname==="dropbox.com" || u.hostname==="www.dropbox.com") && !u.search && !u.hash){
+          var privatePath=decodeURIComponent(u.pathname).replace(/\/$/,"");
+          if(privatePath==="/home/應用程式/Tasun-B1-Staging-QA" || privatePath==="/home/Apps/Tasun-B1-Staging-QA") return u.href;
+        }
+        if(u.hostname!=="www.dropbox.com") return "";
         var pattern=kind==="folder"?/^\/(?:scl\/fo|sh)\/[^/]+\/[^/]+\/?$/:/^\/(?:scl\/fi|s)\/[^/]+\/[^/]+\/?$/;
         return pattern.test(u.pathname)?u.href:"";
       }catch(_e){return "";}
@@ -1277,10 +1294,11 @@
     }
     function setupAttachmentFolder(){
       if(!canEdit())return "";
-      var entered=window.prompt("請貼上材料專用 Dropbox 資料夾分享網址（僅保存於本次瀏覽器分頁，不同步）",configuredAttachmentFolder());
+      var folderPrompt=b1Preview&&b1StagingApi()?"請貼上 B1 專用 Dropbox 私人資料夾網址或資料夾分享網址（僅保存於本次瀏覽器分頁，不同步）":"請貼上材料專用 Dropbox 資料夾分享網址（僅保存於本次瀏覽器分頁，不同步）";
+      var entered=window.prompt(folderPrompt,configuredAttachmentFolder());
       if(entered===null)return "";
       var url=dropboxAttachmentUrl(entered,"folder");
-      if(!url){toast("請輸入有效的 Dropbox 資料夾分享網址。");return "";}
+      if(!url){toast(b1Preview&&b1StagingApi()?"請輸入有效的 B1 專用私人資料夾網址或 Dropbox 資料夾分享網址。":"請輸入有效的 Dropbox 資料夾分享網址。");return "";}
       try{sessionStorage.setItem(attachmentFolderKey(),url);}catch(_e){toast("瀏覽器無法暫存設定，請允許工作階段儲存。");return "";}
       return url;
     }
@@ -1336,6 +1354,17 @@
       if(!url){toast("未取得有效的 Dropbox 檔案分享連結，原附件保持不變。");return false;}
       if(!attachmentFlowCurrent(flow)||target!==formFieldElR570("附件"))return false;
       if(!window.confirm("請確認此連結屬於已上傳檔案："+flow.name+"\n"+url))return false;
+      if(b1Active()){
+        if(!b1StagingApi()){toast("Staging API 設定不符，附件保持不變。");return false;}
+        if(b1AttachmentBusy)return false;
+        b1AttachmentBusy=true;
+        var checked;
+        try{checked=await apiPost("/api/tasun/b1/attachment/restrict",{name:flow.name,url:url});}
+        finally{b1AttachmentBusy=false;}
+        if(!attachmentFlowCurrent(flow)||target!==formFieldElR570("附件"))return false;
+        if(!checked||checked.ok!==true||checked.audience!=="no_one"||checked.url!==url){toast("附件分享權限未通過驗證，原附件保持不變。");return false;}
+        b1VerifiedAttachment={url:url,owner:flow.owner,uid:flow.uid,mode:flow.mode};
+      }
       target.value=url;attachmentFlow=null;
       toast("附件連結已回填，請儲存資料完成同步。");return true;
     }
