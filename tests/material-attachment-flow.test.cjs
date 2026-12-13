@@ -48,3 +48,37 @@ test('attachment UI hooks are present and config never embeds a shared folder UR
  assert.match(page,/sessionStorage\.setItem\(attachmentFolderKey\(\),url\)/);
  assert.doesNotMatch(page,/https:\/\/www\.dropbox\.com\/scl\/fo\//);
 });
+
+test('candidate verification is disabled by default and legacy flow makes no candidate request',async()=>{
+ const h=harness(),c=h.ctx;let calls=0;c.apiPost=async()=>{calls++;throw Error('unexpected');};
+ assert.equal(c.materialAttachmentCandidateEnabled(),false);
+ c.startAttachmentSelection();c.openDropboxDrive({target:{files:[{name:'test.pdf'}]}});
+ assert.equal(await c.confirmAttachmentLink(),true);assert.equal(calls,0);assert.equal(h.target.value,h.file);
+});
+test('candidate verifies server response before replacing attachment and never falls back on denial',async()=>{
+ const h=harness(),c=h.ctx;c.materialAttachmentCandidateEnabled=()=>true;
+ c.startAttachmentSelection();c.openDropboxDrive({target:{files:[{name:'test.pdf'}]}});
+ for(const result of [{ok:false,error:'ATTACHMENT_DISABLED'},{ok:true,url:h.file,audience:'public',folder:'/example'},{ok:true,url:h.file+'x',audience:'no_one',folder:'/example'},{ok:true,url:h.file,audience:'no_one'}]){
+  c.apiPost=async()=>result;assert.equal(await c.confirmAttachmentLink(),false);assert.equal(h.target.value,'old attachment');
+ }
+ c.apiPost=async(path,body)=>{assert.equal(path,'/api/tasun/material/attachment/verify');assert.equal(body.name,'test.pdf');assert.equal(body.url,h.file);assert.equal(Object.keys(body).length,2);return {ok:true,url:h.file,audience:'no_one',folder:'/example'};};
+ assert.equal(await c.confirmAttachmentLink(),true);assert.equal(h.target.value,h.file);
+});
+test('candidate rejects stale account, row and edited field during asynchronous verification',async()=>{
+ for(const change of [h=>h.owner('other'),h=>{h.ctx.state.formUid='other';},h=>{h.target.value='edited';},h=>h.role(false)]){
+  const h=harness(),c=h.ctx;c.materialAttachmentCandidateEnabled=()=>true;
+  c.startAttachmentSelection();c.openDropboxDrive({target:{files:[{name:'test.pdf'}]}});
+  c.apiPost=async()=>{change(h);return {ok:true,url:h.file,audience:'no_one',folder:'/example'};};
+  assert.equal(await c.confirmAttachmentLink(),false);assert.notEqual(h.target.value,h.file);
+ }
+});
+test('candidate prevents duplicate verification while request is pending',async()=>{
+ const h=harness(),c=h.ctx;c.materialAttachmentCandidateEnabled=()=>true;
+ c.startAttachmentSelection();c.openDropboxDrive({target:{files:[{name:'test.pdf'}]}});
+ let resolve,started,calls=0;const ready=new Promise(r=>started=r);
+ c.apiPost=()=>{calls++;started();return new Promise(r=>resolve=r);};
+ const first=c.confirmAttachmentLink();await ready;
+ assert.equal(await c.confirmAttachmentLink(),false);assert.equal(calls,1);
+ resolve({ok:true,url:h.file,audience:'no_one',folder:'/example'});
+ assert.equal(await first,true);
+});
