@@ -185,6 +185,7 @@ export default {
           if (!qa) return json({ok:false,error:'ATTACHMENT_DISABLED'},503,headers);
           const session = await requireSession(request, env, {allowAccessHeader:false});
           if (!session.ok || !qa.authorize(session.me)) return json({ok:false,error:'FORBIDDEN'},403,headers);
+          if (!await qa.verifyRuntimeScope(session.me)) return json({ok:false,error:'ATTACHMENT_QA_SCOPE_UNCONFIRMED'},403,headers);
           // Fixed-size body, no Dropbox operation or data mutation.
           const reader=request.body?.getReader();
           if (!reader) return json({ok:false,error:'BAD_INPUT'},400,headers);
@@ -209,7 +210,7 @@ export default {
           request, path, env,
           requireSession: () => requireSession(request, env, { allowAccessHeader: false }),
           // Deliberately no policy or provider binding in this candidate for Production.
-          ...(qa ? { authorizeMaterial: qa.authorize, createService: qa.createService, maxRequestBytes: qa.maxRequestBytes } : {}),
+          ...(qa ? { authorizeMaterial: me => qa.verifyRuntimeScope(me), createService: qa.createService, maxRequestBytes: qa.maxRequestBytes } : {}),
         });
         const headers = new Headers(cors);
         headers.set('Cache-Control', 'no-store');
@@ -362,6 +363,7 @@ export default {
           const { createMaterialQaBindings } = await import('./material-dropbox-staging-bindings.mjs');
           attachmentGuard.qa = createMaterialQaBindings(request, env);
           attachmentGuard.me = me;
+          if (!attachmentGuard.qa || !await attachmentGuard.qa.verifyRuntimeScope(me)) return json({ok:false,error:'ATTACHMENT_QA_SCOPE_UNCONFIRMED'},403,cors);
           const { prepareMaterialQaAttachmentRows } = await import('./material-dropbox-staging-bindings.mjs');
           const snapshotResult = await env.DB.prepare('SELECT resourceKey,uid,data,updatedAt,rev,deleted FROM tasun_rows WHERE resourceKey=?').bind(MATERIAL_RESOURCE_KEY).all();
           const prepared = await prepareMaterialQaAttachmentRows({qa:attachmentGuard.qa,me,incomingRows,rawRows:snapshotResult.results,now});

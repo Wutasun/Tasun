@@ -71,3 +71,33 @@ test('QA attachment-only merge refuses missing or deleted row, deletion, stale v
  await assert.rejects(prepare({...valid,qa:{...qaFixture,createService:()=>({verifyStoredLink:async()=>({ok:false})})}}),{code:'ATTACHMENT_UNVERIFIED'});
  const unchanged=await prepare({...valid,incomingRows:[{uid:'qa-row-1','附件':'old',updatedAt:10,rev:10}]});assert.equal(unchanged.rows.length,0);
 });
+
+test('runtime D1 gate checks exact QA actor and fingerprint using SELECT only and denies errors',async()=>{
+ const u=user(),uid='qa-row-1';
+ const row={resourceKey:key,uid,deleted:0,data:JSON.stringify({uid,pk:uid,'項次':7,'抽查紀錄表編號':'QA-20261210-01','抽查項目':'test',pendingDelete:false,deletedAt:0})};
+ let n=1,result=[row],unavailable=false,calls=0;
+ const DB={prepare(sql){
+  assert.match(sql,/^SELECT /);
+  return {bind(...params){
+   calls++;
+   if(sql.includes('tasun_users'))assert.deepEqual(params,['qa-write']);
+   else assert.deepEqual(params,[key,uid]);
+   return {async first(){if(unavailable)throw Error('D1 unavailable');return {n};},async all(){return {results:result};}};
+  }};
+ }};
+ const qa=bind(request(),{...env,TASUN_MATERIAL_QA_USERS:'qa-write',DB});
+ assert.equal(await qa.verifyRuntimeScope(u),true);
+ assert.equal(calls,2);
+ assert.equal(await qa.verifyRuntimeScope(user('other')),false);
+ assert.equal(await qa.verifyRuntimeScope(user('qa-write','admin')),false);
+ assert.equal(calls,2);
+ n=0;assert.equal(await qa.verifyRuntimeScope(u),false);
+ n=1;result=[{...row,deleted:1}];assert.equal(await qa.verifyRuntimeScope(u),false);
+ result=[{...row,data:JSON.stringify({...JSON.parse(row.data),pk:'wrong'})}];assert.equal(await qa.verifyRuntimeScope(u),false);
+ result=[row,row];assert.equal(await qa.verifyRuntimeScope(u),false);
+ result=[row];unavailable=true;assert.equal(await qa.verifyRuntimeScope(u),false);
+});
+test('QA merge rejects changed stored fingerprint before Dropbox verification',async()=>{
+ const qa={...qaFixture,matchesStoredRow:()=>false,createService:()=>({verifyStoredLink:async()=>{throw Error('must not verify');}})};
+ await assert.rejects(prepare({qa,me:qaActor,incomingRows:[{uid:'qa-row-1','附件':'new',updatedAt:11,rev:11}],rawRows:[record('qa-row-1')]}),{code:'ATTACHMENT_QA_SCOPE_DENIED'});
+});

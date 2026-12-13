@@ -62,16 +62,13 @@ jobs:
             exit 1
           fi
 
-      - name: Read-only verify exact QA row and existing Write account before deployment
+      - name: Verify reviewed QA scope and enforce runtime D1 gate
         if: ${{ github.ref == 'refs/heads/fix/material-dropbox-staging-integration-20261213' }}
         shell: bash
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, urllib.request, urllib.error, tomllib
+          import tomllib
           from pathlib import Path
           config = tomllib.loads(Path("tasun-api/wrangler.staging.toml").read_text())
           assert config["name"] == "tasun-worker-staging"
@@ -82,31 +79,13 @@ jobs:
           assert v["TASUN_MATERIAL_QA_USERS"] == "g3_crosspc_qa_write_261109"
           assert v["TASUN_MATERIAL_QA_ROW_UIDS"] == "ic-mxhqylby-ev2w7g1d"
           assert v["TASUN_MATERIAL_ATTACHMENT_ENABLED"] == v["TASUN_C_QA_ENABLED"] == v["TASUN_D2_OAUTH_ENABLED"] == "1"
-          endpoint = "https://api.cloudflare.com/client/v4/accounts/" + os.environ["CLOUDFLARE_ACCOUNT_ID"] + "/d1/database/" + db[0]["database_id"] + "/query"
-          def count(sql, params):
-              req = urllib.request.Request(endpoint, data=json.dumps({"sql":sql,"params":params}).encode(), headers={"Authorization":"Bearer "+os.environ["CLOUDFLARE_API_TOKEN"],"Content-Type":"application/json"}, method="POST")
-              try:
-                  with urllib.request.urlopen(req, timeout=20) as r:
-                      payload = json.load(r)
-                  if not payload.get("success") or len(payload.get("result",[])) != 1:
-                      raise ValueError("query failed")
-                  result = payload["result"][0]
-                  if not result.get("success") or len(result.get("results",[])) != 1:
-                      raise ValueError("unexpected result")
-                  return result["results"][0]["n"]
-              except urllib.error.HTTPError as e:
-                  raise SystemExit("Staging D1 read-only preflight HTTP "+str(e.code)+"; no deployment attempted")
-              except Exception:
-                  raise SystemExit("Staging D1 read-only preflight unavailable; no deployment attempted")
-          uid = v["TASUN_MATERIAL_QA_ROW_UIDS"]
-          row_sql = """SELECT COUNT(*) AS n FROM tasun_rows WHERE resourceKey=? AND uid=? AND deleted=0 AND json_valid(data) AND json_extract(data,'$.uid')=? AND json_extract(data,'$.pk')=? AND CAST(json_extract(data,'$.項次') AS TEXT)='7' AND json_extract(data,'$.抽查紀錄表編號')=? AND json_extract(data,'$.抽查項目')=?"""
-          if count(row_sql, ["sxdh-material-inspection-control",uid,uid,uid,"QA-20261210-01","test"]) != 1:
-              raise SystemExit("QA row UID/PK or fingerprint mismatch; no deployment attempted")
-          actor_sql = """SELECT COUNT(*) AS n FROM tasun_users u JOIN tasun_auth a ON a.username=u.username WHERE u.username=? AND u.enabled=1 AND lower(a.role)='write'"""
-          if count(actor_sql, [v["TASUN_MATERIAL_QA_USERS"]]) != 1:
-              raise SystemExit("Existing QA Write account not confirmed; no deployment attempted")
-          print("Verified exact QA UID/PK, test fingerprint and existing Write account; no data written.")
+          assert v["TASUN_ALLOW_BROWSER_SESSION_BRIDGE"] == "0"
+          # Dashboard SELECT evidence reviewed 2026-12-13. This is a static
+          # configuration check, not a live D1 claim. Runtime requires a fresh
+          # authenticated binding check before any candidate attachment operation.
+          print("Verified reviewed Staging configuration; live D1 scope is enforced at runtime.")
           PY
+          node --test tests/material-dropbox-staging-bindings.test.mjs tests/material-attachment-route-candidate.test.mjs tests/material-attachment-merge-candidate.test.mjs
 
       - name: Deploy using the Staging configuration
         uses: cloudflare/wrangler-action@v4

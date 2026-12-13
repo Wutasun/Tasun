@@ -22,7 +22,29 @@ export function createMaterialQaBindings(request,env,{fetchImpl}={}){
   if(!authorize(me))throw Error('QA_FORBIDDEN');
   return Object.fromEntries(['listFolders','uploadDirectoryFile','verifyDirectoryLink','verifyStoredLink'].map(op=>[op,args=>service[op]({...args,role:me.r,...(fetchImpl?{fetchImpl}:{})})]));
  };
- return {authorize,createService,maxRequestBytes:100000,allowsRows:items=>Array.isArray(items)&&items.every(row=>row&&rows.has(String(row.uid)))};
+ // The deployment identity check moves to the existing D1 binding, rather than
+ // broadening the CI API token. No Dropbox operation or material write may proceed
+ // until the exact previously reviewed QA account and row are confirmed.
+ const qaUid=rows.size===1?[...rows][0]:'';
+ const qaUser=users.size===1?[...users][0]:'';
+ const matchesStoredRow=row=>!!qaUid&&matchesMaterialQaRow(row,qaUid);
+ const verifyRuntimeScope=async me=>{
+  if(!authorize(me)||me.r!=='write'||me.u!==qaUser||!qaUid)return false;
+  try{
+   const actors=await env.DB.prepare("SELECT COUNT(*) AS n FROM tasun_users u JOIN tasun_auth a ON a.username=u.username WHERE u.username=? AND u.enabled=1 AND lower(a.role)='write'").bind(qaUser).first();
+   if(actors?.n!==1)return false;
+   const result=await env.DB.prepare('SELECT resourceKey,uid,data,deleted FROM tasun_rows WHERE resourceKey=? AND uid=?').bind('sxdh-material-inspection-control',qaUid).all();
+   return Array.isArray(result?.results)&&result.results.length===1&&matchesStoredRow(result.results[0])&&authorize(me);
+  }catch{return false;}
+ };
+ return {authorize,createService,verifyRuntimeScope,matchesStoredRow,maxRequestBytes:100000,allowsRows:items=>Array.isArray(items)&&items.every(row=>row&&rows.has(String(row.uid)))};
+}
+function matchesMaterialQaRow(row,uid){
+ if(!row||row.resourceKey!=='sxdh-material-inspection-control'||row.uid!==uid||row.deleted!==0||typeof row.data!=='string')return false;
+ try{
+  const data=JSON.parse(row.data);
+  return !!data&&data.uid===uid&&data.pk===uid&&String(data['項次'])==='7'&&data['抽查紀錄表編號']==='QA-20261210-01'&&data['抽查項目']==='test'&&!data.pendingDelete&&!data.deletedAt;
+ }catch{return false;}
 }
 
 // Capability is request-scoped, checks the signed actor and the actual D1 row scope.
@@ -51,7 +73,7 @@ export async function prepareMaterialQaAttachmentRows({qa,me,incomingRows,rawRow
   if(seen.has(uid))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
   seen.add(uid);
   const prior=stored.get(uid);
-  if(!prior||prior.deleted||source.deleted)deny('ATTACHMENT_QA_SCOPE_DENIED',403);
+  if(!prior||prior.deleted||source.deleted|| (typeof qa.matchesStoredRow==='function'&&!qa.matchesStoredRow(prior)))deny('ATTACHMENT_QA_SCOPE_DENIED',403);
   if(prior.resourceKey!=='sxdh-material-inspection-control'||typeof prior.data!=='string')deny('ATTACHMENT_SNAPSHOT_INVALID',503);
   let data;try{data=JSON.parse(prior.data);}catch{deny('ATTACHMENT_SNAPSHOT_INVALID',503);}
   if(!data||typeof data!=='object'||Array.isArray(data)||String(data.uid??uid)!==uid)deny('ATTACHMENT_SNAPSHOT_INVALID',503);
