@@ -283,6 +283,7 @@ export default {
         const now = Date.now();
         let incomingRows = normalizeIncomingRows(db, resourceKey, now);
         const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' ? {} : null;
+        const guardedRows = [];
         if (resourceKey === MATERIAL_RESOURCE_KEY) {
           incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now, attachmentGuard);
         } else if (resourceKey === INSPECTION_RESOURCE_KEY) {
@@ -305,9 +306,7 @@ export default {
           const data = JSON.stringify(clone);
 
           if (attachmentGuard) {
-            const { writeMaterialAttachmentCandidateRow } = await import('./material-attachment-merge-candidate.mjs');
-            await writeMaterialAttachmentCandidateRow({ db: env.DB, snapshot: attachmentGuard.snapshot, row: { resourceKey, uid, data, updatedAt, rev, deleted } });
-            count++;
+            guardedRows.push({ resourceKey, uid, data, updatedAt, rev, deleted });
             continue;
           }
 
@@ -337,6 +336,12 @@ export default {
               END
           `).bind(resourceKey, uid, data, updatedAt, rev, deleted).run();
           count++;
+        }
+
+        if (attachmentGuard) {
+          const { writeMaterialAttachmentCandidateBatch } = await import('./material-attachment-merge-candidate.mjs');
+          await writeMaterialAttachmentCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows });
+          count = guardedRows.length;
         }
 
         const rs = await env.DB.prepare(`

@@ -1,7 +1,7 @@
 // Dormant server-side merge validator. All authority is supplied by reviewed server bindings.
-// Validation is paired with a per-row atomic snapshot comparison at write time.
-// This is not a multi-row transaction; a conflict can leave earlier rows committed.
-// Activation still requires reviewed explicit policy/provider bindings.
+// Candidate row writes use one transactional D1 batch with an aborting SQL guard.
+// Existing item-sequence reservations occur earlier and are not rolled back by this batch.
+// Activation still requires reviewed explicit policy/provider bindings and D1 integration tests.
 function deny(code,status){
  const error=new Error(code);error.code=code;error.status=status;throw error;
 }
@@ -27,28 +27,42 @@ export async function validateMaterialAttachmentMerge({enabled,candidates,stored
  }
 }
 
-// Candidate only: condition and mutation occur in the same SQLite statement.
-// No schema, trigger, D1 transaction API or client-supplied snapshot is required.
+// Each statement checks the original snapshot and writes atomically. A mismatch
+// deliberately violates the existing NOT NULL resourceKey constraint, so a D1
+// transactional batch rolls back ALL row mutations, including earlier statements.
+// Never split this batch or retry individual statements on failure.
+export async function writeMaterialAttachmentCandidateBatch({db,snapshot,rows}={}){
+ if(!db||typeof db.batch!=='function'||!(snapshot instanceof Map)||!Array.isArray(rows))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
+ const statements=[],seen=new Set();
+ for(const row of rows){
+  if(!row||row.resourceKey!=='sxdh-material-inspection-control'||typeof row.uid!=='string'||!row.uid||seen.has(row.uid)||typeof row.data!=='string'||!Number.isFinite(row.updatedAt)||!Number.isFinite(row.rev)||![0,1].includes(row.deleted))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
+  seen.add(row.uid);
+  const old=snapshot.get(row.uid);
+  if(snapshot.has(row.uid)&&(!old||old.resourceKey!==row.resourceKey||old.uid!==row.uid))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
+  // Identical timestamps alone are insufficient: compare the original JSON and deletion state.
+  const condition=old
+   ? 'EXISTS (SELECT 1 FROM tasun_rows WHERE resourceKey=? AND uid=? AND data IS ? AND updatedAt IS ? AND rev IS ? AND deleted IS ? AND (? > updatedAt OR (? = updatedAt AND ? >= rev)))'
+   : 'NOT EXISTS (SELECT 1 FROM tasun_rows WHERE resourceKey=? AND uid=?)';
+  const params=old
+   ? [row.resourceKey,row.uid,old.data??null,old.updatedAt??null,old.rev??null,old.deleted??null,row.updatedAt,row.updatedAt,row.rev]
+   : [row.resourceKey,row.uid];
+  statements.push(db.prepare(`
+   INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted)
+   VALUES(CASE WHEN ${condition} THEN ? ELSE NULL END,?,?,?,?,?)
+   ON CONFLICT(resourceKey,uid) DO UPDATE SET
+    data=excluded.data,updatedAt=excluded.updatedAt,rev=excluded.rev,deleted=excluded.deleted
+  `).bind(...params,row.resourceKey,row.uid,row.data,row.updatedAt,row.rev,row.deleted));
+ }
+ if(!statements.length)return;
+ let results;
+ try{results=await db.batch(statements);}
+ catch(e){
+  if(/NOT NULL constraint failed: tasun_rows\.resourceKey/i.test(String(e?.message||'')))deny('ATTACHMENT_CONCURRENT_WRITE',409);
+  deny('ATTACHMENT_WRITE_UNAVAILABLE',503);
+ }
+ // A malformed response is an uncertain outcome, never a signal to retry automatically.
+ if(!Array.isArray(results)||results.length!==rows.length||results.some(r=>r?.success!==true||r?.meta?.changes!==1))deny('ATTACHMENT_WRITE_UNCONFIRMED',503);
+}
 export async function writeMaterialAttachmentCandidateRow({db,snapshot,row}={}){
- if(!db||!(snapshot instanceof Map)||!row||row.resourceKey!=='sxdh-material-inspection-control'||typeof row.uid!=='string'||!row.uid||typeof row.data!=='string'||!Number.isFinite(row.updatedAt)||!Number.isFinite(row.rev)||![0,1].includes(row.deleted))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
- const old=snapshot.get(row.uid);
- if(snapshot.has(row.uid)&&(!old||old.resourceKey!==row.resourceKey||old.uid!==row.uid))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
- let result;
- try{
-  if(old){
-   result=await db.prepare(`
-    UPDATE tasun_rows SET data=?,updatedAt=?,rev=?,deleted=?
-    WHERE resourceKey=? AND uid=?
-      AND data IS ? AND updatedAt IS ? AND rev IS ? AND deleted IS ?
-      AND (? > updatedAt OR (? = updatedAt AND ? >= rev))
-   `).bind(row.data,row.updatedAt,row.rev,row.deleted,row.resourceKey,row.uid,old.data??null,old.updatedAt??null,old.rev??null,old.deleted??null,row.updatedAt,row.updatedAt,row.rev).run();
-  }else{
-   result=await db.prepare(`
-    INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted)
-    VALUES(?,?,?,?,?,?) ON CONFLICT(resourceKey,uid) DO NOTHING
-   `).bind(row.resourceKey,row.uid,row.data,row.updatedAt,row.rev,row.deleted).run();
-  }
- }catch{deny('ATTACHMENT_WRITE_UNAVAILABLE',503);}
- if(result?.success!==true||!Number.isInteger(result?.meta?.changes))deny('ATTACHMENT_WRITE_UNCONFIRMED',503);
- if(result.meta.changes!==1)deny('ATTACHMENT_CONCURRENT_WRITE',409);
+ return writeMaterialAttachmentCandidateBatch({db,snapshot,rows:[row]});
 }
