@@ -155,6 +155,21 @@ export default {
         }, 200, cors);
       }
 
+      // Material Dropbox candidate endpoints are isolated from existing read/merge.
+      // Do not activate until the existing material-page authority and production
+      // Dropbox policy have been verified and explicitly approved.
+      if (path.startsWith('/api/tasun/material/attachment/')) {
+        const { handleMaterialAttachmentCandidate } = await import('./material-attachment-route-candidate.mjs');
+        const result = await handleMaterialAttachmentCandidate({
+          request, path, env,
+          requireSession: () => requireSession(request, env, { allowAccessHeader: false }),
+          // Deliberately no policy or provider binding in this candidate.
+        });
+        const headers = new Headers(cors);
+        headers.set('Cache-Control', 'no-store');
+        return json(result.body, result.status, headers);
+      }
+
       // Generic session for tasun protected endpoints
       const session = await requireSession(request, env, { allowAccessHeader: true });
       if (!session.ok) return json({ ok: false, error: session.error }, 401, cors);

@@ -1,0 +1,42 @@
+// Draft adapter. Production authority/provider bindings intentionally absent.
+// A role is necessary, never sufficient; a server-side material-page grant is required.
+const operations = Object.freeze({
+ '/api/tasun/material/attachment/folders':'listFolders',
+ '/api/tasun/material/attachment/upload':'uploadDirectoryFile',
+ '/api/tasun/material/attachment/verify':'verifyDirectoryLink'
+});
+const fail=(status,error)=>({status,body:{ok:false,error}});
+export async function handleMaterialAttachmentCandidate({request,path,env,requireSession,authorizeMaterial,createService,maxRequestBytes}){
+ if(!Object.hasOwn(operations,path))return fail(404,'NOT_FOUND');
+ if(request.method!=='POST')return fail(405,'METHOD');
+ // No fallback to existing generic write access or browser-provided identity.
+ if(env?.TASUN_MATERIAL_ATTACHMENT_ENABLED!=='1'||typeof authorizeMaterial!=='function'||typeof createService!=='function'||!Number.isSafeInteger(maxRequestBytes)||maxRequestBytes<1)return fail(503,'ATTACHMENT_DISABLED');
+ const origin=request.headers.get('Origin');
+ if(!origin||origin!==env.TASUN_MATERIAL_ATTACHMENT_ORIGIN)return fail(403,'FORBIDDEN');
+ try{
+  const session=await requireSession();
+  const me=session?.me;
+  if(session?.ok!==true||!me||!me.u)return fail(401,'UNAUTH');
+  if(!['admin','write'].includes(me.r)||!Number.isFinite(me.exp)||me.exp<=Date.now()||!(me.source===undefined||me.source==='cookie'))return fail(403,'FORBIDDEN');
+  if(await authorizeMaterial(me)!==true)return fail(403,'FORBIDDEN');
+  if(!request.body)return fail(400,'BAD_INPUT');
+  const reader=request.body.getReader(), chunks=[];let count=0;
+  try{
+   while(true){
+    const {done,value}=await reader.read();if(done)break;
+    count+=value.byteLength;
+    if(count>maxRequestBytes){await reader.cancel();return fail(413,'ATTACHMENT_TOO_LARGE');}
+    chunks.push(value);
+   }
+  }finally{reader.releaseLock();}
+  const bytes=new Uint8Array(count);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+  let body;try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return fail(400,'BAD_INPUT');}
+  if(!body||typeof body!=='object'||Array.isArray(body))return fail(400,'BAD_INPUT');
+  const service=await createService(me);
+  const op=operations[path];
+  const args=op==='listFolders'?{role:me.r,path:body.path}:op==='verifyDirectoryLink'?{role:me.r,url:body.url,name:body.name,folder:body.folder}:{role:me.r,folder:body.folder,name:body.name,base64:body.base64};
+  const result=await service[op](args);
+  if(!result||typeof result.ok!=='boolean')return fail(502,'ATTACHMENT_RESPONSE_INVALID');
+  return {status:result.ok?200:400,body:result};
+ }catch{return fail(500,'ATTACHMENT_REQUEST_FAILED');}
+}
