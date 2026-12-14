@@ -61,7 +61,7 @@ test('candidate verifies server response before replacing attachment and never f
  for(const result of [{ok:false,error:'ATTACHMENT_DISABLED'},{ok:true,url:h.file,audience:'public',folder:'/example'},{ok:true,url:h.file+'x',audience:'no_one',folder:'/example'},{ok:true,url:h.file,audience:'no_one'}]){
   c.apiPost=async()=>result;assert.equal(await c.confirmAttachmentLink(),false);assert.equal(h.target.value,'old attachment');
  }
- c.apiPost=async(path,body)=>{assert.equal(path,'/api/tasun/material/attachment/verify');assert.equal(body.name,'test.pdf');assert.equal(body.url,h.file);assert.equal(Object.keys(body).length,2);return {ok:true,url:h.file,audience:'no_one',folder:'/example'};};
+ c.apiPost=async(path,body)=>{assert.equal(path,'/api/tasun/material/attachment/verify');assert.equal(body.name,'test.pdf');assert.equal(body.url,h.file);assert.equal(body.uid,'row-1');assert.equal(Object.keys(body).length,3);return {ok:true,url:h.file,audience:'no_one',folder:'/example'};};
  assert.equal(await c.confirmAttachmentLink(),true);assert.equal(h.target.value,h.file);
 });
 test('candidate rejects stale account, row and edited field during asynchronous verification',async()=>{
@@ -89,7 +89,7 @@ test('directory candidate is dormant and when enabled uses server root, uploads 
  const root='/example/material',calls=[];h.prompt('0');
  c.apiPost=async(path,body)=>{
   calls.push(path);
-  if(path.endsWith('/folders')){assert.equal(Object.keys(body).length,0);return {ok:true,path:root,root,folders:[],maxBytes:100};}
+  if(path.endsWith('/folders')){assert.equal(body.uid,'row-1');assert.equal(Object.keys(body).length,1);return {ok:true,path:root,root,folders:[],maxBytes:100};}
   if(path.endsWith('/upload')){assert.equal(body.folder,root);assert.equal(body.base64,'QUI=');return {ok:true,url:h.file,audience:'no_one',folder:root};}
   assert.equal(body.folder,root);return {ok:true,url:h.file,audience:'no_one',folder:root};
  };

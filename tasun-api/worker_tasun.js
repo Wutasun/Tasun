@@ -160,10 +160,13 @@ export default {
       // Dropbox policy have been verified and explicitly approved.
       if (path.startsWith('/api/tasun/material/attachment/')) {
         const { handleMaterialAttachmentCandidate } = await import('./material-attachment-route-candidate.mjs');
+        const { createMaterialAttachmentBindings } = await import('./material-attachment-bindings-candidate.mjs');
+        const fresh = () => requireSession(request, env, { allowAccessHeader: false });
+        const bindings = createMaterialAttachmentBindings({request, env, requireFreshSession:fresh});
         const result = await handleMaterialAttachmentCandidate({
           request, path, env,
           requireSession: () => requireSession(request, env, { allowAccessHeader: false }),
-          // Deliberately no policy or provider binding in this candidate.
+          ...(bindings || {}),
         });
         const headers = new Headers(cors);
         headers.set('Cache-Control', 'no-store');
@@ -284,6 +287,14 @@ export default {
         let incomingRows = normalizeIncomingRows(db, resourceKey, now);
         const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' ? {} : null;
         const guardedRows = [];
+        if (attachmentGuard) {
+          const { createMaterialAttachmentBindings } = await import('./material-attachment-bindings-candidate.mjs');
+          const bindings = createMaterialAttachmentBindings({request, env, requireFreshSession:()=>requireSession(request,env,{allowAccessHeader:false})});
+          if (!bindings) return json({ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'},503,cors);
+          if (!await bindings.authorizeMaterial(me)) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
+          attachmentGuard.authorize = () => bindings.authorizeMaterial(me);
+          attachmentGuard.verify = url => bindings.createService(me).verifyStoredLink({role:me.r,url});
+        }
         if (resourceKey === MATERIAL_RESOURCE_KEY) {
           incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now, attachmentGuard);
         } else if (resourceKey === INSPECTION_RESOURCE_KEY) {
@@ -340,6 +351,7 @@ export default {
 
         if (attachmentGuard) {
           const { writeMaterialAttachmentCandidateBatch } = await import('./material-attachment-merge-candidate.mjs');
+          if (!await attachmentGuard.authorize()) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
           await writeMaterialAttachmentCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows });
           count = guardedRows.length;
         }
@@ -991,10 +1003,10 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   }
 
   // Candidate attachment enforcement must precede any item-sequence or row write.
-  // No approved production provider or page authority binding exists yet.
+  // Explicit, reviewed bindings are required before the candidate can run.
   if (env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1') {
     const { validateMaterialAttachmentMerge } = await import('./material-attachment-merge-candidate.mjs');
-    await validateMaterialAttachmentMerge({ enabled: true, candidates: items, storedByUid });
+    await validateMaterialAttachmentMerge({ enabled: true, candidates: items, storedByUid, authorize:attachmentGuard?.authorize, verify:attachmentGuard?.verify });
     // Preserve exact D1 values, not reconstructed JSON, for atomic row comparison.
     if (!attachmentGuard || (rs.results || []).some((raw, i) => String(raw.uid) !== String(storedRows[i].uid) || raw.resourceKey !== MATERIAL_RESOURCE_KEY || storedRows[i].resourceKey !== MATERIAL_RESOURCE_KEY)) {
       const error = new Error('ATTACHMENT_SNAPSHOT_INVALID'); error.code = 'ATTACHMENT_SNAPSHOT_INVALID'; error.status = 503; throw error;

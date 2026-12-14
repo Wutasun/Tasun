@@ -1,4 +1,4 @@
-// Draft adapter. Production authority/provider bindings intentionally absent.
+// Candidate adapter. Production configuration remains deliberately absent.
 // A role is necessary, never sufficient; a server-side material-page grant is required.
 const operations = Object.freeze({
  '/api/tasun/material/attachment/capability':'capability',
@@ -34,8 +34,8 @@ export async function handleMaterialAttachmentCandidate({request,path,env,requir
   let body;try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return fail(400,'BAD_INPUT');}
   if(!body||typeof body!=='object'||Array.isArray(body))return fail(400,'BAD_INPUT');
   const op=operations[path];
+  if(typeof authorizeRow!=='function'||typeof body.uid!=='string'||!body.uid||body.uid.length>256||await authorizeRow(me,body.uid)!==true)return fail(403,'ATTACHMENT_FORBIDDEN');
   if(op==='capability'){
-   if(typeof authorizeRow!=='function'||typeof body.uid!=='string'||!body.uid||body.uid.length>256||await authorizeRow(me,body.uid)!==true)return fail(403,'ATTACHMENT_FORBIDDEN');
    return {status:200,body:{ok:true,enabled:true,user:me.u,uid:body.uid}};
   }
   const service=await createService(me);
