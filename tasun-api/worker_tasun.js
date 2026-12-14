@@ -159,13 +159,20 @@ export default {
       // Do not activate until the existing material-page authority and production
       // Dropbox policy have been verified and explicitly approved.
       if (path.startsWith('/api/tasun/material/attachment/')) {
+        // Emergency hold is opt-in and independent of the attachment enable flag.
+        // Never turn off validation as a substitute for a safe rollback.
+        if (env.TASUN_MATERIAL_ATTACHMENT_WRITE_HOLD === '1') {
+          const headers = new Headers(cors);
+          headers.set('Cache-Control', 'no-store');
+          return json({ok:false,error:'MATERIAL_WRITE_HOLD'},503,headers);
+        }
         const { handleMaterialAttachmentCandidate } = await import('./material-attachment-route-candidate.mjs');
         const { createMaterialAttachmentBindings } = await import('./material-attachment-bindings-candidate.mjs');
-        const fresh = () => requireSession(request, env, { allowAccessHeader: false });
+        const fresh = () => requireSession(request, env, { allowAccessHeader: false, allowBrowserSessionBridge: false });
         const bindings = createMaterialAttachmentBindings({request, env, requireFreshSession:fresh});
         const result = await handleMaterialAttachmentCandidate({
           request, path, env,
-          requireSession: () => requireSession(request, env, { allowAccessHeader: false }),
+          requireSession: () => requireSession(request, env, { allowAccessHeader: false, allowBrowserSessionBridge: false }),
           ...(bindings || {}),
         });
         const headers = new Headers(cors);
@@ -281,6 +288,9 @@ export default {
         const payload = body.payload || {};
         const db = Array.isArray(payload.db) ? payload.db : (Array.isArray(payload.rows) ? payload.rows : (Array.isArray(body.rows) ? body.rows : (Array.isArray(body.db) ? body.db : [])));
         if (!resourceKey) return json({ ok: false, error: 'BAD_INPUT' }, 400, cors);
+        if (resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_WRITE_HOLD === '1') {
+          return json({ok:false,error:'MATERIAL_WRITE_HOLD'},503,cors);
+        }
 
         let count = 0;
         const now = Date.now();
@@ -1414,8 +1424,12 @@ async function parseSession(request, env, opts = {}) {
 
   // Preserve the existing Tasun Pages session bridge. Authorization is
   // rechecked against D1 below in requireSession for non-Access sessions.
-  const bridged = await parseBrowserSessionBridge(request, env);
-  if (bridged) return bridged;
+  // Attachment routes require signed sessions; never clone or buffer an
+  // unauthenticated binary upload while attempting a legacy JSON bridge.
+  if (opts.allowBrowserSessionBridge !== false) {
+    const bridged = await parseBrowserSessionBridge(request, env);
+    if (bridged) return bridged;
+  }
 
   if (opts.allowAccessHeader) {
     const access = await verifyAccessAssertion(request, env);
