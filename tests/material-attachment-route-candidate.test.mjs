@@ -48,9 +48,24 @@ test('binary upload uses explicit row grant before provider and server-derived r
  assert.equal(calls,1);
 });
 test('folder creation and read-only status use only authorized row and intended fields',async()=>{
- for(const [op,method,body,expected] of [['create-folder','createFolder',{path:'/example/material',name:'sub'},{role:'write',path:'/example/material',name:'sub'}],['status','inspectDirectoryFile',{folder:'/example/material',name:'a.pdf'},{role:'write',folder:'/example/material',name:'a.pdf'}]]){
-  let calls=0;const a={...args(),path:'/api/tasun/material/attachment/'+op,createService:async()=>({[method]:async x=>{calls++;assert.deepEqual(x,expected);return {ok:true};}})};
+ for(const [op,method,body,expected] of [['create-folder','createFolder',{path:'/example/material',name:'sub'},{role:'admin',path:'/example/material',name:'sub'}],['status','inspectDirectoryFile',{folder:'/example/material',name:'a.pdf'},{role:'write',folder:'/example/material',name:'a.pdf'}]]){
+  let calls=0;const a={...args(),path:'/api/tasun/material/attachment/'+op,requireSession:async()=>({ok:true,me:{...me,r:expected.role}}),createService:async()=>({[method]:async x=>{calls++;assert.deepEqual(x,expected);return {ok:true};}})};
   assert.equal((await handle({...a,request:request({...body,uid:'row-1',role:'admin',token:'ignored'})})).status,200);
   assert.equal((await handle({...a,request:request({...body,uid:'other'})})).status,403);assert.equal(calls,1);
+ }
+});
+
+
+test('folder create rejects Write, Read and forged admin body before provider access; Admin still needs page and row grants',async()=>{
+ const route='/api/tasun/material/attachment/create-folder';
+ const req=request({uid:'row-1',path:'/example/material',name:'sub',role:'admin'});
+ for(const role of ['write','read']){
+  let called=0;const result=await handle({...args(),path:route,request:req,requireSession:async()=>({ok:true,me:{...me,r:role}}),createService:()=>{called++;throw Error('provider forbidden');}});
+  assert.equal(result.status,403);assert.equal(called,0);
+  if(role==='write')assert.equal(result.body.error,'FOLDER_CREATE_ADMIN_REQUIRED');
+ }
+ for(const denial of [{authorizeMaterial:async()=>false},{authorizeRow:async()=>false}]){
+  const r=await handle({...args(),...denial,path:route,request:request({uid:'row-1',path:'/example/material',name:'sub'}),requireSession:async()=>({ok:true,me:{...me,r:'admin'}}),createService:()=>{throw Error('provider forbidden');}});
+  assert.equal(r.status,403);
  }
 });

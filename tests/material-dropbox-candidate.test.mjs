@@ -70,13 +70,13 @@ test('stored-link verification derives actual name and rejects links outside pol
 test('create folder is one direct authorized child and never autorenames',async()=>{
  const c=createMaterialDropboxCandidate(settings);let calls=[];
  const fetchImpl=async(u,o)=>{const body=JSON.parse(o.body);calls.push([u,body]);if(u.endsWith('/get_metadata'))return response(folder(sub));assert.ok(u.endsWith('/files/create_folder_v2'));assert.deepEqual(body,{path:sub+'/new',autorename:false});return response({metadata:folder(sub+'/new')});};
- assert.deepEqual(await c.createFolder({role:'write',path:sub,name:'new',fetchImpl}),{ok:true,path:sub+'/new',name:'new'});
+ assert.deepEqual(await c.createFolder({role:'admin',path:sub,name:'new',fetchImpl}),{ok:true,path:sub+'/new',name:'new'});
  assert.equal(calls.length,2);
- for(const [role,path,name] of [['read',sub,'new'],['write','/example','new'],['write',sub,'../x'],['write',sub,'x/y'],['write',sub,'..'],['write',sub,''],['write',sub,'%2e']]){
+ for(const [role,path,name] of [['read',sub,'new'],['write',sub,'new'],['admin','/outside','new'],['admin',sub,'../x'],['admin',sub,'x/y'],['admin',sub,'..'],['admin',sub,''],['admin',sub,'%2e']]){
   assert.equal((await c.createFolder({role,path,name,fetchImpl})).ok,false);
  }
  assert.equal(calls.length,2);
- const bad=await c.createFolder({role:'write',path:sub,name:'new',fetchImpl:async(u)=>response(u.endsWith('/get_metadata')?folder(sub):{metadata:folder('/example/other')})});
+ const bad=await c.createFolder({role:'admin',path:sub,name:'new',fetchImpl:async(u)=>response(u.endsWith('/get_metadata')?folder(sub):{metadata:folder('/example/other')})});
  assert.equal(bad.ok,false);
 });
 

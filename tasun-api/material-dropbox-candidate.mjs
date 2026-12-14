@@ -87,6 +87,7 @@ async function listFolders({role,path,fetchImpl=workerFetch}){
 }
 // Create exactly one child inside the authorized root. Never overwrite or autorename.
 async function createFolder({role,path,name,fetchImpl=workerFetch}){
+ if(role!=='admin')return fail('FOLDER_CREATE_ADMIN_REQUIRED');
  if(!permittedFolder(role,path))return fail('FOLDER_FORBIDDEN');
  if(typeof name!=='string'||name.length>255||name.includes('/')||!validPath('/'+name)||!validPath(path+'/'+name))return fail('FOLDER_NAME_INVALID');
  const credential=await resolveOperationToken();

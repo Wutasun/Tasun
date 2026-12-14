@@ -8,11 +8,11 @@ function harness(){
  const folder='https://www.dropbox.com/scl/fo/example/folder?rlkey=test';
  const file='https://www.dropbox.com/scl/fi/example/test.pdf?rlkey=test';
  const target={value:'old attachment'},store=new Map(),nodes={'#formOverlay.open':{},'#attachmentFileInput':{value:'',click(){this.clicked=true;}},'#attachmentFlowHint':{appendChild(){}}};
- let role=true, owner='user',clipboard=file,opened=[],promptValue=folder,confirmed=true;
- const ctx=vm.createContext({URL,Uint8Array,btoa:s=>Buffer.from(s,"binary").toString("base64"),ATTACH_DRIVE_SETTING_KEY:'setting',ATTACH_DRIVE_TAB_NAME:'tab',attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner}),canEdit:()=>role,qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},navigator:{clipboard:{readText:async()=>clipboard}},window:{prompt:()=>promptValue,confirm:()=>confirmed,open:(url)=>{opened.push(url);return {focus(){}};}},document:{createElement:()=>({})}});
+ let role=true, admin=false, owner='user',clipboard=file,opened=[],promptValue=folder,confirmed=true;
+ const ctx=vm.createContext({URL,Uint8Array,btoa:s=>Buffer.from(s,"binary").toString("base64"),ATTACH_DRIVE_SETTING_KEY:'setting',ATTACH_DRIVE_TAB_NAME:'tab',attachmentFlow:null,state:{formMode:'edit',formUid:'row-1'},getCurrent:()=>({name:owner}),canEdit:()=>role,isAdmin:()=>admin,qs:k=>nodes[k],formFieldElR570:()=>target,toast(){},sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},navigator:{clipboard:{readText:async()=>clipboard}},window:{prompt:()=>promptValue,confirm:()=>confirmed,open:(url)=>{opened.push(url);return {focus(){}};}},document:{createElement:()=>({})}});
  const start=page.indexOf('    function dropboxAttachmentUrl('),end=page.indexOf('    function scheduleSync(',start);
  assert.ok(start>=0&&end>start);vm.runInContext(page.slice(start,end),ctx);
- return {ctx,target,folder,file,opened,nodes,role:v=>role=v,owner:v=>owner=v,clipboard:v=>clipboard=v,prompt:v=>promptValue=v,confirm:v=>confirmed=v};
+ return {ctx,target,folder,file,opened,nodes,role:v=>role=v,admin:v=>admin=v,owner:v=>owner=v,clipboard:v=>clipboard=v,prompt:v=>promptValue=v,confirm:v=>confirmed=v};
 }
 test('attachment workflow keeps folder configuration session scoped and fills only confirmed file URL',async()=>{
  const h=harness(),c=h.ctx;
@@ -179,7 +179,7 @@ test('attachment dialog has all numbered steps in one form and real UI uses the 
 });
 function wizardHarness(){
  const h=harness(),c=h.ctx;
- for(const id of ['attachStep1','attachStep2','attachStep3','attachStep4','attachWizardCancel','attachFolderUrl','attachLegacyFolder','attachSelectedName','attachFileLink','attachServerDirectory','attachManualLink','attachCurrentPath','attachFolderChoice','attachWizardStatus'])h.nodes['#'+id]={value:'',textContent:'',replaceChildren(){this.children=[];this.value='0';},appendChild(o){this.children.push(o);}};
+ for(const id of ['attachStep1','attachStep2','attachStep3','attachStep4','attachWizardCancel','attachFolderUrl','attachLegacyFolder','attachSelectedName','attachFileLink','attachServerDirectory','attachManualLink','attachCurrentPath','attachFolderChoice','attachWizardStatus','attachFolderActions','attachCreateFolderControls','attachNewFolderName','attachNewFolderBtn','attachRefreshFolderBtn'])h.nodes['#'+id]={value:'',textContent:'',replaceChildren(){this.children=[];this.value='0';},appendChild(o){this.children.push(o);}};
  h.nodes['#attachmentUploadDialog']={open:false,showModal(){this.open=true;},close(){this.open=false;}};
  c.materialCandidateJournalRead=()=>null;
  return h;
@@ -287,4 +287,45 @@ test('server attachment policy supersedes legacy client flag and is scoped to th
  c.state.materialAttachmentPolicy={owner:'user',enabled:false};
  assert.equal(c.materialCandidateRequested(),false);assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),false);
  h.owner('other');assert.equal(c.materialAttachmentPolicyPending(),true);
+});
+
+
+test('folder creation controls require Admin and authoritative capability; Write can refresh, browse and upload',async()=>{
+ for(const [admin,grant] of [[false,false],[false,true],[true,false],[true,true]]){
+  const h=wizardHarness(),c=h.ctx,root='/fixture/material',child=root+'/sub',calls=[];
+  h.admin(admin);c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
+  c.apiPost=async(path,body)=>{
+   const op=path.split('/').pop();calls.push(op);
+   if(op==='capability')return {ok:true,enabled:true,user:'user',uid:body.uid,canCreateFolder:grant};
+   if(op==='folders'){const at=body.path||root;return {ok:true,path:at,root,folders:at===root?[{path:child}]:[],maxBytes:100};}
+   if(op==='create-folder'){assert.equal(admin&&grant,true);assert.equal(body.name,'new');return {ok:true,path:root+'/new'};}
+   return {ok:true,url:h.file,audience:'no_one',folder:child};
+  };
+  await c.refreshMaterialCapability();c.openAttachmentWizard();
+  c.attachmentWizardFile({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}});
+  assert.equal(c.attachmentWizardOpenDropbox(),true);await new Promise(r=>setImmediate(r));
+  assert.equal(h.nodes['#attachCreateFolderControls'].hidden,!(admin&&grant));
+  assert.equal(h.nodes['#attachNewFolderBtn'].disabled,!(admin&&grant));
+  assert.equal(h.nodes['#attachFolderActions'].hidden,false);
+  h.nodes['#attachNewFolderName'].value='new';
+  if(admin&&grant){
+   // A demotion invalidates even a previously visible Admin control.
+   h.admin(false);assert.equal(c.attachmentWizardFolderAction(true),false);
+   assert.equal(calls.includes('create-folder'),false);
+   h.admin(true);c.attachmentWizardControls(c.attachmentWizard);
+   assert.equal(c.attachmentWizardFolderAction(true),true);await new Promise(r=>setImmediate(r));
+   assert.equal(calls.filter(x=>x==='create-folder').length,1);
+   assert.equal(h.nodes['#attachCurrentPath'].textContent,root+'/new');
+   c.closeAttachmentWizard(false);await new Promise(r=>setImmediate(r));
+  }else{
+   assert.equal(c.attachmentWizardFolderAction(true),false);
+   assert.equal(calls.includes('create-folder'),false);
+   assert.equal(c.attachmentWizardFolderAction(false),true);await new Promise(r=>setImmediate(r));
+   h.nodes['#attachFolderChoice'].value='1';assert.equal(c.attachmentWizardNavigate(),true);await new Promise(r=>setImmediate(r));
+   assert.equal(c.attachmentWizardChoose(),true);await new Promise(r=>setImmediate(r));
+   assert.equal(await c.attachmentWizardConfirm(),true);
+   assert.equal(calls.filter(x=>x==='upload').length,1);
+   assert.equal(calls.includes('create-folder'),false);
+  }
+ }
 });

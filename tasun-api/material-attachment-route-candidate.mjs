@@ -22,6 +22,8 @@ export async function handleMaterialAttachmentCandidate({request,path,env,requir
   if(session?.ok!==true||!me||!me.u)return fail(401,'UNAUTH');
   if(!['admin','write'].includes(me.r)||!Number.isFinite(me.exp)||me.exp<=Date.now()||!(me.source===undefined||me.source==='cookie'))return fail(403,'FORBIDDEN');
   if(await authorizeMaterial(me)!==true)return fail(403,'FORBIDDEN');
+  // Only a freshly authenticated Admin may create folders; ignore client roles.
+  if(operations[path]==='createFolder'&&me.r!=='admin')return fail(403,'FOLDER_CREATE_ADMIN_REQUIRED');
   if(!request.body)return fail(400,'BAD_INPUT');
   const rowAllowed=async uid=>typeof authorizeRow==='function'&&typeof uid==='string'&&!!uid&&uid.length<=256&&await authorizeRow(me,uid)===true;
   if(path==='/api/tasun/material/attachment/upload'&&request.headers.get('Content-Type')==='application/octet-stream'){
@@ -55,7 +57,7 @@ export async function handleMaterialAttachmentCandidate({request,path,env,requir
   const op=operations[path];
   if(!await rowAllowed(body.uid))return fail(403,'ATTACHMENT_FORBIDDEN');
   if(op==='capability'){
-   return {status:200,body:{ok:true,enabled:true,user:me.u,uid:body.uid}};
+   return {status:200,body:{ok:true,enabled:true,user:me.u,uid:body.uid,canCreateFolder:me.r==='admin'}};
   }
   const service=await createService(me);
   const args=op==='listFolders'?{role:me.r,path:body.path}:op==='createFolder'?{role:me.r,path:body.path,name:body.name}:op==='inspectDirectoryFile'?{role:me.r,folder:body.folder,name:body.name}:op==='verifyDirectoryLink'?{role:me.r,url:body.url,name:body.name,folder:body.folder}:{role:me.r,folder:body.folder,name:body.name,base64:body.base64};
