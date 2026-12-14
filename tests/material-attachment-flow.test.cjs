@@ -202,3 +202,37 @@ test('staging folder controls display stable trailing step numbers without chang
  c.labelMaterialQaSteps(false);
  assert.deepEqual(['#openAttachBtn','#confirmAttachBtn','#formSaveBtn'].map(id=>h.nodes[id].textContent),['附件上傳','確認','儲存']);
 });
+
+test('attachment modal stays until explicit button, ignores Escape, mouse departure and blur',async()=>{
+ const h=harness(),c=h.ctx,buttons=[];let dialog,closed=0;
+ function element(tag){
+  const e={style:{},events:{},children:[],setAttribute(){},appendChild(child){this.children.push(child);if(child.type==='button')buttons.push(child);},addEventListener(name,fn){this.events[name]=fn;},showModal(){},close(){closed++;this.events.close();},remove(){}};
+  if(tag==='dialog')dialog=e;return e;
+ }
+ c.document={body:{appendChild(){}},createElement:element};
+ let settled=false;
+ const result=c.materialAttachmentDialog('上傳附件 3','name and path','確定上傳 3','取消').then(v=>{settled=true;return v;});
+ let prevented=false;dialog.events.cancel({preventDefault(){prevented=true;}});
+ assert.equal(prevented,true);
+ for(const event of ['mouseleave','mouseout','blur','click'])dialog.events[event]?.({});
+ await Promise.resolve();assert.equal(settled,false);assert.equal(closed,0);
+ assert.deepEqual(buttons.map(b=>b.textContent),['取消','確定上傳 3']);
+ buttons[1].events.click();assert.equal(await result,true);assert.equal(closed,1);
+ buttons.length=0;
+ const cancel=c.materialAttachmentDialog('上傳附件 3','name and path','確定上傳 3','取消');
+ buttons[0].events.click();assert.equal(await cancel,false);
+ buttons.length=0;
+ const notice=c.materialAttachmentDialog('上傳結果未確認','請勿重複上傳','關閉');
+ assert.deepEqual(buttons.map(b=>b.textContent),['關閉']);
+ buttons[0].events.click();assert.equal(await notice,true);
+});
+test('directory upload does not send bytes until explicit confirmation, and cancellation preserves attachment',async()=>{
+ const h=harness(),c=h.ctx;c.materialAttachmentDirectoryCandidateEnabled=()=>true;h.prompt('0');
+ let decide,shown,uploads=0;const ready=new Promise(r=>shown=r);
+ c.materialAttachmentDialog=(title)=>{assert.equal(title,'上傳附件 3');shown();return new Promise(r=>decide=r);};
+ c.apiPost=async(path)=>{if(path.endsWith('/folders'))return {ok:true,root:'/example',path:'/example',folders:[],maxBytes:100};uploads++;return {ok:false};};
+ c.startAttachmentSelection();
+ const pending=c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}});
+ await ready;assert.equal(uploads,0);decide(false);
+ assert.equal(await pending,false);assert.equal(uploads,0);assert.equal(h.target.value,'old attachment');
+});
