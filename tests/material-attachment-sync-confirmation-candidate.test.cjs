@@ -1,11 +1,11 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const html=fs.readFileSync(require('node:path').join(__dirname,'../捷運汐止東湖線-材料查驗管控表.html'),'utf8');
-const begin=html.indexOf('    function materialCandidateAttachmentEchoMatches('),end=html.indexOf('    async function manualCloudRoundtrip(',begin);
+const begin=html.indexOf('    function applyMaterialAttachmentPolicy('),end=html.indexOf('    async function manualCloudRoundtrip(',begin);
 function fixture({enabled=true,merge,read,store=new Map(),owner='actor',approve=true,idbOk=true}={}){
  const row={uid:'row-1','附件':'new-link',deleted:false};
  const calls=[],bodies=[],badges=[],state={rows:[row],cloudConfirmed:false,lastSyncAt:0,syncing:false};
- const context=vm.createContext({state,Map,Set,Array,qs:()=>null,window:{confirm:()=>approve},attachmentOwner:()=>owner,localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},materialCandidateRequested:()=>enabled,canEdit:()=>true,
+ const context=vm.createContext({state,Map,Set,Array,qs:()=>null,window:{confirm:()=>approve,__TASUN_MATERIAL_ATTACHMENT_ENABLED__:enabled},attachmentOwner:()=>owner,localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},materialCandidateRequested:()=>enabled,canEdit:()=>true,
   dedupeRows:rows=>rows,dedupeTombstonesR576:rows=>rows,deletedRows:()=>[],saveLocal(rows){state.rows=rows;state.allRows=rows;},mergeIncoming(){},
   storageRows:()=>state.rows,idbSave:async()=>idbOk,idbRows:async()=>state.rows,
   filteredRows:()=>[],refreshOptions(){},renderRows(){},toast(){},n:x=>String(x||''),now:()=>123,
