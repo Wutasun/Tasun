@@ -292,6 +292,7 @@ export default {
           const bindings = createMaterialAttachmentBindings({request, env, requireFreshSession:()=>requireSession(request,env,{allowAccessHeader:false})});
           if (!bindings) return json({ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'},503,cors);
           if (!await bindings.authorizeMaterial(me)) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
+          attachmentGuard.base = payload.attachmentBase;
           attachmentGuard.authorize = () => bindings.authorizeMaterial(me);
           attachmentGuard.captureWriteAuthority = () => bindings.captureWriteAuthority(me);
           attachmentGuard.verify = url => bindings.createService(me).verifyStoredLink({role:me.r,url});
@@ -937,6 +938,10 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   `).bind(MATERIAL_RESOURCE_KEY).all();
   const storedRows = (rs.results || []).map(hydrateRow);
   const storedByUid = new Map(storedRows.map(row => [String(row.uid), row]));
+  if(attachmentGuard){
+    const {validateMaterialAttachmentBase} = await import('./material-attachment-merge-candidate.mjs');
+    validateMaterialAttachmentBase({incomingRows,storedByUid,base:attachmentGuard.base});
+  }
   // Keep merge candidates separate from the D1 snapshot so number repairs can
   // still compare against the original stored value when deciding what to write.
   const candidates = new Map(storedRows.map(row => [String(row.uid), { ...row }]));

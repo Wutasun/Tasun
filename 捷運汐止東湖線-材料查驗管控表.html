@@ -935,6 +935,7 @@
       if(!canEdit()){ toast("目前權限不可新增／編輯。"); return; }
       attachmentFlow=null;materialAttachmentVerified=null;materialCapabilityGrant=null;
       state.formMode=row ? "edit" : "add"; state.formUid=row ? row.uid : "";
+      state.candidateFormBase=materialCandidateRequested()&&row?{uid:row.uid,updatedAt:row.updatedAt,rev:row.rev,previousAttachment:row["附件"]??""}:null;
       buildForm(); refreshOptions();
       qs("#formTitle").textContent=row ? "編輯查驗管控資料" : "新增查驗管控資料";
       setFormData(row || {});
@@ -951,7 +952,7 @@
     }
     function saveForm(){
       if(!canEdit()) return;
-      if(materialCandidateRequested()&&state.syncing){toast("目前正在同步，請完成後再儲存。");return false;}
+      if(materialCandidateRequested()&&(state.syncing||materialCandidateJournalRead()!==null)){toast("附件同步尚未確認，請先下載確認；勿重複上傳。");return false;}
       var data=formData(), t=now(), rows=state.rows.slice();
       if(!materialAttachmentSaveAllowed(data["附件"])){toast("附件尚未完成驗證，請先確認附件再儲存。");return false;}
       if(n(data["進料數量"]) && (!isFinite(Number(data["進料數量"])) || Number(data["進料數量"])<0)){ toast("進料數量請輸入 0 或以上的數值。"); var quantityInput=formFieldElR570("進料數量"); if(quantityInput) quantityInput.focus(); return false; }
@@ -971,6 +972,12 @@
         rows=rows.map(function(r){ if(r.uid===state.formUid){ found=true; return normRow(Object.assign({}, r, data, { updatedAt:t, rev:t, deleted:false })); } return r; });
       }
       if(!found) rows.push(normRow(Object.assign({}, data, { uid:uuid(), updatedAt:t, rev:t, deleted:false })));
+      if(materialCandidateRequested()&&state.candidateFormBase&&data["附件"]!==state.candidateFormBase.previousAttachment){
+        var base=state.candidateFormBase,current=rowByUid(base.uid),next=rows.find(function(r){return r.uid===base.uid;});
+        if(!found||!current||current.updatedAt!==base.updatedAt||current.rev!==base.rev||(current["附件"]??"")!==base.previousAttachment||!next||!materialCandidateJournalPrepare(base,next)){
+          toast("原附件版本已變更或無法保存待確認紀錄，請勿覆寫；先下載確認。");return false;
+        }
+      }
       saveLocal(rows.concat(deletedRows()));
       refreshOptions(); renderRows(state.rows,"save");
       closeOverlay("#formOverlay");
@@ -994,6 +1001,7 @@
     function updateDeleteBar(){ var bar=qs("#deleteBar"); if(!bar) return; var on=state.deletePickMode; bar.classList.toggle("open",on); qs("#deleteBarMsg").textContent="已選取 "+state.deleteUids.length+" 筆，按確認後刪除並同步雲端。"; }
     function deleteSelected(){
       if(!canEdit()) return;
+      if(materialCandidateRequested()&&materialCandidateJournalRead()!==null){toast("附件同步尚未確認，請先下載確認。");return false;}
       if(!state.deleteUids.length){ toast("請先選取要刪除的資料列。"); return; }
       if(!confirm("確定刪除選取的 "+state.deleteUids.length+" 筆資料？")) return;
       var t=now(), tombs=[];
@@ -1058,17 +1066,72 @@
           (actual["附件"]??"")===(r["附件"]??"");
       });
     }
+    // One unresolved attachment write per actor. No credentials are persisted.
+    // A reopened tab can only reconcile against the server; never replay a write.
+    function materialCandidateJournalKey(){
+      var owner=attachmentOwner();
+      return owner&&owner!=="—"&&owner!=="-"?"tasun_material_pending_attachment_v1:"+RESOURCE_KEY+":"+encodeURIComponent(owner):"";
+    }
+    function materialCandidateJournalRead(){
+      try{
+        var key=materialCandidateJournalKey();if(!key)return false;
+        var raw=localStorage.getItem(key);if(raw===null)return null;
+        var j=JSON.parse(raw);
+        if(!j||j.owner!==attachmentOwner()||!j.base||typeof j.base.uid!=="string"||!j.base.uid||
+          !Number.isSafeInteger(j.base.updatedAt)||!Number.isSafeInteger(j.base.rev)||
+          typeof j.base.previousAttachment!=="string"||typeof j.base.nextAttachment!=="string"||
+          j.base.previousAttachment===j.base.nextAttachment||
+          !Number.isSafeInteger(j.updatedAt)||!Number.isSafeInteger(j.rev)||
+          !["prepared","sent"].includes(j.phase))return false;
+        return j;
+      }catch(_e){return false;}
+    }
+    function materialCandidateJournalStore(j){
+      try{
+        var key=materialCandidateJournalKey(),raw=JSON.stringify(j);
+        if(!key||j.owner!==attachmentOwner())return false;
+        localStorage.setItem(key,raw);return localStorage.getItem(key)===raw;
+      }catch(_e){return false;}
+    }
+    function materialCandidateJournalPrepare(base,next){
+      if(materialCandidateJournalRead()!==null||!next||next.uid!==base.uid||!Number.isSafeInteger(next.updatedAt)||!Number.isSafeInteger(next.rev)||typeof next["附件"]!=="string")return false;
+      var j={owner:attachmentOwner(),base:{uid:base.uid,updatedAt:base.updatedAt,rev:base.rev,previousAttachment:base.previousAttachment,nextAttachment:next["附件"]},updatedAt:next.updatedAt,rev:next.rev,phase:"prepared"};
+      if(!materialCandidateJournalStore(j))return false;
+      state.candidatePreparedAttempt=JSON.stringify(j);return true;
+    }
+    function materialCandidateJournalClear(j){
+      try{
+        var key=materialCandidateJournalKey();
+        if(!key||JSON.stringify(materialCandidateJournalRead())!==JSON.stringify(j))return false;
+        localStorage.removeItem(key);return localStorage.getItem(key)===null;
+      }catch(_e){return false;}
+    }
+    function materialCandidateJournalMatches(j,rows){
+      if(!j||j.phase!=="sent"||!Array.isArray(rows))return false;
+      var hits=rows.filter(function(r){return r&&r.uid===j.base.uid;});
+      if(hits.length!==1)return false;
+      var r=hits[0];
+      return !r.deleted&&r["附件"]===j.base.nextAttachment&&Number.isSafeInteger(r.updatedAt)&&Number.isSafeInteger(r.rev)&&
+        (r.updatedAt>j.updatedAt||(r.updatedAt===j.updatedAt&&r.rev>=j.rev));
+    }
     function materialCandidateSyncUnconfirmed(){
       state.cloudConfirmed=false;setBadge("#cloudText","未確認","warn");return false;
     }
     async function cloudPull(reason){
       setBadge("#cloudText","連線中","warn");
+      var candidateActor=materialCandidateRequested()?attachmentOwner():null;
       var js=await apiPost("/api/tasun/read",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,reason:reason||"pull"});
+      if(candidateActor!==null&&candidateActor!==attachmentOwner())return materialCandidateSyncUnconfirmed();
       if(js && js.ok && Array.isArray(js.rows)){
         if(Number(js.nextItemNumber)>0) state.nextItemNo=Number(js.nextItemNumber);
         mergeIncoming(state.rows.concat(deletedRows()), js.rows);
         var candidate=materialCandidateRequested();
+        var pending=candidate?materialCandidateJournalRead():null;
         var verified=!candidate||(!state.candidatePushUnconfirmed&&(!state.candidateAttachmentReadback||materialCandidateAttachmentEchoMatches(state.candidateAttachmentReadback,js.rows)));
+        if(candidate&&pending!==null){
+          verified=!!pending&&materialCandidateJournalMatches(pending,js.rows)&&materialCandidateJournalClear(pending);
+          if(verified)state.candidatePushUnconfirmed=false;
+        }
         if(candidate&&verified)state.candidateAttachmentReadback=null;
         if(candidate&&!verified)state.candidatePushUnconfirmed=true;
         state.cloudConfirmed=verified;
@@ -1083,20 +1146,33 @@
       if(!canEdit()) return false;
       var payloadRows=dedupeRows(state.rows.concat(deletedRows()), true);
       var payloadTombs=dedupeTombstonesR576(deletedRows());
-      var candidate=materialCandidateRequested();
+      var candidate=materialCandidateRequested(),pending=candidate?materialCandidateJournalRead():null;
+      var candidateActor=candidate?attachmentOwner():null;
+      if(candidate&&pending!==null){
+        // Only the current form save may send its prepared attempt, exactly once.
+        if(!pending||pending.phase!=="prepared"||reason!=="form-save"||state.candidatePreparedAttempt!==JSON.stringify(pending)){
+          toast("附件有未確認紀錄，請下載確認，不自動重送。");return materialCandidateSyncUnconfirmed();
+        }
+        payloadRows=payloadRows.filter(function(r){return r&&r.uid===pending.base.uid&&!r.deleted;});
+        if(payloadRows.length!==1||payloadRows[0]["附件"]!==pending.base.nextAttachment||payloadRows[0].updatedAt!==pending.updatedAt||payloadRows[0].rev!==pending.rev)return materialCandidateSyncUnconfirmed();
+        pending.phase="sent";state.candidatePreparedAttempt=null;
+        if(!materialCandidateJournalStore(pending))return materialCandidateSyncUnconfirmed();
+        payloadTombs=[];
+      }
       if(candidate){
         state.candidatePushUnconfirmed=true;
         // Capture scalar values; later local mutation must not alter the expected result.
         state.candidateAttachmentReadback=payloadRows.filter(function(r){return r&&!r.deleted;}).map(function(r){return {uid:r.uid,"附件":r["附件"]??""};});
         materialCandidateSyncUnconfirmed();
       }
-      var js=await apiPost("/api/tasun/merge",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,payload:{rows:payloadRows,db:payloadRows,deletedRows:payloadTombs,tombstones:payloadTombs},reason:reason||"merge"});
+      var js=await apiPost("/api/tasun/merge",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,payload:{rows:payloadRows,db:payloadRows,deletedRows:payloadTombs,tombstones:payloadTombs,...(pending?{attachmentBase:pending.base}:{})},reason:reason||"merge"});
+      if(candidateActor!==null&&candidateActor!==attachmentOwner())return materialCandidateSyncUnconfirmed();
       if(js && js.ok){
         if(candidate&&!materialCandidateAttachmentEchoMatches(state.candidateAttachmentReadback,js.rows)){
           toast("附件寫入結果尚未確認，請勿重複上傳。");return materialCandidateSyncUnconfirmed();
         }
         if(Number(js.nextItemNumber)>0) state.nextItemNo=Number(js.nextItemNumber);
-        if(Array.isArray(js.rows)) mergeIncoming(payloadRows, js.rows);
+        if(Array.isArray(js.rows)) mergeIncoming(pending?state.rows.concat(deletedRows()):payloadRows, js.rows);
         if(candidate){
           // A merge echo is not the independent readback. Do not show synced yet.
           state.candidatePushUnconfirmed=false;
@@ -1280,6 +1356,7 @@
     }
     async function uploadExcelFile(file){
       if(!canEdit()){ toast("目前權限不可上傳 Excel。"); return false; }
+      if(materialCandidateRequested()&&materialCandidateJournalRead()!==null){toast("附件同步尚未確認，請先下載確認。");return false;}
       if(state.syncing){ toast("已有同步作業進行中，請稍後再試。"); return false; }
       state.syncing=true;
       try{

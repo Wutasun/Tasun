@@ -5,6 +5,23 @@
 function deny(code,status){
  const error=new Error(code);error.code=code;error.status=status;throw error;
 }
+// A changed existing attachment needs the version observed before editing.
+// Client timestamps never prove which server version was edited.
+export function validateMaterialAttachmentBase({incomingRows,storedByUid,base}={}){
+ if(!Array.isArray(incomingRows)||!(storedByUid instanceof Map))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
+ if(base!==undefined&&base!==null){
+  if(!base||typeof base.uid!=='string'||!base.uid||!Number.isSafeInteger(base.updatedAt)||!Number.isSafeInteger(base.rev)||typeof base.previousAttachment!=='string'||typeof base.nextAttachment!=='string'||base.previousAttachment===base.nextAttachment||incomingRows.length!==1)deny('ATTACHMENT_BASE_REQUIRED',409);
+  const row=incomingRows[0],old=storedByUid.get(base.uid);
+  if(!row||row.uid!==base.uid||row.deleted||!old||old.deleted||old.updatedAt!==base.updatedAt||old.rev!==base.rev||(old['附件']??'')!==base.previousAttachment||row['附件']!==base.nextAttachment||!Number.isSafeInteger(row.updatedAt)||!Number.isSafeInteger(row.rev)||!(row.updatedAt>old.updatedAt||(row.updatedAt===old.updatedAt&&row.rev>old.rev)))deny('ATTACHMENT_BASE_CONFLICT',409);
+ }
+ for(const row of incomingRows){
+  const old=storedByUid.get(row.uid);
+  if(old&&(row.updatedAt<old.updatedAt||(row.updatedAt===old.updatedAt&&row.rev<old.rev)))continue;
+  const next=row['附件']??old?.['附件']??'',previous=old?.['附件']??'';
+  if(next===previous&&!(old?.deleted&&!row.deleted&&next))continue;
+  if(!base||base.uid!==row.uid)deny('ATTACHMENT_BASE_REQUIRED',409);
+ }
+}
 export async function validateMaterialAttachmentMerge({enabled,candidates,storedByUid,authorize,verify}={}){
  if(enabled!==true)return;
  if(typeof authorize!=='function'||typeof verify!=='function'||!Array.isArray(candidates)||!(storedByUid instanceof Map))deny('ATTACHMENT_POLICY_UNAVAILABLE',503);

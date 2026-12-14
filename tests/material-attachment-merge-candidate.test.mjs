@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {validateMaterialAttachmentMerge as validate,writeMaterialAttachmentCandidateRow as rawWrite,writeMaterialAttachmentCandidateBatch as rawBatch} from '../tasun-api/material-attachment-merge-candidate.mjs';
+import {validateMaterialAttachmentBase as validateBase,validateMaterialAttachmentMerge as validate,writeMaterialAttachmentCandidateRow as rawWrite,writeMaterialAttachmentCandidateBatch as rawBatch} from '../tasun-api/material-attachment-merge-candidate.mjs';
 const row=(uid,url,deleted=false)=>({uid,'附件':url,deleted});
 const old=row('1','legacy');
 const args=(rows)=>({enabled:true,candidates:rows,storedByUid:new Map([['1',old]]),authorize:async()=>true,verify:async url=>({ok:true,url,audience:'no_one',folder:'/example'})});
@@ -150,4 +150,18 @@ test('worker uses fresh authority snapshot in transactional write and canonical 
  const m=readFileSync(new URL('../tasun-api/material-attachment-merge-candidate.mjs',import.meta.url),'utf8');
  assert.equal(m.match(/const authorityNameSQL='([^']+)'/)[1],w.match(/const USERNAME_SQL = '([^']+)'/)[1]);
  assert.match(w,/const authority = await attachmentGuard\.captureWriteAuthority\(\);[\s\S]*?writeMaterialAttachmentCandidateBatch\(\{[^}]*authority \}\)/);
+});
+
+test('candidate attachment change requires exact prior server version before accepting a newer timestamp',()=>{
+ const previous={uid:'1','附件':'old',updatedAt:5,rev:6,deleted:false},next={uid:'1','附件':'new',updatedAt:100,rev:100,deleted:false};
+ const storedByUid=new Map([['1',previous]]),base={uid:'1',updatedAt:5,rev:6,previousAttachment:'old',nextAttachment:'new'};
+ assert.doesNotThrow(()=>validateBase({incomingRows:[next],storedByUid,base}));
+ assert.throws(()=>validateBase({incomingRows:[next],storedByUid}),{code:'ATTACHMENT_BASE_REQUIRED'});
+ for(const changed of [{...previous,updatedAt:6},{...previous,rev:7},{...previous,'附件':'other'},{...previous,deleted:true}]){
+  assert.throws(()=>validateBase({incomingRows:[next],storedByUid:new Map([['1',changed]]),base}),{code:'ATTACHMENT_BASE_CONFLICT'});
+ }
+ assert.throws(()=>validateBase({incomingRows:[next,{uid:'2','附件':''}],storedByUid,base}),{code:'ATTACHMENT_BASE_REQUIRED'});
+ assert.throws(()=>validateBase({incomingRows:[{...next,'附件':''}],storedByUid}),{code:'ATTACHMENT_BASE_REQUIRED'});
+ assert.doesNotThrow(()=>validateBase({incomingRows:[{...next,'附件':'old'}],storedByUid}));
+ assert.throws(()=>validateBase({incomingRows:[{uid:'2','附件':'new',updatedAt:100,rev:100}],storedByUid}),{code:'ATTACHMENT_BASE_REQUIRED'});
 });
