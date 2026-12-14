@@ -19,7 +19,7 @@ concurrency:
 jobs:
   deploy-staging:
     name: Deploy tasun-worker-staging
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Verify dispatch approval and exact branch
@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
           case "$GITHUB_REF" in
-            refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203) ;;
+            refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203|refs/heads/fix/material-dropbox-stage-d-20261214) ;;
             *) echo "::error::Selected branch is not authorized for Staging deployment."; exit 1 ;;
           esac
           if [[ "$CONFIRM_STAGING" != "true" ]]; then
@@ -61,6 +61,33 @@ jobs:
             echo "::error::Repository variable CLOUDFLARE_ACCOUNT_ID is missing."
             exit 1
           fi
+
+      - name: Verify reviewed QA scope and enforce runtime D1 gate
+        if: ${{ github.ref == 'refs/heads/fix/material-dropbox-stage-d-20261214' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          config = tomllib.loads(Path("tasun-api/wrangler.staging.toml").read_text())
+          assert config["name"] == "tasun-worker-staging"
+          db = config["d1_databases"]
+          assert len(db) == 1 and db[0]["binding"] == "DB" and db[0]["database_id"] == "ca30bb1d-314a-44e3-b889-08b30a0eba27"
+          v = config["vars"]
+          assert v["TASUN_MATERIAL_ATTACHMENT_ORIGIN"] == "https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev"
+          assert v["TASUN_MATERIAL_QA_USERS"] == "g3_crosspc_qa_write_261109"
+          assert v["TASUN_MATERIAL_QA_ROW_UIDS"] == "ic-mxhqylby-ev2w7g1d"
+          assert v["TASUN_MATERIAL_ATTACHMENT_ENABLED"] == v["TASUN_C_QA_ENABLED"] == v["TASUN_D2_OAUTH_ENABLED"] == "1"
+          assert v["TASUN_ALLOW_BROWSER_SESSION_BRIDGE"] == "0"
+          assert v["TASUN_STAGE_D_ENABLED"] == "1"
+          assert v["TASUN_STAGE_D_SECOND_QA_USER"] == "g3_crosspsc_qa_write_261109"
+          # Dashboard SELECT evidence reviewed 2026-12-13. This is a static
+          # configuration check, not a live D1 claim. Runtime requires a fresh
+          # authenticated binding check before any candidate attachment operation.
+          print("Verified reviewed Staging configuration; live D1 scope is enforced at runtime.")
+          PY
+          node --test tests/material-attachment-stage-d.test.mjs tests/material-attachment-route-candidate.test.mjs tests/material-attachment-merge-candidate.test.mjs
 
       - name: Deploy using the Staging configuration
         uses: cloudflare/wrangler-action@v4

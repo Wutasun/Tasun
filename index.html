@@ -33,6 +33,40 @@
   var INDEX_VERIFIED_AT_KEY = "tasunIndexLoginVerifiedAt_v1";
   var INDEX_VERIFIED_USER_KEY = "tasunIndexLoginVerifiedUser_v1";
   var DIRECT_FORCE_KEY = "tasun_force_login_for_direct_open_r458";
+  var RETURN_LOOP_KEY = "tasun_direct_return_attempt_v1", RETURN_LOOP_MS = 120000;
+  var returnLoopStopped = false;
+  function returnTargetKey(target){
+    try{
+      var u=new URL(target,location.href),p=decodeURIComponent(u.pathname).replace(/\.html$/i,"");
+      return u.origin+p;
+    }catch(_e){return "";}
+  }
+  function stopRepeatedReturn(){
+    if(!forceLoginRequested())return;
+    var target=storedTarget(),key=returnTargetKey(target),attempt;
+    try{attempt=parse(sessionStorage.getItem(RETURN_LOOP_KEY)||"");}catch(_e){}
+    var age=attempt?Date.now()-Number(attempt.at):Infinity;
+    if(!key||!attempt||attempt.target!==key||age<0||age>RETURN_LOOP_MS)return;
+    returnLoopStopped=true;
+  }
+  function clearStoppedReturn(){
+    if(!returnLoopStopped)return;
+    clearTargets();
+    try{sessionStorage.removeItem(RETURN_LOOP_KEY);}catch(_e){}
+    try{
+      var u=new URL(location.href);
+      ["next","_login","_auth","_forceLogin","_"].forEach(function(k){u.searchParams.delete(k);});
+      history.replaceState(null,"",u.toString());
+    }catch(_e){}
+    window.__TASUN_LOGIN_RETURN_STOPPED__="REPEATED_DIRECT_RETURN";
+    // No authentication bypass. Keep the existing login screen and let the user
+    // authenticate normally, then choose an authorized entry from the homepage.
+    try{setTimeout(function(){
+      var msg="已停止重複登入跳轉。請登入首頁後從功能入口進入；若仍失敗，請回報 REPEATED_DIRECT_RETURN。";
+      try{var el=document.getElementById("loginError");if(el)el.textContent=msg;}catch(_e){}
+      try{if(typeof window.alert==="function")window.alert(msg);}catch(_e){}
+    },0);}catch(_e){}
+  }
   function norm(v){ return v===undefined || v===null ? "" : String(v).trim(); }
   function parse(v){ try{ return JSON.parse(v); }catch(_e){ return null; } }
   function sameOriginTarget(raw){
@@ -115,11 +149,20 @@
     try{ sessionStorage.setItem(INDEX_VERIFIED_AT_KEY, String(Date.now())); }catch(_e){}
     try{ sessionStorage.setItem(INDEX_VERIFIED_USER_KEY, user); }catch(_e){}
   }
+  stopRepeatedReturn();
   clearAuthForForcedDirectLogin();
+  clearStoppedReturn();
   window.__TASUN_CONSUME_PENDING_DIRECT_TARGET_R458__ = window.__TASUN_CONSUME_PENDING_DIRECT_TARGET_R456__ = window.__TASUN_CONSUME_PENDING_DIRECT_TARGET_R455__ = function(){
-    if(!hasSession()) return false;
+    if(returnLoopStopped||!hasSession()) return false;
     var target = storedTarget();
     if(!target) return false;
+    {
+      try{sessionStorage.setItem(RETURN_LOOP_KEY,JSON.stringify({target:returnTargetKey(target),at:Date.now()}));}
+      catch(_e){
+        // If the tab cannot retain an attempt marker, do not automatically redirect.
+        returnLoopStopped=true;clearStoppedReturn();return false;
+      }
+    }
     markTargetVerified(target);
     clearTargets();
     try{ location.href = target; return true; }catch(_e){ return false; }
@@ -2655,11 +2698,18 @@ body:not(.locked) #loginOverlay{display:none!important;}
             headers:{ 'accept':'application/json' },
             ...(controller ? { signal:controller.signal } : {})
           });
-          const json = await res.json().catch(()=>null);
+          const json = await res.json().catch(error=>{
+            // An aborted response body is a timeout, not malformed JSON.
+            if(controller && controller.signal.aborted) throw error;
+            return null;
+          });
           return { ok:res.ok, status:res.status, json };
         }catch(err){
           if(controller && controller.signal.aborted){
-            throw new Error('權責表清單讀取逾時');
+            const error = new Error('權責表清單讀取逾時');
+            error.authTableRetryable = true;
+            error.authTableTimeout = true;
+            throw error;
           }
           throw err;
         }finally{
@@ -2769,6 +2819,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
       }
       async function fetchAuthTableSnapshotWithRetry(fetchSnapshot){
         let lastError = null;
+        let timeouts = 0;
         for(let attempt = 0; attempt <= AUTH_TABLE_SYNC_RETRY_DELAYS_MS.length; attempt++){
           try{
             const result = await fetchSnapshot();
@@ -2781,6 +2832,9 @@ body:not(.locked) #loginOverlay{display:none!important;}
             return result;
           }catch(error){
             lastError = error;
+            // At most one retry after a 30-second timeout; do not exhaust all
+            // network/5xx retries with repeated long waits.
+            if(error && error.authTableTimeout && ++timeouts >= 2) throw error;
             if(!isRetryableAuthTableFetchError(error) || attempt >= AUTH_TABLE_SYNC_RETRY_DELAYS_MS.length) throw error;
             await new Promise(resolve => setTimeout(resolve, AUTH_TABLE_SYNC_RETRY_DELAYS_MS[attempt]));
           }
@@ -2831,7 +2885,8 @@ body:not(.locked) #loginOverlay{display:none!important;}
             if(CURRENT_USER) refreshButtonsForCurrentUser();
             authTableSyncError = String(e && e.message || e || '權責表讀取失敗');
             console.warn('auth authority roster sync failed', e);
-            if(isRetryableAuthTableFetchError(e)) scheduleAuthTableRecoveryRetry();
+            // A terminal timeout already exhausted its bounded retry budget.
+            if(isRetryableAuthTableFetchError(e) && !e.authTableTimeout) scheduleAuthTableRecoveryRetry();
             return false;
           }finally{
             authTableSyncPromise = null;
@@ -3869,7 +3924,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
         if(loginSub) loginSub.textContent = msg || '';
         if(loginError) loginError.textContent = '';
         if(passwordInput) passwordInput.value = '';
-          try{ setTimeout(function(){ if(window.__TASUN_CONSUME_PENDING_DIRECT_TARGET_R456__) window.__TASUN_CONSUME_PENDING_DIRECT_TARGET_R456__(); }, 120); }catch(_e){}
+          // A forced logout must never schedule a return to a protected target.
         if(userInfo){ userInfo.textContent = '目前使用者：未登入'; userInfo.setAttribute('data-text', '目前使用者：未登入'); }
         populateUserSelect();
         resetButtonsForLogout();
