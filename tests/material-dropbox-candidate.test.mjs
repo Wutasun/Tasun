@@ -140,3 +140,37 @@ test('explicit unrestricted file type policy supports binary and extensionless f
  const restricted=createMaterialDropboxCandidate(settings);
  assert.equal((await restricted.uploadDirectoryFile({role:'write',folder:sub,name:'file.xlsx',base64:'QUI=',fetchImpl:async()=>{throw Error('must not contact provider');}})).ok,false);
 });
+
+test('50 MB binary transfer streams bytes, verifies exact size, and never overwrites',async()=>{
+ const size=50_000_000,chunkSize=1_000_000;
+ let sent=0,read=0,uploadCalls=0;
+ const makeFixedLengthStream=expected=>{
+  let n=0;
+  return new TransformStream({transform(chunk,controller){n+=chunk.byteLength;if(n>expected)throw Error('overflow');controller.enqueue(chunk);},flush(){if(n!==expected)throw Error('short');}});
+ };
+ const c=createMaterialDropboxCandidate({...settings,allowedExtensions:'*',maxBytes:size,makeFixedLengthStream});
+ const stream=new ReadableStream({pull(controller){if(sent===size)return controller.close();const chunk=new Uint8Array(Math.min(chunkSize,size-sent));sent+=chunk.length;controller.enqueue(chunk);}});
+ const actual={...file(sub),size};
+ const shared={...link(sub),size};
+ const fetchImpl=async(u,o)=>{
+  if(u.endsWith('/files/upload')){
+   uploadCalls++;assert.equal(JSON.parse(o.headers['Dropbox-API-Arg']).mode,'add');
+   for await(const chunk of o.body)read+=chunk.byteLength;
+   return response(actual);
+  }
+  if(u.endsWith('/create_shared_link_with_settings')||u.endsWith('/get_shared_link_metadata'))return response(shared);
+  return response(JSON.parse(o.body).path===sub?folder(sub):actual);
+ };
+ assert.equal((await c.uploadDirectoryFile({role:'write',folder:sub,name,stream,size,fetchImpl})).ok,true);
+ assert.equal(read,size);assert.equal(uploadCalls,1);
+ for(const badSize of [0,size+1]){
+  const result=await c.uploadDirectoryFile({role:'write',folder:sub,name,size:badSize,stream:new ReadableStream(),fetchImpl:async()=>{throw Error('must not contact provider');}});
+  assert.equal(result.ok,false);
+ }
+ const short=new ReadableStream({start(c){c.enqueue(Uint8Array.of(1));c.close();}});
+ const result=await c.uploadDirectoryFile({role:'write',folder:sub,name,stream:short,size:2,fetchImpl:async(u,o)=>{
+  if(u.endsWith('/files/upload')){for await(const chunk of o.body){};return response(actual);}
+  return response(folder(sub));
+ }});
+ assert.equal(result.ok,false);
+});

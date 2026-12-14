@@ -52,3 +52,14 @@ test('expanded upload request bound does not expand non-upload endpoints',async(
  assert.equal((await handle({...a,path,request:requestFor(path)})).status,413);
  assert.equal((await handle({...a,path:route,request:requestFor(route),maxRequestBytes:100000})).status,413);
 });
+
+test('binary upload enforces 50 MB declaration and existing authorization before provider',async()=>{
+ const route='/api/tasun/material/attachment/upload';let calls=0;
+ const requestFor=(size,length)=>new Request(origin+route,{method:'POST',headers:{Origin:origin,'Content-Type':'application/octet-stream','x-tasun-attachment-meta':encodeURIComponent(JSON.stringify({folder:'/example/material',name:'圖說.pdf',size,role:'admin'})),...(length===undefined?{}:{'Content-Length':String(length)})},body:Uint8Array.of(1,2)});
+ const a={...args(),path:route,maxBinaryBytes:50_000_000,createService:async()=>({uploadDirectoryFile:async input=>{calls++;assert.equal(input.role,'write');assert.equal(input.name,'圖說.pdf');assert.equal(input.size,50_000_000);assert.equal(typeof input.stream.pipeTo,'function');assert.equal(input.base64,undefined);return {ok:true};}})};
+ assert.equal((await handle({...a,request:requestFor(50_000_000)})).status,200);
+ assert.equal((await handle({...a,request:requestFor(50_000_001)})).status,413);
+ assert.equal((await handle({...a,request:requestFor(50_000_000,2)})).status,400);
+ assert.equal((await handle({...a,request:requestFor(50_000_000),authorizeMaterial:async()=>false})).status,403);
+ assert.equal(calls,1);
+});

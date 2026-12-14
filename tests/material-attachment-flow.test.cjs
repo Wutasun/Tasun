@@ -254,3 +254,18 @@ test('uncertain upload automatically checks status once and never repeats upload
  assert.match(notices[1][1],/DROPBOX_SCOPE_MISSING/);assert.match(notices[1][1],/分享連結/);assert.match(notices[1][1],/同名檔案存在/);
  assert.equal(await c.confirmAttachmentLink(),false);
 });
+
+test('large attachment uses raw file without Base64 buffering and rejects over 50 MB',async()=>{
+ for(const size of [50_000_000,50_000_001]){
+  const h=harness(),c=h.ctx;c.materialAttachmentDirectoryCandidateEnabled=()=>true;h.prompt('0');
+  let calls=0;const file={name:'large.pdf',size,arrayBuffer:async()=>{throw Error('must not buffer large file');}};
+  c.apiPost=async(path,body,raw)=>{
+   if(path.endsWith('/folders'))return {ok:true,root:'/example',path:'/example',folders:[],maxBytes:50_000_000};
+   calls++;assert.equal(path.split('/').pop(),'upload');assert.equal(raw,file);assert.equal(body.size,size);assert.equal(body.base64,undefined);
+   return {ok:true,url:h.file,audience:'no_one',folder:'/example'};
+  };
+  c.startAttachmentSelection();
+  assert.equal(await c.openDropboxDrive({target:{files:[file]}}),size===50_000_000);
+  assert.equal(calls,size===50_000_000?1:0);
+ }
+});

@@ -1021,11 +1021,18 @@
       h["x-tasun-session-bridge"]="inspection-control-r564";
       return h;
     }
-    async function apiPost(path, body){
-      var timeout=path==="/api/tasun/material/attachment/upload"?45000:path==="/api/tasun/material/attachment/verify"?25000:path==="/api/tasun/material/attachment/status"?15000:8000;
+    async function apiPost(path, body, rawFile){
+      var timeout=path==="/api/tasun/material/attachment/upload"?(rawFile?300000:45000):path==="/api/tasun/material/attachment/verify"?25000:path==="/api/tasun/material/attachment/status"?15000:8000;
       var ctl=new AbortController(), tm=setTimeout(function(){ try{ctl.abort();}catch(_e){} },timeout);
       try{
-        var res=await fetch(API_BASE+path,{method:"POST",headers:authHeaders(),body:JSON.stringify(body||{}),signal:ctl.signal,credentials:"include",cache:"no-store"});
+        var headers=authHeaders(),payload;
+        if(rawFile){
+          if(path!=="/api/tasun/material/attachment/upload")return {ok:false,error:"BAD_INPUT"};
+          headers["content-type"]="application/octet-stream";
+          headers["x-tasun-attachment-meta"]=encodeURIComponent(JSON.stringify(body));
+          payload=rawFile;
+        }else payload=JSON.stringify(body||{});
+        var res=await fetch(API_BASE+path,{method:"POST",headers:headers,body:payload,signal:ctl.signal,credentials:"include",cache:"no-store"});
         var js=await res.json().catch(function(){ return null; });
         return js || {ok:false,status:res.status,error:"BAD_JSON"};
       }catch(e){ return {ok:false,error:String(e&&e.message||e)}; }
@@ -1453,6 +1460,7 @@
         DROPBOX_SERVICE_UNAVAILABLE:"Dropbox 服務暫時無法使用。",
         ATTACHMENT_FILE_REQUIRED:"檔案名稱、內容或大小不符合設定。",
         ATTACHMENT_TOO_LARGE:"上傳請求超過容量限制。",
+        UPLOAD_LENGTH_UNVERIFIED:"檔案傳輸長度不一致，上傳結果未確認。",
         FOLDER_UNVERIFIED:"目標目錄未通過驗證。",
         FOLDER_FORBIDDEN:"目標目錄超出授權範圍。",
         ATTACHMENT_DISABLED:"附件功能未啟用。",
@@ -1511,15 +1519,22 @@
           if(!/^(0|[1-9][0-9]*)$/.test(choice)||Number(choice)>folders.length){toast("目錄選擇無效。");return false;}
           if(choice!=="0"){path=folders[Number(choice)-1].path;continue;}
           if(!Number.isSafeInteger(file.size)||file.size<1||file.size>listing.maxBytes){
-            await materialAttachmentDialog("檔案容量不符合設定","請選取非空白檔案，單檔上限 "+(listing.maxBytes/1024/1024).toFixed(2)+" MiB。","關閉");return false;
+            await materialAttachmentDialog("檔案容量不符合設定","請選取非空白檔案，單檔上限 "+(listing.maxBytes/1000000).toFixed(2)+" MB。","關閉");return false;
           }
           if(!await materialAttachmentDialog("上傳附件 3","檔案名稱："+flow.name+"\n上傳目錄："+listing.path+"\n不覆蓋既有檔案。","確定上傳 3","取消")||!current())return false;
-          var bytes=new Uint8Array(await file.arrayBuffer());
-          if(!current()||bytes.length!==file.size)return false;
-          var binary="";
-          for(var i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
-          flow.uploadAttempted=true;
-          var result=await apiPost("/api/tasun/material/attachment/upload",{folder:listing.path,name:flow.name,base64:btoa(binary)});
+          var result;
+          if(file.size>5*1024*1024){
+            if(!current())return false;
+            flow.uploadAttempted=true;
+            result=await apiPost("/api/tasun/material/attachment/upload",{folder:listing.path,name:flow.name,size:file.size},file);
+          }else{
+            var bytes=new Uint8Array(await file.arrayBuffer());
+            if(!current()||bytes.length!==file.size)return false;
+            var binary="";
+            for(var i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+            flow.uploadAttempted=true;
+            result=await apiPost("/api/tasun/material/attachment/upload",{folder:listing.path,name:flow.name,base64:btoa(binary)});
+          }
           if(!current())return false;
           if(!result||result.ok!==true||result.audience!=="no_one"||!materialCandidatePath(result.folder)||result.folder.toLowerCase()!==actual||dropboxAttachmentUrl(result.url,"file")!==result.url){
             var status=await apiPost("/api/tasun/material/attachment/status",{folder:listing.path,name:flow.name});

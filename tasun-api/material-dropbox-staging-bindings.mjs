@@ -5,8 +5,8 @@ const workerHost='tasun-worker-staging.wutasun.workers.dev';
 const pagesDomain='tasun-g3-pr104-preview.pages.dev';
 const root='/Tasun-C-QA', material=root+'/材料';
 // Isolated QA only: bounded binary attachments, not an expansion of actor/row/root scope.
-const maxFileBytes=5*1024*1024;
-const maxUploadRequestBytes=4*Math.ceil(maxFileBytes/3)+16384;
+const maxFileBytes=50_000_000; // 50 MB (decimal)
+const maxUploadRequestBytes=4*Math.ceil((5*1024*1024)/3)+16384; // legacy small JSON only
 const csv=value=>new Set(typeof value==='string'?value.split(',').map(x=>x.trim()).filter(Boolean):[]);
 export function createMaterialQaBindings(request,env,{fetchImpl}={}){
  if(env?.TASUN_MATERIAL_ATTACHMENT_ENABLED!=='1'||env.TASUN_C_QA_ENABLED!=='1'||env.TASUN_D2_OAUTH_ENABLED!=='1'||env.STAGING_PREVIEW_CORS_PROJECT_DOMAIN!==pagesDomain)return null;
@@ -40,7 +40,7 @@ export function createMaterialQaBindings(request,env,{fetchImpl}={}){
    return Array.isArray(result?.results)&&result.results.length===1&&matchesStoredRow(result.results[0])&&authorize(me);
   }catch{return false;}
  };
- return {authorize,createService,verifyRuntimeScope,matchesStoredRow,maxRequestBytes:maxUploadRequestBytes,allowsRows:items=>Array.isArray(items)&&items.every(row=>row&&rows.has(String(row.uid)))};
+ return {authorize,createService,verifyRuntimeScope,matchesStoredRow,maxRequestBytes:maxUploadRequestBytes,maxBinaryBytes:maxFileBytes,allowsRows:items=>Array.isArray(items)&&items.every(row=>row&&rows.has(String(row.uid)))};
 }
 function matchesMaterialQaRow(row,uid){
  if(!row||row.resourceKey!=='sxdh-material-inspection-control'||row.uid!==uid||row.deleted!==0||typeof row.data!=='string')return false;

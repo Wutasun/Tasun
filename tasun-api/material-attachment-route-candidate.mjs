@@ -8,7 +8,7 @@ const operations = Object.freeze({
  '/api/tasun/material/attachment/verify':'verifyDirectoryLink'
 });
 const fail=(status,error)=>({status,body:{ok:false,error}});
-export async function handleMaterialAttachmentCandidate({request,path,env,requireSession,authorizeMaterial,createService,maxRequestBytes}){
+export async function handleMaterialAttachmentCandidate({request,path,env,requireSession,authorizeMaterial,createService,maxRequestBytes,maxBinaryBytes}){
  if(!Object.hasOwn(operations,path))return fail(404,'NOT_FOUND');
  if(request.method!=='POST')return fail(405,'METHOD');
  // No fallback to existing generic write access or browser-provided identity.
@@ -22,6 +22,21 @@ export async function handleMaterialAttachmentCandidate({request,path,env,requir
   if(!['admin','write'].includes(me.r)||!Number.isFinite(me.exp)||me.exp<=Date.now()||!(me.source===undefined||me.source==='cookie'))return fail(403,'FORBIDDEN');
   if(await authorizeMaterial(me)!==true)return fail(403,'FORBIDDEN');
   if(!request.body)return fail(400,'BAD_INPUT');
+  // Binary uploads use the same authenticated route and existing material grant.
+  if(path==='/api/tasun/material/attachment/upload'&&request.headers.get('Content-Type')==='application/octet-stream'){
+   if(!Number.isSafeInteger(maxBinaryBytes)||maxBinaryBytes<1)return fail(503,'ATTACHMENT_DISABLED');
+   const encoded=request.headers.get('x-tasun-attachment-meta');
+   if(!encoded||encoded.length>16384)return fail(400,'BAD_INPUT');
+   let meta;try{meta=JSON.parse(decodeURIComponent(encoded));}catch{return fail(400,'BAD_INPUT');}
+   if(!meta||typeof meta!=='object'||Array.isArray(meta)||typeof meta.folder!=='string'||typeof meta.name!=='string'||!Number.isSafeInteger(meta.size)||meta.size<1)return fail(400,'BAD_INPUT');
+   if(meta.size>maxBinaryBytes)return fail(413,'ATTACHMENT_TOO_LARGE');
+   const length=request.headers.get('Content-Length');
+   if(length!==null&&(!/^\d+$/.test(length)||Number(length)!==meta.size))return fail(400,'UPLOAD_LENGTH_UNVERIFIED');
+   const service=await createService(me);
+   const result=await service.uploadDirectoryFile({role:me.r,folder:meta.folder,name:meta.name,size:meta.size,stream:request.body});
+   if(!result||typeof result.ok!=='boolean')return fail(502,'ATTACHMENT_RESPONSE_INVALID');
+   return {status:result.ok?200:400,body:result};
+  }
   const requestLimit=path==='/api/tasun/material/attachment/upload'?maxRequestBytes:Math.min(maxRequestBytes,100000);
   const reader=request.body.getReader(), chunks=[];let count=0;
   try{
