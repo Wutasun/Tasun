@@ -33,8 +33,8 @@ test('QA binding uses existing OAuth provider and limits write role to material 
  }});
  const service=b.createService(user());
  const result=await service.listFolders({});
- assert.equal(result.ok,true);assert.equal(result.path,'/tasun-c-qa/材料');assert.equal(result.maxBytes,50_000_000);
- assert.equal(b.maxBinaryBytes,50_000_000);
+ assert.equal(result.ok,true);assert.equal(result.path,'/tasun-c-qa/材料');assert.equal(result.maxBytes,52_428_800);
+ assert.equal(b.maxBinaryBytes,52_428_800);
  assert.equal(b.maxRequestBytes,4*Math.ceil((5*1024*1024)/3)+16384);
  assert.equal((await service.listFolders({path:'/Tasun-C-QA'})).ok,false);
  assert.equal((await service.uploadDirectoryFile({folder:'/Tasun-C-QA/材料',name:'../bad.pdf',base64:'QUI='})).ok,false);

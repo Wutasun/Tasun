@@ -141,8 +141,8 @@ test('explicit unrestricted file type policy supports binary and extensionless f
  assert.equal((await restricted.uploadDirectoryFile({role:'write',folder:sub,name:'file.xlsx',base64:'QUI=',fetchImpl:async()=>{throw Error('must not contact provider');}})).ok,false);
 });
 
-test('50 MB binary transfer streams bytes, verifies exact size, and never overwrites',async()=>{
- const size=50_000_000,chunkSize=1_000_000;
+test('50 MiB binary transfer streams bytes, verifies exact size, and never overwrites',async()=>{
+ const size=52_428_800,chunkSize=1_000_000;
  let sent=0,read=0,uploadCalls=0;
  const makeFixedLengthStream=expected=>{
   let n=0;

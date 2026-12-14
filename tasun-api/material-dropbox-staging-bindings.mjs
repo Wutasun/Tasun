@@ -5,7 +5,7 @@ const workerHost='tasun-worker-staging.wutasun.workers.dev';
 const pagesDomain='tasun-g3-pr104-preview.pages.dev';
 const root='/Tasun-C-QA', material=root+'/材料';
 // Isolated QA only: bounded binary attachments, not an expansion of actor/row/root scope.
-const maxFileBytes=50_000_000; // 50 MB (decimal)
+const maxFileBytes=50*1024*1024; // 50 MiB, aligned with Windows file size display
 const maxUploadRequestBytes=4*Math.ceil((5*1024*1024)/3)+16384; // legacy small JSON only
 const csv=value=>new Set(typeof value==='string'?value.split(',').map(x=>x.trim()).filter(Boolean):[]);
 export function createMaterialQaBindings(request,env,{fetchImpl}={}){

@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const page=fs.readFileSync(require('node:path').join(__dirname,'../捷運汐止東湖線-材料查驗管控表.html'),'utf8');
+async function selectAndUpload(c,ev){if(!c.openDropboxDrive(ev))return false;return c.chooseSelectedMaterialFolder();}
 function harness(){
  const folder='https://www.dropbox.com/scl/fo/example/folder?rlkey=test';
  const file='https://www.dropbox.com/scl/fi/example/test.pdf?rlkey=test';
@@ -94,7 +95,7 @@ test('directory candidate is dormant and when enabled uses server root, uploads 
   assert.equal(body.folder,root);return {ok:true,url:h.file,audience:'no_one',folder:root};
  };
  c.startAttachmentSelection();assert.equal(c.configuredAttachmentFolder(),'');
- assert.equal(await c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),true);
+ assert.equal(await selectAndUpload(c,{target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),true);
  assert.equal(h.target.value,'old attachment');assert.deepEqual(h.opened,[]);
  assert.equal(await c.confirmAttachmentLink(),true);assert.equal(h.target.value,h.file);
  assert.deepEqual(calls.map(x=>x.split('/').pop()),['folders','upload','verify']);
@@ -108,7 +109,7 @@ test('directory candidate denies invalid folder response, excessive size and unc
    if(path.endsWith('/status'))return {ok:true,fileState:'present'};
    uploads++;return {ok:false};
   };
-  assert.equal(await c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),false);
+  assert.equal(await selectAndUpload(c,{target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),false);
   assert.equal(await c.confirmAttachmentLink(),false);assert.equal(h.target.value,'old attachment');assert.deepEqual(h.opened,[]);
   assert.equal(uploads,mode==='upload-failure'?1:0);
  }
@@ -177,7 +178,7 @@ test('folder chooser navigates, returns, creates a child, refreshes and uploads 
   assert.equal(body.folder,created);return {ok:true,url:h.file,audience:'no_one',folder:created};
  };
  c.startAttachmentSelection();
- assert.equal(await c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),true);
+ assert.equal(await selectAndUpload(c,{target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),true);
  assert.deepEqual(calls,[['folders',''],['folders',sub],['folders',root],['create-folder',root],['folders',created],['folders',created],['upload',created]]);
  assert.equal(choices.length,0);assert.equal(h.target.value,'old attachment');
 });
@@ -233,7 +234,7 @@ test('directory upload does not send bytes until explicit confirmation, and canc
  c.materialAttachmentDialog=(title)=>{assert.equal(title,'上傳附件 3');shown();return new Promise(r=>decide=r);};
  c.apiPost=async(path)=>{if(path.endsWith('/folders'))return {ok:true,root:'/example',path:'/example',folders:[],maxBytes:100};uploads++;return {ok:false};};
  c.startAttachmentSelection();
- const pending=c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}});
+ const pending=selectAndUpload(c,{target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}});
  await ready;assert.equal(uploads,0);decide(false);
  assert.equal(await pending,false);assert.equal(uploads,0);assert.equal(h.target.value,'old attachment');
 });
@@ -249,23 +250,45 @@ test('uncertain upload automatically checks status once and never repeats upload
   assert.equal(body.folder,'/example');assert.equal(body.name,'test.pdf');return {ok:true,fileState:'present'};
  };
  c.startAttachmentSelection();
- assert.equal(await c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),false);
+ assert.equal(await selectAndUpload(c,{target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),false);
  assert.deepEqual(calls,['folders','upload','status']);assert.equal(h.target.value,'old attachment');
  assert.match(notices[1][1],/DROPBOX_SCOPE_MISSING/);assert.match(notices[1][1],/分享連結/);assert.match(notices[1][1],/同名檔案存在/);
  assert.equal(await c.confirmAttachmentLink(),false);
 });
 
 test('large attachment uses raw file without Base64 buffering and rejects over 50 MB',async()=>{
- for(const size of [50_000_000,50_000_001]){
+ for(const size of [52_428_800,52_428_801]){
   const h=harness(),c=h.ctx;c.materialAttachmentDirectoryCandidateEnabled=()=>true;h.prompt('0');
   let calls=0;const file={name:'large.pdf',size,arrayBuffer:async()=>{throw Error('must not buffer large file');}};
   c.apiPost=async(path,body,raw)=>{
-   if(path.endsWith('/folders'))return {ok:true,root:'/example',path:'/example',folders:[],maxBytes:50_000_000};
+   if(path.endsWith('/folders'))return {ok:true,root:'/example',path:'/example',folders:[],maxBytes:52_428_800};
    calls++;assert.equal(path.split('/').pop(),'upload');assert.equal(raw,file);assert.equal(body.size,size);assert.equal(body.base64,undefined);
    return {ok:true,url:h.file,audience:'no_one',folder:'/example'};
   };
   c.startAttachmentSelection();
-  assert.equal(await c.openDropboxDrive({target:{files:[file]}}),size===50_000_000);
-  assert.equal(calls,size===50_000_000?1:0);
+  assert.equal(await selectAndUpload(c,{target:{files:[file]}}),size===52_428_800);
+  assert.equal(calls,size===52_428_800?1:0);
  }
+});
+
+test('staging attachment UI reveals only the next step and retains filename through verification',async()=>{
+ const h=harness(),c=h.ctx;c.materialAttachmentDirectoryCandidateEnabled=()=>true;h.prompt('0');
+ for(const id of ['#openAttachBtn','#chooseAttachFolderBtn','#confirmAttachBtn','#cancelAttachFlowBtn','#formSaveBtn','#selectedAttachInfo'])h.nodes[id]={style:{}};
+ let calls=[];const file={name:'測試圖說.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer};
+ c.apiPost=async(path,body)=>{calls.push(path.split('/').pop());if(path.endsWith('/folders'))return {ok:true,root:'/example',path:'/example',folders:[],maxBytes:52_428_800};return {ok:true,url:h.file,audience:'no_one',folder:'/example'};};
+ c.renderMaterialQaFlow();
+ const visible=id=>!h.nodes[id].hidden;
+ assert.equal(visible('#openAttachBtn'),true);assert.equal(visible('#confirmAttachBtn'),false);
+ c.startAttachmentSelection();assert.equal(c.openDropboxDrive({target:{files:[file]}}),true);
+ assert.deepEqual(calls,[]);assert.equal(visible('#chooseAttachFolderBtn'),true);assert.equal(visible('#openAttachBtn'),false);assert.equal(visible('#confirmAttachBtn'),false);assert.equal(visible('#formSaveBtn'),false);
+ assert.match(h.nodes['#selectedAttachInfo'].textContent,/測試圖說.pdf/);
+ c.state.formInitial=JSON.stringify({'附件':'old attachment'});
+ assert.equal(c.materialAttachmentSaveAllowed('old attachment'),false);
+ assert.equal(await c.confirmAttachmentLink(),false);
+ assert.equal(await c.chooseSelectedMaterialFolder(),true);
+ assert.deepEqual(calls,['folders','upload']);assert.equal(visible('#chooseAttachFolderBtn'),false);assert.equal(visible('#confirmAttachBtn'),true);assert.equal(visible('#formSaveBtn'),false);
+ assert.equal(await c.confirmAttachmentLink(),true);
+ assert.equal(visible('#confirmAttachBtn'),false);assert.equal(visible('#formSaveBtn'),true);assert.equal(h.nodes['#formSaveBtn'].textContent,'儲存 5');
+ assert.match(h.nodes['#selectedAttachInfo'].textContent,/測試圖說.pdf/);
+ assert.equal(h.target.value,h.file);
 });
