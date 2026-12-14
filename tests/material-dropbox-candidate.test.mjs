@@ -79,3 +79,37 @@ test('create folder is one direct authorized child and never autorenames',async(
  const bad=await c.createFolder({role:'write',path:sub,name:'new',fetchImpl:async(u)=>response(u.endsWith('/get_metadata')?folder(sub):{metadata:folder('/example/other')})});
  assert.equal(bad.ok,false);
 });
+
+test('status checks exact authorized file without writing or exposing file details',async()=>{
+ const c=createMaterialDropboxCandidate(settings),calls=[];
+ const fetchImpl=async(u,o)=>{assert.ok(u.endsWith('/files/get_metadata'));const p=JSON.parse(o.body).path;calls.push(p);return response(p===sub?folder(sub):file(sub));};
+ assert.deepEqual(await c.inspectDirectoryFile({role:'write',folder:sub,name,fetchImpl}),{ok:true,fileState:'present'});
+ assert.deepEqual(calls,[sub,sub+'/'+name]);
+ assert.equal((await c.inspectDirectoryFile({role:'write',folder:'/example',name,fetchImpl})).ok,false);
+ assert.equal(calls.length,2);
+ const missing=await c.inspectDirectoryFile({role:'write',folder:sub,name,fetchImpl:async(u,o)=>JSON.parse(o.body).path===sub?response(folder(sub)):{ok:false,status:409,json:async()=>({error:{'.tag':'path',path:{'.tag':'not_found'}}})}});
+ assert.deepEqual(missing,{ok:true,fileState:'absent'});
+});
+test('upload distinguishes explicit conflict and sharing failure without overwriting',async()=>{
+ const c=createMaterialDropboxCandidate(settings);
+ const args={role:'write',folder:sub,name,base64:'QUI='};
+ const conflict=await c.uploadDirectoryFile({...args,fetchImpl:async(u)=>u.endsWith('/files/upload')?{ok:false,status:409,json:async()=>({error:{'.tag':'path',path:{'.tag':'conflict'}}})}:response(folder(sub))});
+ assert.deepEqual(conflict,{ok:false,error:'UPLOAD_NAME_CONFLICT',stage:'upload',uploadConfirmed:false});
+ const scope=await c.uploadDirectoryFile({...args,fetchImpl:async(u)=>u.endsWith('/files/upload')?response(file(sub)):u.endsWith('/create_shared_link_with_settings')?{ok:false,status:403,json:async()=>({error:{'.tag':'missing_scope'}})}:response(folder(sub))});
+ assert.deepEqual(scope,{ok:false,error:'DROPBOX_SCOPE_MISSING',stage:'share',uploadConfirmed:true});
+});
+test('confirmed upload may recover existing restricted link only for exact uploaded file',async()=>{
+ const c=createMaterialDropboxCandidate(settings);
+ for(const safe of [true,false]){
+  let uploads=0,lists=0;
+  const fetchImpl=async(u,o)=>{
+   if(u.endsWith('/files/upload')){uploads++;return response(file(sub));}
+   if(u.endsWith('/create_shared_link_with_settings'))return {ok:false,status:409,json:async()=>({error:{'.tag':'shared_link_already_exists'}})};
+   if(u.endsWith('/list_shared_links')){lists++;assert.deepEqual(JSON.parse(o.body),{path:sub+'/'+name,direct_only:true});return response({links:[safe?link(sub):{...link(sub),id:'other'}],has_more:false});}
+   if(u.endsWith('/get_shared_link_metadata'))return response(link(sub));
+   return response(JSON.parse(o.body).path===sub?folder(sub):file(sub));
+  };
+  const result=await c.uploadDirectoryFile({role:'write',folder:sub,name,base64:'QUI=',fetchImpl});
+  assert.equal(result.ok,safe);assert.equal(uploads,1);assert.equal(lists,1);
+ }
+});

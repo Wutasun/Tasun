@@ -20,7 +20,7 @@ export function createMaterialQaBindings(request,env,{fetchImpl}={}){
  const service=createMaterialDropboxCandidate({roleRoots:{admin:root,write:material},allowedExtensions:['txt'],maxBytes:65536,getToken});
  const createService=me=>{
   if(!authorize(me))throw Error('QA_FORBIDDEN');
-  return Object.fromEntries(['listFolders','createFolder','uploadDirectoryFile','verifyDirectoryLink','verifyStoredLink'].map(op=>[op,args=>service[op]({...args,role:me.r,...(fetchImpl?{fetchImpl}:{})})]));
+  return Object.fromEntries(['listFolders','createFolder','inspectDirectoryFile','uploadDirectoryFile','verifyDirectoryLink','verifyStoredLink'].map(op=>[op,args=>service[op]({...args,role:me.r,...(fetchImpl?{fetchImpl}:{})})]));
  };
  // The deployment identity check moves to the existing D1 binding, rather than
  // broadening the CI API token. No Dropbox operation or material write may proceed

@@ -105,6 +105,7 @@ test('directory candidate denies invalid folder response, excessive size and unc
   let uploads=0;
   c.apiPost=async(path)=>{
    if(path.endsWith('/folders'))return {ok:true,root:'/example',path:mode==='wrong-root'?'/other':'/example',folders:[],maxBytes:mode==='size'?1:10};
+   if(path.endsWith('/status'))return {ok:true,fileState:'present'};
    uploads++;return {ok:false};
   };
   assert.equal(await c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),false);
@@ -235,4 +236,21 @@ test('directory upload does not send bytes until explicit confirmation, and canc
  const pending=c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}});
  await ready;assert.equal(uploads,0);decide(false);
  assert.equal(await pending,false);assert.equal(uploads,0);assert.equal(h.target.value,'old attachment');
+});
+
+test('uncertain upload automatically checks status once and never repeats upload or changes attachment',async()=>{
+ const h=harness(),c=h.ctx;c.materialAttachmentDirectoryCandidateEnabled=()=>true;h.prompt('0');
+ const calls=[],notices=[];
+ c.materialAttachmentDialog=async(title,message)=>{notices.push([title,message]);return true;};
+ c.apiPost=async(path,body)=>{
+  calls.push(path.split('/').pop());
+  if(path.endsWith('/folders'))return {ok:true,root:'/example',path:'/example',folders:[],maxBytes:100};
+  if(path.endsWith('/upload'))return {ok:false,error:'DROPBOX_SCOPE_MISSING',stage:'share',uploadConfirmed:true};
+  assert.equal(body.folder,'/example');assert.equal(body.name,'test.pdf');return {ok:true,fileState:'present'};
+ };
+ c.startAttachmentSelection();
+ assert.equal(await c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),false);
+ assert.deepEqual(calls,['folders','upload','status']);assert.equal(h.target.value,'old attachment');
+ assert.match(notices[1][1],/DROPBOX_SCOPE_MISSING/);assert.match(notices[1][1],/分享連結/);assert.match(notices[1][1],/同名檔案存在/);
+ assert.equal(await c.confirmAttachmentLink(),false);
 });

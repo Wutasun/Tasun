@@ -1022,7 +1022,8 @@
       return h;
     }
     async function apiPost(path, body){
-      var ctl=new AbortController(), tm=setTimeout(function(){ try{ctl.abort();}catch(_e){} },8000);
+      var timeout=path==="/api/tasun/material/attachment/upload"?45000:path==="/api/tasun/material/attachment/verify"?25000:path==="/api/tasun/material/attachment/status"?15000:8000;
+      var ctl=new AbortController(), tm=setTimeout(function(){ try{ctl.abort();}catch(_e){} },timeout);
       try{
         var res=await fetch(API_BASE+path,{method:"POST",headers:authHeaders(),body:JSON.stringify(body||{}),signal:ctl.signal,credentials:"include",cache:"no-store"});
         var js=await res.json().catch(function(){ return null; });
@@ -1438,6 +1439,39 @@
         try{dialog.showModal();}catch(_e){dialog.remove();resolve(fallback());}
       });
     }
+    function materialUploadDiagnosis(result,status){
+      var labels={
+        UPLOAD_NAME_CONFLICT:"同名檔案衝突，未覆蓋既有檔案。",
+        UPLOAD_FAILED_OR_CONFLICT:"Dropbox 未確認上傳或發生檔案衝突。",
+        UPLOAD_METADATA_UNVERIFIED:"Dropbox 已接受上傳，但檔案資訊未通過驗證。",
+        UPLOADED_LINK_UNVERIFIED:"已上傳，但未取得符合既有權限的分享連結。",
+        LINK_UNVERIFIED:"分享連結驗證未通過。",
+        DROPBOX_AUTH_FAILED:"Dropbox 驗證失敗。",
+        DROPBOX_ACCESS_DENIED:"Dropbox 拒絕存取。",
+        DROPBOX_SCOPE_MISSING:"既有 Dropbox API 授權不足。",
+        DROPBOX_RATE_LIMITED:"Dropbox 請求受到頻率限制。",
+        DROPBOX_SERVICE_UNAVAILABLE:"Dropbox 服務暫時無法使用。",
+        ATTACHMENT_FILE_REQUIRED:"檔案格式或大小不符合設定。",
+        FOLDER_UNVERIFIED:"目標目錄未通過驗證。",
+        FOLDER_FORBIDDEN:"目標目錄超出授權範圍。",
+        ATTACHMENT_DISABLED:"附件功能未啟用。",
+        FORBIDDEN:"目前帳號未取得操作授權。",
+        UNAUTH:"登入已失效。",
+        DROPBOX_OAUTH_UNAVAILABLE:"Dropbox 授權服務無法使用。",
+        DROPBOX_TOKEN_EXPIRED:"Dropbox 授權已逾期。"
+      };
+      var code=result&&result.error,stage=result&&result.stage;
+      var msg=Object.hasOwn(labels,code)?labels[code]:"上傳結果未確認，可能為連線逾時或回應異常。";
+      if(typeof code==="string"&&/^[A-Z][A-Z0-9_]{1,63}$/.test(code))msg+="\n診斷代碼："+code;
+      if(["folder","upload","metadata","share","verify"].includes(stage))msg+="\n處理階段："+({folder:"目錄確認",upload:"檔案上傳",metadata:"檔案驗證",share:"分享連結",verify:"連結驗證"})[stage];
+      if(result&&result.uploadConfirmed===true)msg+="\n本次上傳已由 Dropbox 接受。";
+      var state=status&&status.ok===true?status.fileState:null;
+      if(state==="present")msg+="\n目錄查核：同名檔案存在（不代表本次上傳成功）。";
+      else if(state==="occupied")msg+="\n目錄查核：同名路徑已被占用。";
+      else if(state==="absent")msg+="\n目錄查核：目前未找到同名檔案。";
+      else msg+="\n目錄查核：尚無法確認。";
+      return msg+"\n原附件保持不變，請勿重複上傳。";
+    }
     async function uploadMaterialAttachmentCandidate(flow,file){
       var target=formFieldElR570("附件");
       if(!materialAttachmentDirectoryCandidateEnabled()||!attachmentFlowCurrent(flow)||!target||flow.uploadBusy||flow.uploadAttempted)return false;
@@ -1485,7 +1519,9 @@
           var result=await apiPost("/api/tasun/material/attachment/upload",{folder:listing.path,name:flow.name,base64:btoa(binary)});
           if(!current())return false;
           if(!result||result.ok!==true||result.audience!=="no_one"||!materialCandidatePath(result.folder)||result.folder.toLowerCase()!==actual||dropboxAttachmentUrl(result.url,"file")!==result.url){
-            await materialAttachmentDialog("上傳結果未確認","上傳或驗證未完成；請先確認目錄，勿重複上傳。","關閉");return false;
+            var status=await apiPost("/api/tasun/material/attachment/status",{folder:listing.path,name:flow.name});
+            if(!current())return false;
+            await materialAttachmentDialog("上傳結果未確認",materialUploadDiagnosis(result,status),"關閉");return false;
           }
           flow.candidateFolder=result.folder;flow.candidateLink=result.url;
           await materialAttachmentDialog("上傳附件完成","已取得限制分享連結。請關閉本視窗，接續確認附件 4，再儲存 5。","確定");return current();

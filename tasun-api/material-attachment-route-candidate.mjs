@@ -4,6 +4,7 @@ const operations = Object.freeze({
  '/api/tasun/material/attachment/folders':'listFolders',
  '/api/tasun/material/attachment/create-folder':'createFolder',
  '/api/tasun/material/attachment/upload':'uploadDirectoryFile',
+ '/api/tasun/material/attachment/status':'inspectDirectoryFile',
  '/api/tasun/material/attachment/verify':'verifyDirectoryLink'
 });
 const fail=(status,error)=>({status,body:{ok:false,error}});
@@ -35,7 +36,7 @@ export async function handleMaterialAttachmentCandidate({request,path,env,requir
   if(!body||typeof body!=='object'||Array.isArray(body))return fail(400,'BAD_INPUT');
   const service=await createService(me);
   const op=operations[path];
-  const args=op==='listFolders'?{role:me.r,path:body.path}:op==='createFolder'?{role:me.r,path:body.path,name:body.name}:op==='verifyDirectoryLink'?{role:me.r,url:body.url,name:body.name,folder:body.folder}:{role:me.r,folder:body.folder,name:body.name,base64:body.base64};
+  const args=op==='listFolders'?{role:me.r,path:body.path}:op==='createFolder'?{role:me.r,path:body.path,name:body.name}:op==='inspectDirectoryFile'?{role:me.r,folder:body.folder,name:body.name}:op==='verifyDirectoryLink'?{role:me.r,url:body.url,name:body.name,folder:body.folder}:{role:me.r,folder:body.folder,name:body.name,base64:body.base64};
   const result=await service[op](args);
   if(!result||typeof result.ok!=='boolean')return fail(502,'ATTACHMENT_RESPONSE_INVALID');
   return {status:result.ok?200:400,body:result};

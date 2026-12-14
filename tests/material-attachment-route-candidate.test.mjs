@@ -36,3 +36,9 @@ test('create folder route forwards only authenticated role, path and child name'
  const denied=await handle({...args(),path:route,authorizeMaterial:async()=>false,createService:()=>{throw Error('must not create');}});
  assert.equal(denied.status,403);
 });
+
+test('read-only status route uses session role and exact intended fields',async()=>{
+ const route='/api/tasun/material/attachment/status';
+ const result=await handle({...args(),path:route,request:new Request(origin+route,{method:'POST',headers:{Origin:origin},body:JSON.stringify({role:'admin',folder:'/example/material',name:'a.pdf',base64:'ignored'})}),createService:async()=>({inspectDirectoryFile:async a=>{assert.deepEqual(a,{role:'write',folder:'/example/material',name:'a.pdf'});return {ok:true,fileState:'present'};}})});
+ assert.deepEqual(result.body,{ok:true,fileState:'present'});
+});
