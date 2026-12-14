@@ -351,7 +351,7 @@ export default {
           const legacyEnv={...env,TASUN_MATERIAL_ATTACHMENT_ENABLED:'0'};
           incomingRows=await prepareMaterialRowsForMerge(legacyEnv,incomingRows,me.r,now);
         } else if (resourceKey === INSPECTION_RESOURCE_KEY) {
-          incomingRows=await prepareInspectionRowsForMerge(env,incomingRows,me.r,now);
+          incomingRows = await prepareInspectionRowsForMerge(env, incomingRows, me.r, now);
         }
         for (const item of incomingRows) {
           if (!item || typeof item !== 'object') continue;
