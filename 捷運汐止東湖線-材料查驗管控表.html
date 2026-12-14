@@ -383,6 +383,7 @@
         <span class="center">
           <span class="badge"><span class="k">筆數</span><span class="v" id="countText">0</span></span>
           <span class="badge warn"><span class="k">雲端</span><span class="v" id="cloudText">未確認</span></span>
+          <button type="button" id="materialAttachmentRecoverBtn" hidden style="display:none">附件同步確認</button>
           <span class="badge warn"><span class="k">最後同步</span><span class="v" id="syncTimeText">—</span></span>
         </span>
         <span class="right"><button type="button" id="editBtn">編輯</button></span>
@@ -1082,7 +1083,8 @@
           typeof j.base.previousAttachment!=="string"||typeof j.base.nextAttachment!=="string"||
           j.base.previousAttachment===j.base.nextAttachment||
           !Number.isSafeInteger(j.updatedAt)||!Number.isSafeInteger(j.rev)||
-          !["prepared","sent"].includes(j.phase))return false;
+          !["prepared","sent","rejected"].includes(j.phase))return false;
+        if(j.phase==="rejected"&&!["ATTACHMENT_BASE_REQUIRED","ATTACHMENT_BASE_CONFLICT","ATTACHMENT_CONCURRENT_WRITE"].includes(j.rejection))return false;
         return j;
       }catch(_e){return false;}
     }
@@ -1114,8 +1116,62 @@
       return !r.deleted&&r["附件"]===j.base.nextAttachment&&Number.isSafeInteger(r.updatedAt)&&Number.isSafeInteger(r.rev)&&
         (r.updatedAt>j.updatedAt||(r.updatedAt===j.updatedAt&&r.rev>=j.rev));
     }
+    function materialCandidateUpdateRecoveryControl(){
+      var button=qs("#materialAttachmentRecoverBtn");
+      if(!button)return;
+      var show=materialCandidateRequested()&&canEdit()&&materialCandidateJournalRead()!==null;
+      button.hidden=!show;button.style.display=show?"":"none";
+    }
     function materialCandidateSyncUnconfirmed(){
-      state.cloudConfirmed=false;setBadge("#cloudText","未確認","warn");return false;
+      state.cloudConfirmed=false;setBadge("#cloudText","未確認","warn");materialCandidateUpdateRecoveryControl();return false;
+    }
+    function materialCandidateDefinitiveRejection(j,result){
+      if(!j||j.phase!=="sent"||!result||result.ok!==false||
+        !["ATTACHMENT_BASE_REQUIRED","ATTACHMENT_BASE_CONFLICT","ATTACHMENT_CONCURRENT_WRITE"].includes(result.error))return false;
+      if(JSON.stringify(materialCandidateJournalRead())!==JSON.stringify(j))return false;
+      return materialCandidateJournalStore(Object.assign({},j,{phase:"rejected",rejection:result.error}));
+    }
+    function materialCandidateRecoveryRow(j,received,local,tombs){
+      if(!j||j.phase!=="rejected"||!Array.isArray(received)||!Array.isArray(local)||!Array.isArray(tombs))return null;
+      var hits=received.filter(function(r){return r&&r.uid===j.base.uid;}),mine=local.filter(function(r){return r&&r.uid===j.base.uid;});
+      if(hits.length!==1||mine.length!==1||tombs.some(function(r){return r&&r.uid===j.base.uid;}))return null;
+      var remote=hits[0],current=mine[0];
+      if(remote.deleted||current.deleted||typeof remote["附件"]!=="string"||!Number.isSafeInteger(remote.updatedAt)||!Number.isSafeInteger(remote.rev))return null;
+      // Never discard a different unsynchronized local edit. The explicit
+      // recovery replaces this one optimistic row, not the entire local table.
+      if(!(current.updatedAt===j.updatedAt&&current.rev===j.rev&&current["附件"]===j.base.nextAttachment)&&
+        !(current.updatedAt===remote.updatedAt&&current.rev===remote.rev&&current["附件"]===remote["附件"]))return null;
+      return remote;
+    }
+    async function materialCandidateRecoverAttachment(){
+      if(!materialCandidateRequested()||!canEdit()||state.syncing||qs("#formOverlay.open"))return false;
+      var j=materialCandidateJournalRead();
+      if(!j){toast("沒有可安全復原的附件紀錄，請保留現況。");return false;}
+      if(j.phase!=="rejected")return cloudPull("attachment-confirm-only");
+      var actor=attachmentOwner();state.syncing=true;
+      try{
+        var response=await apiPost("/api/tasun/read",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,reason:"attachment-recovery"});
+        if(actor!==attachmentOwner()||JSON.stringify(materialCandidateJournalRead())!==JSON.stringify(j)||!response||response.ok!==true)return materialCandidateSyncUnconfirmed();
+        var remote=materialCandidateRecoveryRow(j,response.rows,state.rows,deletedRows());
+        if(!remote){toast("雲端資料或本機版本不符，已保留紀錄，請勿重送。");return materialCandidateSyncUnconfirmed();}
+        if(!window.confirm("伺服器已拒絕本次附件寫入。是否捨棄此筆尚未同步的本機修改，採用目前雲端資料？不會刪除 Dropbox 檔案或修改雲端。"))return false;
+        if(actor!==attachmentOwner()||JSON.stringify(materialCandidateJournalRead())!==JSON.stringify(j)||
+          !materialCandidateRecoveryRow(j,response.rows,state.rows,deletedRows()))return materialCandidateSyncUnconfirmed();
+        var restored=state.rows.map(function(r){return r.uid===remote.uid?remote:r;}).concat(deletedRows());
+        saveLocal(restored);
+        // saveLocal's legacy cache writes are best effort. Do not release the
+        // durable marker until BOTH caches contain the authoritative row.
+        var saved=state.rows.find(function(r){return r.uid===remote.uid;});
+        var agrees=function(r){return r&&r.uid===remote.uid&&!r.deleted&&r.updatedAt===remote.updatedAt&&r.rev===remote.rev&&r["附件"]===remote["附件"];};
+        if(!agrees(saved)||!agrees(storageRows().find(function(r){return r.uid===remote.uid;}))||
+          !await idbSave(state.allRows)||!agrees((await idbRows()).find(function(r){return r.uid===remote.uid;})))return materialCandidateSyncUnconfirmed();
+        if(actor!==attachmentOwner()||!materialCandidateJournalClear(j))return materialCandidateSyncUnconfirmed();
+        state.candidatePreparedAttempt=null;state.candidateAttachmentReadback=null;state.candidatePushUnconfirmed=false;
+        // Only this row was recovered; do not assert all other rows are synced.
+        state.cloudConfirmed=false;refreshOptions();renderRows(filteredRows(),"attachment-recovery");
+        materialCandidateUpdateRecoveryControl();toast("已還原此筆雲端資料；Dropbox 檔案未刪除。");return true;
+      }catch(_e){return materialCandidateSyncUnconfirmed();}
+      finally{state.syncing=false;}
     }
     async function cloudPull(reason){
       setBadge("#cloudText","連線中","warn");
@@ -1138,9 +1194,9 @@
         if(verified)state.lastSyncAt=now();
         refreshOptions(); renderRows(filteredRows(),"cloud-pull");
         if(!verified)return materialCandidateSyncUnconfirmed();
-        setBadge("#cloudText","同步","ok"); return true;
+        setBadge("#cloudText","同步","ok"); materialCandidateUpdateRecoveryControl();return true;
       }
-      state.cloudConfirmed=false; setBadge("#cloudText","未確認","warn"); return false;
+      state.cloudConfirmed=false; setBadge("#cloudText","未確認","warn"); materialCandidateUpdateRecoveryControl();return false;
     }
     async function cloudPush(reason){
       if(!canEdit()) return false;
@@ -1181,8 +1237,9 @@
         }
         state.cloudConfirmed=true; state.lastSyncAt=now(); renderRows(filteredRows(),"cloud-push"); setBadge("#cloudText","同步","ok"); return true;
       }
+      if(candidate&&pending)materialCandidateDefinitiveRejection(pending,js);
       if(js && /^ITEM_NUMBER_/.test(n(js.error))) toast(js.error==="ITEM_NUMBER_REPAIR_ADMIN_REQUIRED" ? "既有項次需要 admin 登入同步一次後，其他使用者才能繼續同步。" : (js.error==="ITEM_NUMBER_DUPLICATE" ? "項次重複或已保留，請改用未使用的新編號。" : (js.error==="ITEM_NUMBER_RETIRED" ? "不可重用已發放過的項次；請改用新的未發放編號。" : "項次格式或編號狀態不符，請檢查後再試。")));
-      state.cloudConfirmed=false; setBadge("#cloudText","未確認","warn"); return false;
+      state.cloudConfirmed=false; setBadge("#cloudText","未確認","warn"); materialCandidateUpdateRecoveryControl();return false;
     }
     async function mutationSync(reason){
       if(state.syncing) return false; state.syncing=true;
@@ -1411,6 +1468,7 @@
     }
     function startAttachmentSelection(){
       if(!canEdit()||!qs("#formOverlay.open"))return;
+      if(materialCandidateRequested()&&typeof materialCandidateJournalRead==="function"&&materialCandidateJournalRead()!==null){toast("附件同步尚未確認，請先確認原紀錄。");return;}
       if(materialCandidateRequested()&&!materialAttachmentDirectoryCandidateEnabled()){toast("附件授權尚未確認，請勿上傳。");return;}
       if(!materialAttachmentDirectoryCandidateEnabled()&&!configuredAttachmentFolder()&&!setupAttachmentFolder())return;
       var input=qs("#attachmentFileInput");if(!input)return;
@@ -1595,7 +1653,7 @@
       var rows=storageRows(), idb=await idbRows();
       rows=dedupeRows([].concat(rows,idb,deletedRows()), true);
       saveLocal(rows);
-      refreshOptions(); renderRows(state.rows,"boot");
+      refreshOptions(); renderRows(state.rows,"boot"); materialCandidateUpdateRecoveryControl();
       cloudPull("boot").then(function(ok){ if(!ok) renderRows(state.rows,"boot-local"); });
       if(!state.pollTimer) state.pollTimer=setInterval(function(){ if(document.visibilityState==="visible") cloudPull("periodic"); },180000);
     }
@@ -1679,6 +1737,7 @@
         if(b.hasAttribute("data-search-clear")){ clearFilter(); closeOverlay("#searchOverlay"); return; }
         if(b.hasAttribute("data-search-apply")){ applySearch(); return; }
         if(b.hasAttribute("data-close-view")){ closeOverlay("#viewOverlay"); return; }
+        if(b.id==="materialAttachmentRecoverBtn"){ ev.preventDefault(); materialCandidateRecoverAttachment(); return; }
         if(b.id==="openAttachBtn"){ ev.preventDefault(); startAttachmentSelection(); return; }
         if(b.id==="setupAttachFolderBtn"){ ev.preventDefault(); setupAttachmentFolder(); return; }
         if(b.id==="confirmAttachBtn"){ ev.preventDefault(); confirmAttachmentLink(); return; }

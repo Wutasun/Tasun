@@ -2,11 +2,12 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const html=fs.readFileSync(require('node:path').join(__dirname,'../捷運汐止東湖線-材料查驗管控表.html'),'utf8');
 const begin=html.indexOf('    function materialCandidateAttachmentEchoMatches('),end=html.indexOf('    async function manualCloudRoundtrip(',begin);
-function fixture({enabled=true,merge,read,store=new Map(),owner='actor'}={}){
+function fixture({enabled=true,merge,read,store=new Map(),owner='actor',approve=true,idbOk=true}={}){
  const row={uid:'row-1','附件':'new-link',deleted:false};
  const calls=[],bodies=[],badges=[],state={rows:[row],cloudConfirmed:false,lastSyncAt:0,syncing:false};
- const context=vm.createContext({state,Map,Set,Array,attachmentOwner:()=>owner,localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},materialCandidateRequested:()=>enabled,canEdit:()=>true,
-  dedupeRows:rows=>rows,dedupeTombstonesR576:rows=>rows,deletedRows:()=>[],saveLocal(){},mergeIncoming(){},
+ const context=vm.createContext({state,Map,Set,Array,qs:()=>null,window:{confirm:()=>approve},attachmentOwner:()=>owner,localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},materialCandidateRequested:()=>enabled,canEdit:()=>true,
+  dedupeRows:rows=>rows,dedupeTombstonesR576:rows=>rows,deletedRows:()=>[],saveLocal(rows){state.rows=rows;state.allRows=rows;},mergeIncoming(){},
+  storageRows:()=>state.rows,idbSave:async()=>idbOk,idbRows:async()=>state.rows,
   filteredRows:()=>[],refreshOptions(){},renderRows(){},toast(){},n:x=>String(x||''),now:()=>123,
   setBadge:(_id,label)=>badges.push(label),RESOURCE_KEY:'resource',PAGE_KEY:'page',PAGE_FILE:'page.html',
   apiPost:async (path,body)=>{calls.push(path);bodies.push(body);return path.endsWith('/merge')?merge:read;}
@@ -77,4 +78,39 @@ test('prepared journal cannot be replayed after reopening; actor-scoped marker r
  const other=fixture({store:h.store,owner:'other'});
  assert.equal(other.context.materialCandidateJournalRead(),null);
  assert.equal(h.context.materialCandidateJournalRead().phase,'prepared');
+});
+
+test('definitively rejected attachment recovers only affected local row after explicit confirmation and fresh server read',async()=>{
+ const remote={...changedRow,'附件':'other-link',updatedAt:3,rev:3},other={uid:'other','附件':'preserve',updatedAt:4,rev:4};
+ const h=fixture({merge:{ok:false,error:'ATTACHMENT_BASE_CONFLICT'},read:{ok:true,rows:[remote]}});
+ h.state.rows=[changedRow,other];
+ assert.equal(h.context.materialCandidateJournalPrepare(oldBase,changedRow),true);
+ assert.equal(await h.context.cloudPush('form-save'),false);
+ assert.equal(h.context.materialCandidateJournalRead().phase,'rejected');
+ assert.equal(await h.context.materialCandidateRecoverAttachment(),true);
+ assert.deepEqual(h.calls,['/api/tasun/merge','/api/tasun/read']);
+ assert.equal(h.state.rows[0]['附件'],'other-link');assert.equal(h.state.rows[1],other);
+ assert.equal(h.context.materialCandidateJournalRead(),null);assert.equal(h.state.cloudConfirmed,false);
+});
+test('recovery preserves journal if confirmation declined, server row absent, local edit changed or cache write fails',async()=>{
+ const remote={...changedRow,'附件':'other-link',updatedAt:3,rev:3};
+ for(const mode of ['decline','missing','local','cache']){
+  const h=fixture({merge:{ok:false,error:'ATTACHMENT_CONCURRENT_WRITE'},read:{ok:true,rows:mode==='missing'?[]:[remote]},approve:mode!=='decline',idbOk:mode!=='cache'});
+  h.state.rows=[changedRow];assert.equal(h.context.materialCandidateJournalPrepare(oldBase,changedRow),true);
+  assert.equal(await h.context.cloudPush('form-save'),false);
+  if(mode==='local')h.state.rows=[{...changedRow,updatedAt:9,rev:9}];
+  assert.equal(await h.context.materialCandidateRecoverAttachment(),false,mode);
+  assert.equal(h.context.materialCandidateJournalRead().phase,'rejected',mode);
+  assert.deepEqual(h.calls,['/api/tasun/merge','/api/tasun/read']);
+ }
+});
+test('ambiguous transport outcome or prepared marker only performs readback, never discards or retries',async()=>{
+ for(const mode of ['uncertain','prepared']){
+  const h=fixture({merge:{ok:false,error:'ATTACHMENT_WRITE_UNCONFIRMED'},read:{ok:true,rows:[{...changedRow,'附件':'old-link'}]}});
+  h.state.rows=[changedRow];assert.equal(h.context.materialCandidateJournalPrepare(oldBase,changedRow),true);
+  if(mode==='uncertain')await h.context.cloudPush('form-save');
+  assert.equal(await h.context.materialCandidateRecoverAttachment(),false);
+  assert.equal(h.context.materialCandidateJournalRead().phase,mode==='uncertain'?'sent':'prepared');
+  assert.equal(h.calls.filter(p=>p.endsWith('/merge')).length,mode==='uncertain'?1:0);
+ }
 });
