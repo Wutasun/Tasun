@@ -168,3 +168,81 @@ test('candidate opt-in does not block unchanged attachment or empty new form whi
  assert.equal(c.materialAttachmentSaveAllowed(''),true);
  assert.equal(c.materialAttachmentSaveAllowed(h.file),false);
 });
+
+test('attachment dialog has all numbered steps in one form and real UI uses the dialog',()=>{
+ const start=page.indexOf('<dialog id="attachmentUploadDialog"'),end=page.indexOf('</dialog>',start),html=page.slice(start,end);
+ let cursor=0;for(const label of ['開啟本端檔案 1','開啟 Dropbox 2','上傳附件 3','確認附件 4']){const i=html.indexOf(label);assert.ok(i>cursor,label);cursor=i;}
+ assert.match(page,/id="formSaveBtn" type="button">儲存 5/);
+ assert.match(page,/if\(b.id==="openAttachBtn"\)\{ ev.preventDefault\(\); openAttachmentWizard\(\)/);
+ assert.match(page,/if\(attachmentWizard\)attachmentWizardFile\(ev\)/);
+});
+function wizardHarness(){
+ const h=harness(),c=h.ctx;
+ for(const id of ['attachStep1','attachStep2','attachStep3','attachStep4','attachWizardCancel','attachFolderUrl','attachLegacyFolder','attachSelectedName','attachFileLink','attachServerDirectory','attachManualLink','attachCurrentPath','attachFolderChoice','attachWizardStatus'])h.nodes['#'+id]={value:'',textContent:'',replaceChildren(){this.children=[];this.value='0';},appendChild(o){this.children.push(o);}};
+ h.nodes['#attachmentUploadDialog']={open:false,showModal(){this.open=true;},close(){this.open=false;}};
+ c.materialCandidateJournalRead=()=>null;
+ return h;
+}
+test('dialog legacy sequence selects file without automatic external open, then explicit open and confirm',async()=>{
+ const h=wizardHarness(),c=h.ctx;
+ assert.equal(c.openAttachmentWizard(),true);assert.equal(c.attachmentWizardPick(),true);
+ assert.equal(c.attachmentWizardFile({target:{files:[{name:'test.pdf'}]}}),true);assert.deepEqual(h.opened,[]);
+ h.nodes['#attachFolderUrl'].value=h.folder;
+ assert.equal(c.attachmentWizardOpenDropbox(),true);assert.deepEqual(h.opened,[h.folder]);
+ h.nodes['#attachFileLink'].value=h.file;
+ assert.equal(await c.attachmentWizardConfirm(),true);assert.equal(h.target.value,h.file);
+ assert.equal(h.nodes['#attachmentUploadDialog'].open,false);
+});
+test('dialog candidate uses explicit folder choice, no native prompts or automatic upload, and verifies before refill',async()=>{
+ const h=wizardHarness(),c=h.ctx,root='/fixture/material',calls=[];
+ c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
+ c.window.prompt=()=>{throw Error('unexpected prompt');};c.window.confirm=()=>{throw Error('unexpected confirm');};
+ c.apiPost=async(path,body)=>{
+  calls.push(path.split('/').pop());
+  if(path.endsWith('/capability'))return {ok:true,enabled:true,user:'user',uid:body.uid};
+  if(path.endsWith('/folders'))return {ok:true,path:root,root,folders:[],maxBytes:100};
+  assert.equal(body.folder,root);return {ok:true,url:h.file,audience:'no_one',folder:root};
+ };
+ await c.refreshMaterialCapability();assert.equal(c.openAttachmentWizard(),true);
+ c.attachmentWizardFile({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}});
+ assert.deepEqual(calls,['capability']);assert.equal(h.nodes['#attachLegacyFolder'].hidden,true);assert.equal(c.attachmentWizardChoose(),false);
+ assert.equal(c.attachmentWizardOpenDropbox(),true);
+ await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['capability','folders']);assert.equal(h.target.value,'old attachment');
+ assert.equal(c.attachmentWizardChoose(),true);await new Promise(r=>setImmediate(r));
+ assert.deepEqual(calls,['capability','folders','upload']);assert.equal(h.target.value,'old attachment');
+ assert.equal(await c.attachmentWizardConfirm(),true);assert.equal(h.target.value,h.file);
+ assert.deepEqual(calls,['capability','folders','upload','verify']);
+});
+test('dialog rejects account switch and cancel during directory selection makes no upload',async()=>{
+ const h=wizardHarness(),c=h.ctx,root='/fixture/material',calls=[];
+ c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
+ c.apiPost=async(path,body)=>{calls.push(path.split('/').pop());return path.endsWith('/capability')?{ok:true,enabled:true,user:'user',uid:body.uid}:{ok:true,path:root,root,folders:[],maxBytes:100};};
+ await c.refreshMaterialCapability();c.openAttachmentWizard();c.attachmentWizardFile({target:{files:[{name:'test.pdf',size:2}]}});
+ assert.equal(c.attachmentWizardOpenDropbox(),true);
+ await new Promise(r=>setImmediate(r));h.owner('other');assert.equal(c.attachmentWizardChoose(),false);assert.equal(c.closeAttachmentWizard(false),true);
+ await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['capability','folders']);assert.equal(h.target.value,'old attachment');
+});
+
+test('step 2 browses authorized folders and parent; step 3 alone uploads to selected child',async()=>{
+ const h=wizardHarness(),c=h.ctx,root='/fixture/material',child=root+'/sub',calls=[];
+ c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
+ c.apiPost=async(path,body)=>{
+  calls.push({op:path.split('/').pop(),path:body.path,folder:body.folder});
+  if(path.endsWith('/capability'))return {ok:true,enabled:true,user:'user',uid:body.uid};
+  if(path.endsWith('/folders')){const at=body.path||root;return {ok:true,path:at,root,folders:at===root?[{path:child}]:[],maxBytes:100};}
+  return {ok:true,url:h.file,audience:'no_one',folder:child};
+ };
+ await c.refreshMaterialCapability();c.openAttachmentWizard();
+ c.attachmentWizardFile({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}});
+ assert.equal(c.attachmentWizardOpenDropbox(),true);await new Promise(r=>setImmediate(r));
+ const sel=h.nodes['#attachFolderChoice'];sel.value='1';
+ assert.equal(c.attachmentWizardChoose(),false);assert.equal(c.attachmentWizardNavigate(),true);await new Promise(r=>setImmediate(r));
+ assert.equal(h.nodes['#attachCurrentPath'].textContent,child);
+ sel.value='parent';assert.equal(c.attachmentWizardNavigate(),true);await new Promise(r=>setImmediate(r));
+ assert.equal(h.nodes['#attachCurrentPath'].textContent,root);
+ sel.value='1';assert.equal(c.attachmentWizardNavigate(),true);await new Promise(r=>setImmediate(r));
+ assert.equal(calls.filter(x=>x.op==='upload').length,0);assert.deepEqual(h.opened,[]);
+ assert.equal(c.attachmentWizardChoose(),true);await new Promise(r=>setImmediate(r));
+ assert.equal(calls.filter(x=>x.op==='upload').length,1);assert.equal(calls.at(-1).folder,child);
+ assert.equal(await c.attachmentWizardConfirm(),true);
+});
