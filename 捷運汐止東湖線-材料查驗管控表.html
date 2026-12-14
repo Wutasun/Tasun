@@ -410,8 +410,8 @@
     <div class="modal-title" id="attachmentUploadTitle">附件上傳</div>
     <div style="display:grid;gap:12px">
       <div><button type="button" id="attachStep1">開啟本端檔案 1</button><div id="attachSelectedName" role="status" style="overflow-wrap:anywhere">尚未選取檔案</div></div>
-      <div><label for="attachFolderUrl">Dropbox 資料夾網址（僅本分頁）</label><input id="attachFolderUrl" type="url" style="width:100%;box-sizing:border-box" placeholder="貼上 Dropbox 資料夾網址"><button type="button" id="attachStep2">開啟 Dropbox 2</button></div>
-      <div id="attachServerDirectory" hidden><label for="attachFolderChoice">授權目錄</label><div id="attachCurrentPath" style="overflow-wrap:anywhere"></div><select id="attachFolderChoice" style="width:100%"></select><button type="button" id="attachStep3">上傳附件 3</button></div>
+      <div><div id="attachLegacyFolder"><label for="attachFolderUrl">Dropbox 資料夾網址（僅本分頁）</label><input id="attachFolderUrl" type="url" style="width:100%;box-sizing:border-box" placeholder="貼上 Dropbox 資料夾網址"></div><button type="button" id="attachStep2">開啟 Dropbox 2</button></div>
+      <div id="attachServerDirectory" hidden><label for="attachFolderChoice">授權目錄</label><div id="attachCurrentPath" style="overflow-wrap:anywhere"></div><select id="attachFolderChoice" style="width:100%"></select><div class="hint">選取子目錄即可進入；選定目前目錄後再上傳。</div><button type="button" id="attachStep3">上傳附件 3</button></div>
       <div id="attachManualLink" hidden><label for="attachFileLink">Dropbox 檔案分享連結</label><input id="attachFileLink" type="url" style="width:100%;box-sizing:border-box" placeholder="貼上剛上傳檔案的連結"></div>
       <div id="attachWizardStatus" role="status" aria-live="polite" style="overflow-wrap:anywhere"></div>
       <div class="actions"><button type="button" id="attachWizardCancel">取消</button><button type="button" id="attachStep4" disabled>確認附件 4</button></div>
@@ -1589,6 +1589,12 @@
           });
           var choice=ui?await ui.choose(listing,folders):window.prompt("授權目錄："+listing.path+"\n0. 使用目前目錄"+folders.map(function(f,i){return "\n"+(i+1)+". "+f.path.slice(f.path.lastIndexOf("/")+1);}).join(""),"0");
           if(choice===null||!current())return false;
+          if(ui&&choice==="parent"){
+            if(actual===root)return false;
+            path=listing.path.slice(0,listing.path.lastIndexOf("/"));
+            if(!materialCandidatePath(path)||!(path.toLowerCase()===root||path.toLowerCase().startsWith(root+"/")))return false;
+            continue;
+          }
           if(!/^(0|[1-9][0-9]*)$/.test(choice)||Number(choice)>folders.length){toast("目錄選擇無效。");return false;}
           if(choice!=="0"){path=folders[Number(choice)-1].path;continue;}
           if(!Number.isSafeInteger(file.size)||file.size<1||file.size>listing.maxBytes){toast("檔案容量不符合授權設定。");return false;}
@@ -1671,8 +1677,9 @@
     function attachmentWizardControls(w){
       var active=attachmentWizardCurrent(w),busy=!!(w&&(w.busy||w.flow?.candidateVerifyBusy));
       qs("#attachStep1").disabled=!active||busy||!!w?.flow?.uploadAttempted;
-      qs("#attachStep2").disabled=!active||!w?.file||(busy&&!w?.resolveChoice);
-      qs("#attachStep3").disabled=!active||!w?.resolveChoice||!!w?.flow?.uploadAttempted;
+      qs("#attachStep2").disabled=!active||!w?.file||busy||!!w?.flow?.uploadAttempted;
+      qs("#attachStep3").disabled=!active||!w?.resolveChoice||qs("#attachFolderChoice").value!=="0"||!!w?.flow?.uploadAttempted;
+      qs("#attachFolderChoice").disabled=!active||!w?.resolveChoice;
       qs("#attachStep4").disabled=!active||busy||!w?.file||(w.candidate?!w.flow?.candidateLink:!w.opened);
       qs("#attachWizardCancel").disabled=busy&&!w?.resolveChoice;
     }
@@ -1698,12 +1705,13 @@
       qs("#attachFolderUrl").value=configuredAttachmentFolder();
       qs("#attachSelectedName").textContent="尚未選取檔案";
       qs("#attachFileLink").value="";
-      qs("#attachServerDirectory").hidden=!w.candidate;
+      qs("#attachLegacyFolder").hidden=w.candidate;
+      qs("#attachServerDirectory").hidden=true;
       qs("#attachManualLink").hidden=w.candidate;
       qs("#attachCurrentPath").textContent="";
       qs("#attachFolderChoice").replaceChildren();
       dialog.showModal();
-      attachmentWizardStatus(w.candidate?"請選取本端檔案；Staging 上傳僅使用伺服器授權目錄，開啟 Dropbox 網頁不會變更上傳授權。":"請選取本端檔案，再開啟 Dropbox 上傳同一檔案，將檔案連結貼回表單。");
+      attachmentWizardStatus(w.candidate?"請選取本端檔案 1，再按開啟 Dropbox 2 選擇授權資料夾。":"請選取本端檔案，再開啟 Dropbox 上傳同一檔案，將檔案連結貼回表單。");
       attachmentWizardControls(w);
       if(w.candidate&&!materialAttachmentDirectoryCandidateEnabled())refreshMaterialCapability().then(function(){
         if(attachmentWizard!==w)return;
@@ -1725,35 +1733,47 @@
       attachmentFlow=w.flow;
       qs("#attachSelectedName").textContent=selected.name;
       qs("#attachFileLink").value="";
-      attachmentWizardStatus(w.candidate?"已選取檔案。可開啟 Dropbox 網頁 2 查看，或直接選擇授權目錄並上傳 3。":"已選取檔案，請開啟 Dropbox 2。");
-      if(w.candidate){
-        // The same server-controlled directory listing and upload validation as
-        // before; the user's choices now come from the dialog, not prompt().
-        w.busy=true;
-        uploadMaterialAttachmentCandidate(w.flow,selected,{
-          choose:function(listing,folders){
-            if(!attachmentWizardCurrent(w))return Promise.resolve(null);
-            qs("#attachCurrentPath").textContent=listing.path;
-            var choices=qs("#attachFolderChoice");choices.replaceChildren();
-            [{value:"0",label:"使用目前目錄"},...folders.map(function(f,i){return {value:String(i+1),label:"進入 "+f.path.slice(f.path.lastIndexOf("/")+1)};})].forEach(function(f){
-              var option=document.createElement("option");option.value=f.value;option.textContent=f.label;choices.appendChild(option);
-            });
-            return new Promise(function(resolve){w.resolveChoice=resolve;attachmentWizardControls(w);});
-          },
-          approved:function(){return attachmentWizardCurrent(w)&&w.uploadApproved===true;}
-        }).then(function(ok){
-          if(attachmentWizard!==w)return;
-          w.busy=false;
-          attachmentWizardStatus(ok?"附件已上傳並取得限制分享連結，請按確認附件 4。":w.flow.uploadAttempted?"上傳結果未確認，請勿重複上傳。":"未完成上傳；可取消或重新選取檔案。");
-          attachmentWizardControls(w);
-        });
-      }
+      qs("#attachServerDirectory").hidden=true;
+      qs("#attachCurrentPath").textContent="";
+      qs("#attachFolderChoice").replaceChildren();
+      attachmentWizardStatus("已選取檔案，請按開啟 Dropbox 2。");
       attachmentWizardControls(w);return true;
+    }
+    function attachmentWizardBrowse(w){
+      if(!attachmentWizardCurrent(w)||!w.candidate||!w.file||w.busy||w.flow?.uploadAttempted)return false;
+      w.busy=true;w.uploadApproved=false;
+      qs("#attachServerDirectory").hidden=false;
+      qs("#attachCurrentPath").textContent="讀取授權資料夾中…";
+      qs("#attachFolderChoice").replaceChildren();
+      attachmentWizardStatus("正在讀取 Dropbox 授權目錄。");
+      attachmentWizardControls(w);
+      uploadMaterialAttachmentCandidate(w.flow,w.file,{
+        choose:function(listing,folders){
+          if(!attachmentWizardCurrent(w))return Promise.resolve(null);
+          qs("#attachCurrentPath").textContent=listing.path;
+          var choices=qs("#attachFolderChoice");choices.replaceChildren();
+          var options=[{value:"0",label:"使用目前目錄"}];
+          if(listing.path.toLowerCase()!==listing.root.toLowerCase())options.push({value:"parent",label:"返回上層目錄"});
+          options=options.concat(folders.map(function(f,i){return {value:String(i+1),label:"進入 "+f.path.slice(f.path.lastIndexOf("/")+1)};}));
+          options.forEach(function(f){var option=document.createElement("option");option.value=f.value;option.textContent=f.label;choices.appendChild(option);});
+          choices.value="0";
+          attachmentWizardStatus(folders.length?"選取子目錄進入，或按上傳附件 3 使用目前目錄。":"目前目錄沒有可選子目錄，可使用目前目錄上傳。");
+          return new Promise(function(resolve){w.resolveChoice=resolve;attachmentWizardControls(w);});
+        },
+        approved:function(){return attachmentWizardCurrent(w)&&w.uploadApproved===true;}
+      }).then(function(ok){
+        if(attachmentWizard!==w)return;
+        w.busy=false;
+        attachmentWizardStatus(ok?"附件已上傳並取得限制分享連結，請按確認附件 4。":w.flow.uploadAttempted?"上傳結果未確認，請勿重複上傳。":"未完成目錄或上傳操作；可重新開啟 Dropbox 2。");
+        attachmentWizardControls(w);
+      });
+      return true;
     }
     function attachmentWizardOpenDropbox(){
       var w=attachmentWizard;
       // Opening an external tab is a direct user action, never automatic.
-      if(!attachmentWizardCurrent(w)||!w.file||w.flow?.uploadAttempted&&!w.flow.candidateLink)return false;
+      if(!attachmentWizardCurrent(w)||!w.file||w.busy||w.flow?.uploadAttempted)return false;
+      if(w.candidate)return attachmentWizardBrowse(w);
       var url=dropboxAttachmentUrl(qs("#attachFolderUrl").value,"folder");
       if(!url){attachmentWizardStatus("請輸入有效的 Dropbox 資料夾網址。");return false;}
       try{sessionStorage.setItem(attachmentFolderKey(),url);}catch(_e){attachmentWizardStatus("資料夾網址無法暫存。");return false;}
@@ -1762,13 +1782,22 @@
       attachmentWizardStatus(w.candidate?"Dropbox 已開啟；Staging 檔案仍只由授權目錄上傳 3。":"請於 Dropbox 上傳同一檔案，再將檔案分享連結貼回此表單。");
       attachmentWizardControls(w);return true;
     }
-    function attachmentWizardChoose(){
+    function attachmentWizardNavigate(){
       var w=attachmentWizard;
       if(!attachmentWizardCurrent(w)||!w.resolveChoice||w.flow.uploadAttempted)return false;
-      var choice=qs("#attachFolderChoice").value,resolve=w.resolveChoice;
-      w.resolveChoice=null;w.uploadApproved=choice==="0";
-      attachmentWizardStatus(choice==="0"?"上傳中，不覆蓋既有檔案，請勿重複操作。":"正在讀取授權子目錄。");
+      var choice=qs("#attachFolderChoice").value;
+      if(choice==="0"){attachmentWizardControls(w);return true;}
+      if(choice!=="parent"&&!/^[1-9][0-9]*$/.test(choice))return false;
+      var resolve=w.resolveChoice;w.resolveChoice=null;w.uploadApproved=false;
+      attachmentWizardStatus("正在讀取授權目錄。");
       attachmentWizardControls(w);resolve(choice);return true;
+    }
+    function attachmentWizardChoose(){
+      var w=attachmentWizard;
+      if(!attachmentWizardCurrent(w)||!w.resolveChoice||w.flow.uploadAttempted||qs("#attachFolderChoice").value!=="0")return false;
+      var resolve=w.resolveChoice;w.resolveChoice=null;w.uploadApproved=true;
+      attachmentWizardStatus("上傳中，不覆蓋既有檔案，請勿重複操作。");
+      attachmentWizardControls(w);resolve("0");return true;
     }
     async function attachmentWizardConfirm(){
       var w=attachmentWizard;
@@ -1856,7 +1885,7 @@
       ensureActionControlsR564();
       qs("#editBtn").onclick=toggleMenu;
       qs("#attachmentUploadDialog").addEventListener("cancel",function(ev){ev.preventDefault();closeAttachmentWizard(false);});
-      document.addEventListener("change",function(ev){if(ev.target&&ev.target.id==="attachmentFileInput"){if(attachmentWizard)attachmentWizardFile(ev);else openDropboxDrive(ev);}},true);
+      document.addEventListener("change",function(ev){if(ev.target&&ev.target.id==="attachmentFileInput"){if(attachmentWizard)attachmentWizardFile(ev);else openDropboxDrive(ev);}else if(ev.target&&ev.target.id==="attachFolderChoice")attachmentWizardNavigate();},true);
       document.addEventListener("click",function(ev){
         var b=ev.target && ev.target.closest ? ev.target.closest("button,a,[role='button']") : null;
         var tr=ev.target && ev.target.closest ? ev.target.closest("#"+TABLE_ID+" tbody tr") : null;
