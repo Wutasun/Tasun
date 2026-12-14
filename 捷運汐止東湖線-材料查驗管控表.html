@@ -951,6 +951,7 @@
     }
     function saveForm(){
       if(!canEdit()) return;
+      if(materialCandidateRequested()&&state.syncing){toast("目前正在同步，請完成後再儲存。");return false;}
       var data=formData(), t=now(), rows=state.rows.slice();
       if(!materialAttachmentSaveAllowed(data["附件"])){toast("附件尚未完成驗證，請先確認附件再儲存。");return false;}
       if(n(data["進料數量"]) && (!isFinite(Number(data["進料數量"])) || Number(data["進料數量"])<0)){ toast("進料數量請輸入 0 或以上的數值。"); var quantityInput=formFieldElR570("進料數量"); if(quantityInput) quantityInput.focus(); return false; }
@@ -1039,13 +1040,41 @@
       saveLocal(active.concat(del));
       return active;
     }
+    // Candidate-only confirmation: compare the actual server response, not the
+    // optimistic merged local cache. No changes to legacy sync when disabled.
+    function materialCandidateAttachmentEchoMatches(expected, received){
+      if(!Array.isArray(expected)||!Array.isArray(received))return false;
+      var byUid=new Map(),duplicate=new Set();
+      received.forEach(function(r){
+        if(!r||typeof r.uid!=="string")return;
+        if(byUid.has(r.uid))duplicate.add(r.uid);
+        byUid.set(r.uid,r);
+      });
+      return expected.every(function(r){
+        if(!r||r.deleted)return true;
+        var actual=byUid.get(r.uid);
+        return typeof r.uid==="string"&&!!actual&&!duplicate.has(r.uid)&&!actual.deleted&&
+          typeof (actual["附件"]??"")==="string"&&
+          (actual["附件"]??"")===(r["附件"]??"");
+      });
+    }
+    function materialCandidateSyncUnconfirmed(){
+      state.cloudConfirmed=false;setBadge("#cloudText","未確認","warn");return false;
+    }
     async function cloudPull(reason){
       setBadge("#cloudText","連線中","warn");
       var js=await apiPost("/api/tasun/read",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,reason:reason||"pull"});
       if(js && js.ok && Array.isArray(js.rows)){
         if(Number(js.nextItemNumber)>0) state.nextItemNo=Number(js.nextItemNumber);
         mergeIncoming(state.rows.concat(deletedRows()), js.rows);
-        state.cloudConfirmed=true; state.lastSyncAt=now(); refreshOptions(); renderRows(filteredRows(),"cloud-pull");
+        var candidate=materialCandidateRequested();
+        var verified=!candidate||(!state.candidatePushUnconfirmed&&(!state.candidateAttachmentReadback||materialCandidateAttachmentEchoMatches(state.candidateAttachmentReadback,js.rows)));
+        if(candidate&&verified)state.candidateAttachmentReadback=null;
+        if(candidate&&!verified)state.candidatePushUnconfirmed=true;
+        state.cloudConfirmed=verified;
+        if(verified)state.lastSyncAt=now();
+        refreshOptions(); renderRows(filteredRows(),"cloud-pull");
+        if(!verified)return materialCandidateSyncUnconfirmed();
         setBadge("#cloudText","同步","ok"); return true;
       }
       state.cloudConfirmed=false; setBadge("#cloudText","未確認","warn"); return false;
@@ -1054,10 +1083,26 @@
       if(!canEdit()) return false;
       var payloadRows=dedupeRows(state.rows.concat(deletedRows()), true);
       var payloadTombs=dedupeTombstonesR576(deletedRows());
+      var candidate=materialCandidateRequested();
+      if(candidate){
+        state.candidatePushUnconfirmed=true;
+        // Capture scalar values; later local mutation must not alter the expected result.
+        state.candidateAttachmentReadback=payloadRows.filter(function(r){return r&&!r.deleted;}).map(function(r){return {uid:r.uid,"附件":r["附件"]??""};});
+        materialCandidateSyncUnconfirmed();
+      }
       var js=await apiPost("/api/tasun/merge",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,payload:{rows:payloadRows,db:payloadRows,deletedRows:payloadTombs,tombstones:payloadTombs},reason:reason||"merge"});
       if(js && js.ok){
+        if(candidate&&!materialCandidateAttachmentEchoMatches(state.candidateAttachmentReadback,js.rows)){
+          toast("附件寫入結果尚未確認，請勿重複上傳。");return materialCandidateSyncUnconfirmed();
+        }
         if(Number(js.nextItemNumber)>0) state.nextItemNo=Number(js.nextItemNumber);
         if(Array.isArray(js.rows)) mergeIncoming(payloadRows, js.rows);
+        if(candidate){
+          // A merge echo is not the independent readback. Do not show synced yet.
+          state.candidatePushUnconfirmed=false;
+          state.cloudConfirmed=false;renderRows(filteredRows(),"cloud-push");
+          setBadge("#cloudText","待下傳確認","warn");return true;
+        }
         state.cloudConfirmed=true; state.lastSyncAt=now(); renderRows(filteredRows(),"cloud-push"); setBadge("#cloudText","同步","ok"); return true;
       }
       if(js && /^ITEM_NUMBER_/.test(n(js.error))) toast(js.error==="ITEM_NUMBER_REPAIR_ADMIN_REQUIRED" ? "既有項次需要 admin 登入同步一次後，其他使用者才能繼續同步。" : (js.error==="ITEM_NUMBER_DUPLICATE" ? "項次重複或已保留，請改用未使用的新編號。" : (js.error==="ITEM_NUMBER_RETIRED" ? "不可重用已發放過的項次；請改用新的未發放編號。" : "項次格式或編號狀態不符，請檢查後再試。")));
@@ -1067,8 +1112,9 @@
       if(state.syncing) return false; state.syncing=true;
       try{
         saveLocal(state.rows.concat(deletedRows()));
-        if(canEdit()) await cloudPush(reason || "mutation");
-        await cloudPull(reason || "mutation-after-push");
+        var pushed=canEdit()?await cloudPush(reason || "mutation"):false;
+        if(materialCandidateRequested()&&!pushed)return materialCandidateSyncUnconfirmed();
+        return await cloudPull(reason || "mutation-after-push");
       }finally{ state.syncing=false; }
     }
     async function manualCloudRoundtrip(){
@@ -1357,12 +1403,14 @@
     function materialAttachmentCandidateEnabled(){return materialAttachmentDirectoryCandidateEnabled();}
     // UX guard only. Server-side enforcement for changed links is required before activation.
     function materialAttachmentSaveAllowed(value){
-      if(materialCandidateRequested()&&!materialAttachmentDirectoryCandidateEnabled())return false;
-      if(!materialAttachmentCandidateEnabled()&&!materialAttachmentDirectoryCandidateEnabled())return true;
+      var requested=materialCandidateRequested();
+      if(!requested&&!materialAttachmentCandidateEnabled()&&!materialAttachmentDirectoryCandidateEnabled())return true;
       if(attachmentFlow&&(attachmentFlow.uploadBusy||attachmentFlow.candidateVerifyBusy))return false;
       var initial;try{initial=JSON.parse(state.formInitial||"{}");}catch(_e){return false;}
       var url=String(value||"");
+      // No new attachment is being authorized. Preserve existing form operations.
       if(url===String(initial&&initial["附件"]||""))return true;
+      if(requested&&!materialAttachmentDirectoryCandidateEnabled())return false;
       // Preserve the existing ability to explicitly clear an attachment.
       if(!url)return true;
       var proof=materialAttachmentVerified;

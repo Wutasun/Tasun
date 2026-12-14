@@ -158,3 +158,13 @@ test('attachment capability binds confirmed grant to active actor, row and form'
  h.owner('other');assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),false);
  h.owner('user');c.state.formUid='other';assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),false);
 });
+
+test('candidate opt-in does not block unchanged attachment or empty new form while grant is unavailable',()=>{
+ const h=harness(),c=h.ctx;c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
+ c.state.formInitial=JSON.stringify({'附件':'old attachment'});
+ assert.equal(c.materialAttachmentSaveAllowed('old attachment'),true);
+ assert.equal(c.materialAttachmentSaveAllowed(h.file),false);
+ c.state.formMode='add';c.state.formUid='';c.state.formInitial='{}';
+ assert.equal(c.materialAttachmentSaveAllowed(''),true);
+ assert.equal(c.materialAttachmentSaveAllowed(h.file),false);
+});
