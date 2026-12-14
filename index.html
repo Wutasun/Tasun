@@ -2698,11 +2698,18 @@ body:not(.locked) #loginOverlay{display:none!important;}
             headers:{ 'accept':'application/json' },
             ...(controller ? { signal:controller.signal } : {})
           });
-          const json = await res.json().catch(()=>null);
+          const json = await res.json().catch(error=>{
+            // An aborted response body is a timeout, not malformed JSON.
+            if(controller && controller.signal.aborted) throw error;
+            return null;
+          });
           return { ok:res.ok, status:res.status, json };
         }catch(err){
           if(controller && controller.signal.aborted){
-            throw new Error('權責表清單讀取逾時');
+            const error = new Error('權責表清單讀取逾時');
+            error.authTableRetryable = true;
+            error.authTableTimeout = true;
+            throw error;
           }
           throw err;
         }finally{
@@ -2812,6 +2819,7 @@ body:not(.locked) #loginOverlay{display:none!important;}
       }
       async function fetchAuthTableSnapshotWithRetry(fetchSnapshot){
         let lastError = null;
+        let timeouts = 0;
         for(let attempt = 0; attempt <= AUTH_TABLE_SYNC_RETRY_DELAYS_MS.length; attempt++){
           try{
             const result = await fetchSnapshot();
@@ -2824,6 +2832,9 @@ body:not(.locked) #loginOverlay{display:none!important;}
             return result;
           }catch(error){
             lastError = error;
+            // At most one retry after a 30-second timeout; do not exhaust all
+            // network/5xx retries with repeated long waits.
+            if(error && error.authTableTimeout && ++timeouts >= 2) throw error;
             if(!isRetryableAuthTableFetchError(error) || attempt >= AUTH_TABLE_SYNC_RETRY_DELAYS_MS.length) throw error;
             await new Promise(resolve => setTimeout(resolve, AUTH_TABLE_SYNC_RETRY_DELAYS_MS[attempt]));
           }
@@ -2874,7 +2885,8 @@ body:not(.locked) #loginOverlay{display:none!important;}
             if(CURRENT_USER) refreshButtonsForCurrentUser();
             authTableSyncError = String(e && e.message || e || '權責表讀取失敗');
             console.warn('auth authority roster sync failed', e);
-            if(isRetryableAuthTableFetchError(e)) scheduleAuthTableRecoveryRetry();
+            // A terminal timeout already exhausted its bounded retry budget.
+            if(isRetryableAuthTableFetchError(e) && !e.authTableTimeout) scheduleAuthTableRecoveryRetry();
             return false;
           }finally{
             authTableSyncPromise = null;
