@@ -180,3 +180,25 @@ test('folder chooser navigates, returns, creates a child, refreshes and uploads 
  assert.deepEqual(calls,[['folders',''],['folders',sub],['folders',root],['create-folder',root],['folders',created],['folders',created],['upload',created]]);
  assert.equal(choices.length,0);assert.equal(h.target.value,'old attachment');
 });
+
+test('staging folder controls display stable trailing step numbers without changing choices',async()=>{
+ const h=harness(),c=h.ctx,labels=[];
+ let dialog;
+ function element(tag){
+  const e={style:{},events:{},setAttribute(){},appendChild(child){if(child.type==='button')labels.push(child);},addEventListener(name,fn){this.events[name]=fn;},showModal(){},close(){this.events.close();},remove(){}};
+  if(tag==='dialog')dialog=e;return e;
+ }
+ c.document={body:{appendChild(){}},createElement:element};
+ const result=c.chooseMaterialFolder({path:'/example/material'},[{path:'/example/material/sub',name:'sub'}],true);
+ assert.deepEqual(labels.map(b=>b.textContent),['↑ 上一層 2-1','＋ 新增子目錄 2-2','重新整理 2-3','📁 sub  › 2-4','使用目前目錄 2-5','取消 2-6']);
+ labels[4].events.click();assert.equal(await result,'0');
+ labels.length=0;
+ const rootResult=c.chooseMaterialFolder({path:'/example/material'},[],false);
+ assert.deepEqual(labels.map(b=>b.textContent),['＋ 新增子目錄 2-2','重新整理 2-3','使用目前目錄 2-5','取消 2-6']);
+ labels[3].events.click();assert.equal(await rootResult,null);
+ for(const id of ['#openAttachBtn','#confirmAttachBtn','#formSaveBtn'])h.nodes[id]={};
+ c.labelMaterialQaSteps(true);
+ assert.deepEqual(['#openAttachBtn','#confirmAttachBtn','#formSaveBtn'].map(id=>h.nodes[id].textContent),['附件上傳 1','確認附件 4','儲存 5']);
+ c.labelMaterialQaSteps(false);
+ assert.deepEqual(['#openAttachBtn','#confirmAttachBtn','#formSaveBtn'].map(id=>h.nodes[id].textContent),['附件上傳','確認','儲存']);
+});
