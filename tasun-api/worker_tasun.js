@@ -27,7 +27,7 @@ async function cDirectoryOperation(operation, input) {
 //   DEFAULT_PASSWORD_HASH   -> optional bootstrap hash; configure securely before seeding default users
 
 const SERVICE_VERSION = 'v5.0-r501-official-documents-textplain-sessionbridge-sync-20260607';
-const WORKER_REVISION = 'material-dropbox-stage-d-20261214-r1';
+const WORKER_REVISION = 'material-dropbox-stage-d-20261214-r2';
 
 const STORE_KEYS = {
   navButtons: 'auth-table:navButtons',

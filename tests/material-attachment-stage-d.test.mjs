@@ -21,3 +21,32 @@ const r=await prepareStageDAttachmentRows({bindings:b,me,incomingRows:[source],b
 await assert.rejects(prepareStageDAttachmentRows({bindings:b,me,incomingRows:[source,{uid:'other'}],base}),{code:'ATTACHMENT_QA_SCOPE_DENIED'});
 await assert.rejects(prepareStageDAttachmentRows({bindings:b,me,incomingRows:[source],base:{...base,rev:0}}),{code:'ATTACHMENT_BASE_CONFLICT'});
 });
+
+test('Stage D second actor requires exact separate opt-in, own live session and explicit grant',async()=>{
+ const h=fixture(),second='g3_crosspsc_qa_write_261109',other={...me,u:second};
+ const grant={'汐東文件管理表.html':{xidong_material_inspection_control:true}};
+ h.setMatrix({users:{[u]:grant,[second]:grant}});
+ const args={...h.args,requireFreshSession:async()=>({ok:true,me:other})};
+ assert.equal(await createStageDBindings(args).authorizeRow(other,uid),false);
+ const enabled={...args,env:{...args.env,TASUN_STAGE_D_SECOND_QA_USER:second}};
+ const b=createStageDBindings(enabled);assert.ok(b);
+ assert.equal(await b.authorizeRow(other,uid),true);
+ assert.equal((await b.captureWriteAuthority(other)).username,second);
+ assert.equal(await b.authorizeMaterial(me),false);
+ assert.equal(await b.authorizeRow(other,'other'),false);
+ assert.equal(await b.authorizeMaterial({...other,r:'read'}),false);
+ assert.equal(await b.authorizeMaterial({...other,r:'admin'}),false);
+ assert.equal(await b.authorizeMaterial({...other,source:'bridge'}),false);
+ for(const value of [second+',other','other','',second.toUpperCase()])assert.equal(createStageDBindings({...args,env:{...args.env,TASUN_STAGE_D_SECOND_QA_USER:value}}),null);
+ h.setMatrix({users:{[u]:grant}});assert.equal(await b.authorizeRow(other,uid),false);
+});
+test('two actors using same original version: later stale change cannot replace committed attachment',async()=>{
+ let current=raw;
+ const b={authorizeMaterial:async()=>true,load:async()=>current,createService:()=>({verifyStoredLink:async({url})=>({ok:true,url,audience:'no_one',folder:'/Tasun-C-QA/材料'})})};
+ const original={uid,updatedAt:1,rev:1,previousAttachment:'old'};
+ const a=await prepareStageDAttachmentRows({bindings:b,me,incomingRows:[{uid,updatedAt:2,rev:2,'附件':'first'}],base:{...original,nextAttachment:'first'}});
+ current=a.rows[0];
+ await assert.rejects(prepareStageDAttachmentRows({bindings:b,me:{...me,u:'g3_crosspsc_qa_write_261109'},incomingRows:[{uid,updatedAt:3,rev:3,'附件':'second'}],base:{...original,nextAttachment:'second'}}),{code:'ATTACHMENT_BASE_CONFLICT'});
+ assert.equal(JSON.parse(current.data)['附件'],'first');
+ assert.equal(JSON.parse(current.data).unrelated,'keep');
+});

@@ -39,7 +39,7 @@ test('health reports revision without touching D1', async () => {
   const worker = await loadWorker();
   const response = await worker.fetch(new Request('https://example.invalid/api/tasun/health'), {});
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).workerRevision, 'material-dropbox-stage-d-20261214-r1');
+  assert.equal((await response.json()).workerRevision, 'material-dropbox-stage-d-20261214-r2');
 });
 
 test('Staging Pages root and single-label preview pass CORS; unrelated origins do not', async () => {

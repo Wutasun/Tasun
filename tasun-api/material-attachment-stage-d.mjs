@@ -1,12 +1,12 @@
 // Scheme D: isolated adapter around the exact PR #206 generic authority/provider.
-// This first deployment candidate is restricted to the previously reviewed QA actor and row.
-// Expanding the set requires evidence of additional isolated QA identities/rows, not role fallback.
+// Scheme D two-actor verification: only two reviewed Write QA identities and the same synthetic row.
+// The second actor is explicitly enabled by the Stage D-only configuration; legacy QA scope is unchanged.
 import {createMaterialAttachmentBindings} from './material-attachment-bindings-candidate.mjs';
 import {validateMaterialAttachmentBase,validateMaterialAttachmentMerge} from './material-attachment-merge-candidate.mjs';
 const host='tasun-worker-staging.wutasun.workers.dev';
 const origin='https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev';
 const resource='sxdh-material-inspection-control';
-const uid='ic-mxhqylby-ev2w7g1d',actor='g3_crosspc_qa_write_261109';
+const uid='ic-mxhqylby-ev2w7g1d',actor='g3_crosspc_qa_write_261109',secondActor='g3_crosspsc_qa_write_261109';
 const deny=(code,status)=>{throw Object.assign(new Error(code),{code,status});};
 export function isStageDOrigin(request,env){
  return env?.TASUN_STAGE_D_ENABLED==='1'&&env.STAGING_PREVIEW_CORS_PROJECT_DOMAIN==='tasun-g3-pr104-preview.pages.dev'&&new URL(request.url).origin==='https://'+host&&request.headers.get('Origin')===origin;
@@ -21,6 +21,9 @@ function hydrate(raw){
 }
 export function createStageDBindings({request,env,requireFreshSession}={}){
  if(!isStageDOrigin(request,env)||env.TASUN_MATERIAL_QA_USERS!==actor||env.TASUN_MATERIAL_QA_ROW_UIDS!==uid||env.TASUN_MATERIAL_ATTACHMENT_ENABLED!=='1'||env.TASUN_C_QA_ENABLED!=='1'||env.TASUN_D2_OAUTH_ENABLED!=='1'||env.TASUN_ALLOW_BROWSER_SESSION_BRIDGE!=='0')return null;
+ if(env.TASUN_STAGE_D_SECOND_QA_USER!==undefined&&env.TASUN_STAGE_D_SECOND_QA_USER!==secondActor)return null;
+ const actors=new Set([actor]);
+ if(env.TASUN_STAGE_D_SECOND_QA_USER===secondActor)actors.add(secondActor);
  // Existing Staging OAuth secrets are mapped in memory only. No secret creation,
  // copy to a different environment, logging, or change of OAuth authorization.
  const scopedEnv={DB:env.DB,TASUN_MATERIAL_ATTACHMENT_ENABLED:'1',TASUN_MATERIAL_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_MATERIAL_ATTACHMENT_ORIGIN:origin,
@@ -29,7 +32,7 @@ export function createStageDBindings({request,env,requireFreshSession}={}){
  TASUN_MATERIAL_DROPBOX_APP_KEY:env.TASUN_STAGING_DROPBOX_APP_KEY,TASUN_MATERIAL_DROPBOX_APP_SECRET:env.TASUN_STAGING_DROPBOX_APP_SECRET,TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:env.TASUN_STAGING_DROPBOX_REFRESH_TOKEN};
  const core=createMaterialAttachmentBindings({request,env:scopedEnv,requireFreshSession});
  if(!core)return null;
- const scoped=me=>me?.u===actor&&me.r==='write';
+ const scoped=me=>actors.has(me?.u)&&me.r==='write';
  const load=async()=>{
   const r=await env.DB.prepare('SELECT resourceKey,uid,data,updatedAt,rev,deleted FROM tasun_rows WHERE resourceKey=? AND uid=?').bind(resource,uid).all();
   return Array.isArray(r?.results)&&r.results.length===1&&hydrate(r.results[0])?r.results[0]:null;
