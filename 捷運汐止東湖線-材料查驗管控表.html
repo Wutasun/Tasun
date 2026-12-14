@@ -1377,6 +1377,31 @@
     function materialCandidatePath(path){
       return typeof path==="string"&&path.length<=1024&&path.startsWith("/")&&!/[\\%?#\x00-\x1f\x7f]/.test(path)&&path.slice(1).split("/").every(function(p){return p&&p!=="."&&p!==".."&&p===p.trim();});
     }
+    // Staging-only folder chooser; plain text prevents provider names becoming markup.
+    function chooseMaterialFolder(listing,folders,canGoUp){
+      var dialog=document.createElement("dialog");
+      var fallback=function(){return window.prompt("授權目錄："+listing.path+"\n0. 使用目前目錄\n"+(canGoUp?"u. 上一層\n":"")+"n. 新增子目錄\nr. 重新整理"+folders.map(function(f,i){return "\n"+(i+1)+". "+f.path.slice(f.path.lastIndexOf("/")+1);}).join(""),"0");};
+      if(!document.body||typeof dialog.showModal!=="function")return Promise.resolve(fallback());
+      return new Promise(function(resolve){
+        var selected=null;
+        dialog.style.cssText="max-width:min(92vw,520px);width:100%;max-height:85vh;overflow:auto;padding:16px;border:1px solid #aaa;border-radius:12px;color:inherit;background:Canvas;";
+        dialog.setAttribute("aria-label","授權目錄");
+        var title=document.createElement("h3");title.textContent="授權目錄";dialog.appendChild(title);
+        var loc=document.createElement("p");loc.textContent=listing.path;loc.style.overflowWrap="anywhere";dialog.appendChild(loc);
+        function add(label,value){
+          var b=document.createElement("button");b.type="button";b.textContent=label;
+          b.style.cssText="display:block;width:100%;margin:6px 0;padding:10px;text-align:left;white-space:normal;overflow-wrap:anywhere;";
+          b.addEventListener("click",function(){selected=value;dialog.close();});dialog.appendChild(b);
+        }
+        if(canGoUp)add("↑ 上一層","u");
+        add("＋ 新增子目錄","n");add("重新整理","r");
+        folders.forEach(function(f,i){add("📁 "+(typeof f.name==="string"?f.name:f.path.slice(f.path.lastIndexOf("/")+1))+"  ›",String(i+1));});
+        add("使用目前目錄","0");add("取消",null);
+        dialog.addEventListener("close",function(){dialog.remove();resolve(selected);},{once:true});
+        document.body.appendChild(dialog);
+        try{dialog.showModal();}catch(_e){dialog.remove();resolve(fallback());}
+      });
+    }
     async function uploadMaterialAttachmentCandidate(flow,file){
       var target=formFieldElR570("附件");
       if(!materialAttachmentDirectoryCandidateEnabled()||!attachmentFlowCurrent(flow)||!target||flow.uploadBusy||flow.uploadAttempted)return false;
@@ -1394,8 +1419,24 @@
           var folders=listing.folders.filter(function(f){
             return f&&materialCandidatePath(f.path)&&f.path.toLowerCase().slice(0,f.path.lastIndexOf("/"))===actual;
           });
-          var choice=window.prompt("授權目錄："+listing.path+"\n0. 使用目前目錄"+folders.map(function(f,i){return "\n"+(i+1)+". "+f.path.slice(f.path.lastIndexOf("/")+1);}).join(""),"0");
+          var choice=await chooseMaterialFolder(listing,folders,actual!==root);
           if(choice===null||!current())return false;
+          if(choice==="u"){if(actual!==root)path=listing.path.slice(0,listing.path.lastIndexOf("/"));else path=listing.path;continue;}
+          if(choice==="r"){path=listing.path;continue;}
+          if(choice==="n"){
+            var name=window.prompt("請輸入新子目錄名稱","");
+            if(!current())return false;
+            path=listing.path;
+            if(name===null)continue;
+            if(name.length>255||name.includes("/")||!materialCandidatePath(path+"/"+name)||name!==name.normalize("NFC")){toast("子目錄名稱無效。");continue;}
+            if(folders.some(function(f){return f.path.toLowerCase()===(path+"/"+name).toLowerCase();})){toast("同名子目錄已存在，請直接選取。");continue;}
+            var created=await apiPost("/api/tasun/material/attachment/create-folder",{path:path,name:name});
+            if(!current())return false;
+            if(!created||created.ok!==true||!materialCandidatePath(created.path)||created.path.toLowerCase()!==(path+"/"+name).toLowerCase()){
+              toast("新增子目錄未確認，請重新整理確認結果，勿重複建立。");continue;
+            }
+            path=created.path;continue;
+          }
           if(!/^(0|[1-9][0-9]*)$/.test(choice)||Number(choice)>folders.length){toast("目錄選擇無效。");return false;}
           if(choice!=="0"){path=folders[Number(choice)-1].path;continue;}
           if(!Number.isSafeInteger(file.size)||file.size<1||file.size>listing.maxBytes){toast("檔案容量不符合授權設定。");return false;}

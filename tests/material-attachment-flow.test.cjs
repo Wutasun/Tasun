@@ -164,3 +164,19 @@ test('staging capability rejects stale or denied response without falling back t
  assert.equal(c.materialAttachmentSaveAllowed(h.file),false);
  assert.deepEqual(h.opened,[]);
 });
+
+test('folder chooser navigates, returns, creates a child, refreshes and uploads only to selected folder',async()=>{
+ const h=harness(),c=h.ctx;c.materialAttachmentDirectoryCandidateEnabled=()=>true;
+ const root='/example/material',sub=root+'/sub',created=root+'/new',calls=[],choices=['1','u','n','new','r','0'];
+ c.window.prompt=()=>choices.shift();
+ c.apiPost=async(path,body)=>{
+  calls.push([path.split('/').pop(),body.path||body.folder||'']);
+  if(path.endsWith('/folders'))return {ok:true,root,path:body.path||root,folders:!body.path||body.path===root?[{path:sub,name:'sub'}]:[],maxBytes:100};
+  if(path.endsWith('/create-folder')){assert.equal(body.path,root);assert.equal(body.name,'new');return {ok:true,path:created,name:'new'};}
+  assert.equal(body.folder,created);return {ok:true,url:h.file,audience:'no_one',folder:created};
+ };
+ c.startAttachmentSelection();
+ assert.equal(await c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),true);
+ assert.deepEqual(calls,[['folders',''],['folders',sub],['folders',root],['create-folder',root],['folders',created],['folders',created],['upload',created]]);
+ assert.equal(choices.length,0);assert.equal(h.target.value,'old attachment');
+});

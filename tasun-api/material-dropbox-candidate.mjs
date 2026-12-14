@@ -83,6 +83,25 @@ async function listFolders({role,path,fetchImpl=workerFetch}){
   return fail(codes.includes(e?.safeCode)?e.safeCode:'FOLDER_UNAVAILABLE');
  }
 }
+// Create exactly one child inside the authorized root. Never overwrite or autorename.
+async function createFolder({role,path,name,fetchImpl=workerFetch}){
+ if(!permittedFolder(role,path))return fail('FOLDER_FORBIDDEN');
+ if(typeof name!=='string'||name.length>255||name.includes('/')||!validPath('/'+name)||!validPath(path+'/'+name))return fail('FOLDER_NAME_INVALID');
+ const credential=await resolveOperationToken();
+ if(!credential.ok)return credential;
+ try{
+  const m=await rpc(credential.token,'files/get_metadata',{path},fetchImpl);
+  if(tag(m)!=='folder'||!permittedFolder(role,m.path_lower)||lower(m.path_lower)!==lower(path))return fail('FOLDER_UNVERIFIED');
+  const child=m.path_lower+'/'+name;
+  if(!permittedFolder(role,child))return fail('FOLDER_FORBIDDEN');
+  const result=await rpc(credential.token,'files/create_folder_v2',{path:child,autorename:false},fetchImpl);
+  const created=result?.metadata;
+  if(tag(created)!=='folder'||!permittedFolder(role,created.path_lower)||lower(created.path_lower)!==lower(child)||created.name!==name)return fail('FOLDER_CREATE_UNCONFIRMED');
+  return {ok:true,path:created.path_lower,name:created.name};
+ }catch(e){
+  return fail(['DROPBOX_SCOPE_MISSING','DROPBOX_ACCESS_DENIED','DROPBOX_AUTH_FAILED','DROPBOX_TOKEN_EXPIRED'].includes(e?.safeCode)?e.safeCode:'FOLDER_CREATE_UNCONFIRMED');
+ }
+}
 async function verifyDirectoryLink(args){return verifyLink(args,true);}
 // Merge verification derives the file name from provider metadata, never from client input.
 async function verifyStoredLink({role,url,fetchImpl=workerFetch}){return verifyLink({role,url,fetchImpl},false);}
@@ -133,5 +152,5 @@ async function uploadDirectoryFile({role,folder,name,base64,fetchImpl=workerFetc
  }catch{return fail(uploaded?'UPLOADED_LINK_UNVERIFIED':'UPLOAD_FAILED');}
 }
 
- return Object.freeze({permittedFolder,listFolders,verifyDirectoryLink,verifyStoredLink,uploadDirectoryFile});
+ return Object.freeze({permittedFolder,listFolders,createFolder,verifyDirectoryLink,verifyStoredLink,uploadDirectoryFile});
 }

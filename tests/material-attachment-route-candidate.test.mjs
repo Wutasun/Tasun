@@ -28,3 +28,11 @@ test('route bounds request size and forwards only server-derived role and intend
  assert.equal(result.status,200);
  assert.equal((await handle({...args(),maxRequestBytes:1})).status,413);
 });
+
+test('create folder route forwards only authenticated role, path and child name',async()=>{
+ const route='/api/tasun/material/attachment/create-folder';
+ const result=await handle({...args(),path:route,request:new Request(origin+route,{method:'POST',headers:{Origin:origin},body:JSON.stringify({role:'admin',path:'/example/material',name:'new',token:'untrusted'})}),createService:async()=>({createFolder:async a=>{assert.deepEqual(a,{role:'write',path:'/example/material',name:'new'});return {ok:true};}})});
+ assert.equal(result.status,200);
+ const denied=await handle({...args(),path:route,authorizeMaterial:async()=>false,createService:()=>{throw Error('must not create');}});
+ assert.equal(denied.status,403);
+});
