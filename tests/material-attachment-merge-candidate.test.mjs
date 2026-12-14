@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {validateMaterialAttachmentMerge as validate,writeMaterialAttachmentCandidateRow as write,writeMaterialAttachmentCandidateBatch as batch} from '../tasun-api/material-attachment-merge-candidate.mjs';
+import {validateMaterialAttachmentMerge as validate,writeMaterialAttachmentCandidateRow as rawWrite,writeMaterialAttachmentCandidateBatch as rawBatch} from '../tasun-api/material-attachment-merge-candidate.mjs';
 const row=(uid,url,deleted=false)=>({uid,'附件':url,deleted});
 const old=row('1','legacy');
 const args=(rows)=>({enabled:true,candidates:rows,storedByUid:new Map([['1',old]]),authorize:async()=>true,verify:async url=>({ok:true,url,audience:'no_one',folder:'/example'})});
@@ -32,9 +32,17 @@ test('merge candidate rejects missing page grant, unverified links and tombstone
 });
 
 const resourceKey='sxdh-material-inspection-control';
+const matrixJson=JSON.stringify({users:{operator:{'汐東文件管理表.html':{xidong_material_inspection_control:true}}}});
+const authority=()=>({username:'operator',role:'write',expiresAt:Date.now()+600000,matrixJson});
+const write=args=>rawWrite({authority:authority(),...args});
+const batch=args=>rawBatch({authority:authority(),...args});
 function database(){
  const sqlite=new DatabaseSync(':memory:');
  sqlite.exec('CREATE TABLE tasun_rows (resourceKey TEXT NOT NULL, uid TEXT NOT NULL, data TEXT, updatedAt INTEGER DEFAULT 0, rev INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0, PRIMARY KEY(resourceKey,uid))');
+ sqlite.exec("CREATE TABLE tasun_store(id TEXT PRIMARY KEY,json TEXT);CREATE TABLE tasun_users(username TEXT PRIMARY KEY,enabled INTEGER);CREATE TABLE tasun_auth(username TEXT PRIMARY KEY,role TEXT)");
+ sqlite.prepare('INSERT INTO tasun_store VALUES (?,?)').run('auth-table:permMatrix',matrixJson);
+ sqlite.prepare('INSERT INTO tasun_users VALUES (?,?)').run('operator',1);
+ sqlite.prepare('INSERT INTO tasun_auth VALUES (?,?)').run('operator','write');
  const db={prepare:sql=>({bind:(...args)=>({run:()=>{const r=sqlite.prepare(sql).run(...args);return {success:true,meta:{changes:Number(r.changes)}};}})}),batch:async statements=>{
   sqlite.exec('BEGIN');try{const results=statements.map(s=>s.run());sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}
  }};
@@ -100,4 +108,46 @@ test('candidate batch does not fall back to per-row writes on provider failure',
  let calls=0;const db={prepare:()=>({bind:()=>({run:()=>{throw Error('unexpected individual write');}})}),batch:async()=>{calls++;throw Error('provider unavailable');}};
  await assert.rejects(batch({db,snapshot:new Map(),rows:[record('1','new'),record('2','new')]}),{code:'ATTACHMENT_WRITE_UNAVAILABLE'});
  assert.equal(calls,1);
+});
+
+test('candidate batch requires server authority and rejects revoked or expired sessions before mutation',async()=>{
+ const h=database();try{
+  h.seed(record('1','old'));const snapshot=new Map([['1',h.read('1')]]),rows=[record('1','new',2,2)];
+  for(const a of [undefined,{...authority(),expiresAt:0},{...authority(),role:'read'}])await assert.rejects(rawBatch({db:h.db,snapshot,rows,authority:a}),{code:'ATTACHMENT_FORBIDDEN'});
+  assert.equal(h.read('1').data,'old');
+ }finally{h.sqlite.close();}
+});
+test('candidate batch aborts atomically when authority changes after validation',async()=>{
+ const edits=[
+  "UPDATE tasun_store SET json='{}' WHERE id='auth-table:permMatrix'",
+  "UPDATE tasun_users SET enabled=0 WHERE username='operator'",
+  "UPDATE tasun_auth SET role='read' WHERE username='operator'",
+  "DELETE FROM tasun_auth WHERE username='operator'",
+  "INSERT INTO tasun_users VALUES (' operator ',1)",
+  "INSERT INTO tasun_auth VALUES (' operator ','write')"
+ ];
+ for(const sql of edits){const h=database();try{
+  h.seed(record('1','first'));h.seed(record('2','second'));
+  const snapshot=new Map([['1',h.read('1')],['2',h.read('2')]]),a=authority();
+  h.sqlite.exec(sql);
+  await assert.rejects(rawBatch({db:h.db,snapshot,rows:[record('1','new first',2,2),record('2','new second',2,2)],authority:a}),{code:'ATTACHMENT_CONCURRENT_WRITE',status:409});
+  assert.equal(h.read('1').data,'first');assert.equal(h.read('2').data,'second');
+ }finally{h.sqlite.close();}}
+});
+test('candidate batch rolls back all rows if authority changes during the transaction',async()=>{
+ const h=database();try{
+  h.seed(record('1','first'));h.seed(record('2','second'));
+  const snapshot=new Map([['1',h.read('1')],['2',h.read('2')]]);
+  // Synthetic trigger simulates a change between row statements. Never installed in D1.
+  h.sqlite.exec("CREATE TRIGGER fixture_revoke AFTER UPDATE ON tasun_rows WHEN NEW.uid='1' BEGIN UPDATE tasun_users SET enabled=0 WHERE username='operator'; END");
+  await assert.rejects(batch({db:h.db,snapshot,rows:[record('1','new first',2,2),record('2','new second',2,2)]}),{code:'ATTACHMENT_CONCURRENT_WRITE'});
+  assert.equal(h.read('1').data,'first');assert.equal(h.read('2').data,'second');
+  assert.equal(h.sqlite.prepare("SELECT enabled FROM tasun_users WHERE username='operator'").get().enabled,1);
+ }finally{h.sqlite.close();}
+});
+test('worker uses fresh authority snapshot in transactional write and canonical SQL matches existing lookup',()=>{
+ const w=readFileSync(new URL('../tasun-api/worker_tasun.js',import.meta.url),'utf8');
+ const m=readFileSync(new URL('../tasun-api/material-attachment-merge-candidate.mjs',import.meta.url),'utf8');
+ assert.equal(m.match(/const authorityNameSQL='([^']+)'/)[1],w.match(/const USERNAME_SQL = '([^']+)'/)[1]);
+ assert.match(w,/const authority = await attachmentGuard\.captureWriteAuthority\(\);[\s\S]*?writeMaterialAttachmentCandidateBatch\(\{[^}]*authority \}\)/);
 });

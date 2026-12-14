@@ -39,3 +39,14 @@ test('binding checks fresh signed session, page grant and row existence with rea
  h.setMatrix({users:{operator:{}}});assert.equal(await b.authorizeMaterial(actor),false);
  h.setMatrix(matrix());h.breakDb();assert.equal(await b.authorizeMaterial(actor),false);
 });
+
+test('capture write authority freezes exact matrix and signed actor, rejects changes and never returns credentials',async()=>{
+ const h=fixture(),b=bind(h.args);
+ const authority=await b.captureWriteAuthority(actor);
+ assert.deepEqual(authority,{username:actor.u,role:actor.r,expiresAt:actor.exp,matrixJson:JSON.stringify(matrix())});
+ assert.equal(Object.isFrozen(authority),true);
+ h.setMatrix({users:{operator:{}}});assert.equal(await b.captureWriteAuthority(actor),null);
+ h.setMatrix(matrix());h.setSession({ok:true,me:{...actor,exp:actor.exp-1000}});
+ assert.equal((await b.captureWriteAuthority(actor)).expiresAt,actor.exp-1000);
+ h.setSession({ok:true,me:{...actor,r:'admin'}});assert.equal(await b.captureWriteAuthority(actor),null);
+});

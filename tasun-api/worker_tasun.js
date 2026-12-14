@@ -293,6 +293,7 @@ export default {
           if (!bindings) return json({ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'},503,cors);
           if (!await bindings.authorizeMaterial(me)) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
           attachmentGuard.authorize = () => bindings.authorizeMaterial(me);
+          attachmentGuard.captureWriteAuthority = () => bindings.captureWriteAuthority(me);
           attachmentGuard.verify = url => bindings.createService(me).verifyStoredLink({role:me.r,url});
         }
         if (resourceKey === MATERIAL_RESOURCE_KEY) {
@@ -351,8 +352,9 @@ export default {
 
         if (attachmentGuard) {
           const { writeMaterialAttachmentCandidateBatch } = await import('./material-attachment-merge-candidate.mjs');
-          if (!await attachmentGuard.authorize()) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
-          await writeMaterialAttachmentCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows });
+          const authority = await attachmentGuard.captureWriteAuthority();
+          if (!authority) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
+          await writeMaterialAttachmentCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows, authority });
           count = guardedRows.length;
         }
 

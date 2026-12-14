@@ -38,16 +38,21 @@ export function createMaterialAttachmentBindings({request,env,requireFreshSessio
  try{
   service=createMaterialDropboxCandidate({roleRoots:{admin:env.TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT,write:env.TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT},allowedExtensions,maxBytes,getToken:createMaterialDropboxTokenProvider({enabled:true,key,appSecret,refresh})});
  }catch{return null;}
- const authorizeMaterial=async me=>{
-  if(!signedEditor(me))return false;
+ // Capture only authority evidence, never a password, token or secret. The
+ // batch writer checks this exact matrix and live account state transactionally.
+ const captureWriteAuthority=async me=>{
+  if(!signedEditor(me))return null;
   try{
    const session=await requireFreshSession(),fresh=session?.me;
-   if(session?.ok!==true||!signedEditor(fresh)||fresh.u!==me.u||fresh.r!==me.r)return false;
+   if(session?.ok!==true||!signedEditor(fresh)||fresh.u!==me.u||fresh.r!==me.r)return null;
    const result=await env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind('auth-table:permMatrix').all();
-   if(!Array.isArray(result?.results)||result.results.length!==1||typeof result.results[0].json!=='string')return false;
-   return explicitMaterialPageGrant(JSON.parse(result.results[0].json),me.u);
-  }catch{return false;}
+   if(!Array.isArray(result?.results)||result.results.length!==1||typeof result.results[0].json!=='string')return null;
+   const matrixJson=result.results[0].json;
+   if(!explicitMaterialPageGrant(JSON.parse(matrixJson),me.u))return null;
+   return Object.freeze({username:me.u,role:me.r,expiresAt:Math.min(me.exp,fresh.exp),matrixJson});
+  }catch{return null;}
  };
+ const authorizeMaterial=async me=>!!await captureWriteAuthority(me);
  const authorizeRow=async(me,uid)=>{
   if(typeof uid!=='string'||!uid||uid!==uid.trim()||uid.length>256||!await authorizeMaterial(me))return false;
   try{
@@ -55,5 +60,5 @@ export function createMaterialAttachmentBindings({request,env,requireFreshSessio
    return r?.n===1;
   }catch{return false;}
  };
- return {authorizeMaterial,authorizeRow,createService:()=>service,maxRequestBytes};
+ return {authorizeMaterial,authorizeRow,captureWriteAuthority,createService:()=>service,maxRequestBytes};
 }
