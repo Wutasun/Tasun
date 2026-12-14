@@ -113,3 +113,30 @@ test('confirmed upload may recover existing restricted link only for exact uploa
   assert.equal(result.ok,safe);assert.equal(uploads,1);assert.equal(lists,1);
  }
 });
+
+test('explicit unrestricted file type policy supports binary and extensionless files without changing safety rules',async()=>{
+ const c=createMaterialDropboxCandidate({...settings,allowedExtensions:'*'});
+ for(const filename of ['設計圖說.pdf','報表.xlsx','現場照片.JPG','設計.dwg','模型.ifc','附件.zip','README','sample.特殊']){
+  let uploads=0;
+  const actual={'.tag':'file',id:'id:test',name:filename,path_lower:sub+'/'+filename.toLowerCase()};
+  const shared={...actual,url:'https://www.dropbox.com/scl/fi/example/'+encodeURIComponent(filename)+'?rlkey=test',link_permissions:{effective_audience:{'.tag':'no_one'},resolved_visibility:{'.tag':'no_one'}}};
+  const fetchImpl=async(u,o)=>{
+   if(u.endsWith('/files/upload')){
+    uploads++;const arg=JSON.parse(o.headers['Dropbox-API-Arg']);
+    assert.equal(arg.path,sub+'/'+filename);assert.equal(arg.mode,'add');assert.equal(arg.autorename,false);assert.equal(arg.strict_conflict,true);
+    assert.deepEqual([...o.body],[0,255,128,65]);return response(actual);
+   }
+   if(u.endsWith('/create_shared_link_with_settings')||u.endsWith('/get_shared_link_metadata'))return response(shared);
+   return response(JSON.parse(o.body).path===sub?folder(sub):actual);
+  };
+  assert.equal((await c.uploadDirectoryFile({role:'write',folder:sub,name:filename,base64:'AP+AQQ==',fetchImpl})).ok,true,filename);
+  assert.equal(uploads,1);
+ }
+ for(const filename of ['../bad.pdf','a/b.txt','a\\b.txt','bad%2f.txt','bad?.txt','bad#.txt','.','..','']){
+  assert.equal((await c.uploadDirectoryFile({role:'write',folder:sub,name:filename,base64:'QUI=',fetchImpl:async()=>{throw Error('must not contact provider');}})).ok,false);
+ }
+ assert.equal((await c.uploadDirectoryFile({role:'read',folder:sub,name:'file.pdf',base64:'QUI=',fetchImpl:async()=>{throw Error('must not contact provider');}})).ok,false);
+ assert.equal((await c.uploadDirectoryFile({role:'write',folder:sub,name:'file.pdf',base64:'',fetchImpl:async()=>{throw Error('must not contact provider');}})).ok,false);
+ const restricted=createMaterialDropboxCandidate(settings);
+ assert.equal((await restricted.uploadDirectoryFile({role:'write',folder:sub,name:'file.xlsx',base64:'QUI=',fetchImpl:async()=>{throw Error('must not contact provider');}})).ok,false);
+});

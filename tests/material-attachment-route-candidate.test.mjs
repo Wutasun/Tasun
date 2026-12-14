@@ -42,3 +42,13 @@ test('read-only status route uses session role and exact intended fields',async(
  const result=await handle({...args(),path:route,request:new Request(origin+route,{method:'POST',headers:{Origin:origin},body:JSON.stringify({role:'admin',folder:'/example/material',name:'a.pdf',base64:'ignored'})}),createService:async()=>({inspectDirectoryFile:async a=>{assert.deepEqual(a,{role:'write',folder:'/example/material',name:'a.pdf'});return {ok:true,fileState:'present'};}})});
  assert.deepEqual(result.body,{ok:true,fileState:'present'});
 });
+
+test('expanded upload request bound does not expand non-upload endpoints',async()=>{
+ const route='/api/tasun/material/attachment/upload';
+ const payload={name:'a.pdf',folder:'/example/material',base64:'A'.repeat(110000)};
+ const requestFor=path=>new Request(origin+path,{method:'POST',headers:{Origin:origin},body:JSON.stringify(payload)});
+ const a={...args(),maxRequestBytes:150000,createService:async()=>({uploadDirectoryFile:async input=>({ok:input.base64===payload.base64})})};
+ assert.equal((await handle({...a,path:route,request:requestFor(route)})).status,200);
+ assert.equal((await handle({...a,path,request:requestFor(path)})).status,413);
+ assert.equal((await handle({...a,path:route,request:requestFor(route),maxRequestBytes:100000})).status,413);
+});

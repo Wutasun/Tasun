@@ -48,15 +48,16 @@ async function rpc(token,route,body,fetchImpl){
 }
 export function createMaterialDropboxCandidate({roleRoots,allowedExtensions,maxBytes,getToken}={}){
  if(!roleRoots||!validPath(roleRoots.admin)||!validPath(roleRoots.write)||!within(roleRoots.write,roleRoots.admin))throw new TypeError('Explicit authorized roots required');
- if(!Array.isArray(allowedExtensions)||!allowedExtensions.length||!allowedExtensions.every(x=>typeof x==='string'&&/^[a-z0-9]{1,12}$/.test(x)))throw new TypeError('Explicit allowed extensions required');
+ const anyExtension=allowedExtensions==='*';
+ if(!anyExtension&&(!Array.isArray(allowedExtensions)||!allowedExtensions.length||!allowedExtensions.every(x=>typeof x==='string'&&/^[a-z0-9]{1,12}$/.test(x))))throw new TypeError('Explicit allowed extensions required');
  if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>Math.floor(Number.MAX_SAFE_INTEGER/4))throw new TypeError('Explicit size limit required');
  const roots=Object.freeze({admin:roleRoots.admin,write:roleRoots.write});
- const extensions=new Set(allowedExtensions);
+ const extensions=new Set(anyExtension?[]:allowedExtensions);
  function permittedFolder(role,path){
   return (role==='admin'||role==='write')&&validPath(path)&&within(path,roots[role]);
  }
  function allowedName(name){
-  return typeof name==='string'&&name.length<=255&&validPath('/'+name)&&!name.includes('/')&&extensions.has(name.slice(name.lastIndexOf('.')+1).toLowerCase())&&name.lastIndexOf('.')>0;
+  return typeof name==='string'&&name.length<=255&&validPath('/'+name)&&!name.includes('/')&&(anyExtension||(name.lastIndexOf('.')>0&&extensions.has(name.slice(name.lastIndexOf('.')+1).toLowerCase())));
  }
 async function resolveOperationToken(){
  if(typeof getToken!=='function')return fail('DROPBOX_OAUTH_UNCONFIGURED');

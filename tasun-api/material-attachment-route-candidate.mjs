@@ -22,12 +22,13 @@ export async function handleMaterialAttachmentCandidate({request,path,env,requir
   if(!['admin','write'].includes(me.r)||!Number.isFinite(me.exp)||me.exp<=Date.now()||!(me.source===undefined||me.source==='cookie'))return fail(403,'FORBIDDEN');
   if(await authorizeMaterial(me)!==true)return fail(403,'FORBIDDEN');
   if(!request.body)return fail(400,'BAD_INPUT');
+  const requestLimit=path==='/api/tasun/material/attachment/upload'?maxRequestBytes:Math.min(maxRequestBytes,100000);
   const reader=request.body.getReader(), chunks=[];let count=0;
   try{
    while(true){
     const {done,value}=await reader.read();if(done)break;
     count+=value.byteLength;
-    if(count>maxRequestBytes){await reader.cancel();return fail(413,'ATTACHMENT_TOO_LARGE');}
+    if(count>requestLimit){await reader.cancel();return fail(413,'ATTACHMENT_TOO_LARGE');}
     chunks.push(value);
    }
   }finally{reader.releaseLock();}

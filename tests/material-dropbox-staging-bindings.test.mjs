@@ -21,7 +21,7 @@ test('QA binding authorizes only explicit existing accounts and isolated rows, r
  assert.equal(b.allowsRows([{uid:'qa-row-1'}]),true);
  assert.equal(b.allowsRows([{uid:'qa-row-1'},{uid:'unrelated'}]),false);
 });
-test('QA binding uses existing OAuth provider and limits write role to material TXT scope',async()=>{
+test('QA binding uses existing OAuth provider and limits write role to material root',async()=>{
  let exchanges=0,calls=0;
  const b=bind(request(),env,{fetchImpl:async(u,o)=>{
   if(u.endsWith('/oauth2/token')){exchanges++;return new Response(JSON.stringify({access_token:'mock-token',token_type:'bearer',expires_in:3600}));}
@@ -33,9 +33,10 @@ test('QA binding uses existing OAuth provider and limits write role to material 
  }});
  const service=b.createService(user());
  const result=await service.listFolders({});
- assert.equal(result.ok,true);assert.equal(result.path,'/tasun-c-qa/材料');assert.equal(result.maxBytes,65536);
+ assert.equal(result.ok,true);assert.equal(result.path,'/tasun-c-qa/材料');assert.equal(result.maxBytes,5*1024*1024);
+ assert.equal(b.maxRequestBytes,4*Math.ceil(result.maxBytes/3)+16384);
  assert.equal((await service.listFolders({path:'/Tasun-C-QA'})).ok,false);
- assert.equal((await service.uploadDirectoryFile({folder:'/Tasun-C-QA/材料',name:'bad.pdf',base64:'QUI='})).ok,false);
+ assert.equal((await service.uploadDirectoryFile({folder:'/Tasun-C-QA/材料',name:'../bad.pdf',base64:'QUI='})).ok,false);
  assert.equal(exchanges,1);assert.equal(calls,2);
 });
 
@@ -100,4 +101,22 @@ test('runtime D1 gate checks exact QA actor and fingerprint using SELECT only an
 test('QA merge rejects changed stored fingerprint before Dropbox verification',async()=>{
  const qa={...qaFixture,matchesStoredRow:()=>false,createService:()=>({verifyStoredLink:async()=>{throw Error('must not verify');}})};
  await assert.rejects(prepare({qa,me:qaActor,incomingRows:[{uid:'qa-row-1','附件':'new',updatedAt:11,rev:11}],rawRows:[record('qa-row-1')]}),{code:'ATTACHMENT_QA_SCOPE_DENIED'});
+});
+
+test('isolated material QA binding accepts PDF and preserves the authorized root',async()=>{
+ const p='/tasun-c-qa/材料',name='sample.pdf';
+ const actual={'.tag':'file',id:'id:qa-file',name,path_lower:p+'/'+name};
+ const link={...actual,url:'https://www.dropbox.com/scl/fi/example/sample.pdf?rlkey=test',link_permissions:{effective_audience:{'.tag':'no_one'}}};
+ let uploads=0;
+ const b=bind(request(),env,{fetchImpl:async(u,o)=>{
+  const json=x=>new Response(JSON.stringify(x));
+  if(u.endsWith('/oauth2/token'))return json({access_token:'mock-token',token_type:'bearer',expires_in:3600});
+  if(u.endsWith('/files/upload')){uploads++;assert.equal(JSON.parse(o.headers['Dropbox-API-Arg']).path,p+'/'+name);return json(actual);}
+  if(u.endsWith('/create_shared_link_with_settings')||u.endsWith('/get_shared_link_metadata'))return json(link);
+  return json(JSON.parse(o.body).path===p?{'.tag':'folder',path_lower:p,name:'材料'}:actual);
+ }});
+ const service=b.createService(user());
+ assert.equal((await service.uploadDirectoryFile({folder:p,name,base64:'QUI='})).ok,true);
+ assert.equal((await service.uploadDirectoryFile({folder:'/tasun-c-qa',name,base64:'QUI='})).ok,false);
+ assert.equal(uploads,1);
 });
