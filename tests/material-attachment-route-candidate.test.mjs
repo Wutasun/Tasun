@@ -15,7 +15,7 @@ test('material route remains disabled without all explicit server bindings',asyn
  }
  const worker=readFileSync(new URL('../tasun-api/worker_tasun.js',import.meta.url),'utf8');
  assert.match(worker,/handleMaterialAttachmentCandidate\(\{[\s\S]*?allowAccessHeader: false/);
- assert.match(worker,/createMaterialAttachmentBindings\(\{request, env, requireFreshSession:fresh\}\)/);
+ assert.match(worker,/createStageDBindings\(\{request,env,requireFreshSession:fresh\}\)/);
 });
 test('route denies wrong origin, methods, read roles, bridge sessions and missing page grant',async()=>{
  for(const override of [{request:request({},'GET')},{request:request({},'POST','https://evil.invalid')},{requireSession:async()=>({ok:false})},{requireSession:async()=>({ok:true,me:{...me,r:'read'}})},{requireSession:async()=>({ok:true,me:{...me,source:'browser-session-bridge-r146'}})},{authorizeMaterial:async()=>false}]){

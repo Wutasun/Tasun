@@ -79,10 +79,10 @@ test('candidate row compare-and-write rejects concurrent insert, deletion and st
 test('candidate row compare-and-write is isolated behind disabled material flag and fails closed on missing snapshot',async()=>{
  await assert.rejects(write({db:{},row:record('1','new')}),{code:'ATTACHMENT_SNAPSHOT_INVALID'});
  const w=readFileSync(new URL('../tasun-api/worker_tasun.js',import.meta.url),'utf8');
- assert.match(w,/const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1'/);
+ assert.match(w,/const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' && stageDOrigin/);
  assert.match(w,/if \(attachmentGuard\) \{[\s\S]*?await writeMaterialAttachmentCandidateBatch/);
  assert.match(w,/guardedRows\.push\(/);
- assert.match(w,/attachmentGuard.snapshot = new Map/);
+ assert.match(w,/attachmentGuard.snapshot=prepared.snapshot/);
 });
 
 test('candidate batch rolls back first row when a later row conflicts',async()=>{

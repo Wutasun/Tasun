@@ -20,14 +20,15 @@ concurrency:
 
 jobs:
   deploy-staging-preview:
-    if: ${{ github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging) }}
-    runs-on: ubuntu-latest
+    if: ${{ (github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || (github.ref == 'refs/heads/fix/material-dropbox-stage-d-20261214' && github.event_name == 'workflow_dispatch' && inputs.confirm_staging) }}
+    # Pin the browser-compatible runner used by the successful PR Chromium gate.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_PREVIEW_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       PAGES_PROJECT: tasun-g3-pr104-preview
-      PREVIEW_BRANCH: tasun-auth-roster-preview
+      PREVIEW_BRANCH: ${{ github.ref == 'refs/heads/fix/material-dropbox-stage-d-20261214' && 'tasun-material-login-qa' || 'tasun-auth-roster-preview' }}
       PRODUCTION_WORKER_HOST: tasun-worker.wutasun.workers.dev
       STAGING_WORKER_HOST: tasun-worker-staging.wutasun.workers.dev
     steps:
@@ -42,11 +43,29 @@ jobs:
       - name: Run existing regression checks
         run: node --test tests/*.test.*
 
+      - name: Run Chromium login gate for material QA preview
+        if: ${{ github.ref == 'refs/heads/fix/material-dropbox-stage-d-20261214' }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tasun-e-browser" --no-save --no-package-lock playwright@1.56.1
+          "$RUNNER_TEMP/tasun-e-browser/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/tasun-e-browser/node_modules" node tests/e-direct-open-login-loop.playwright.cjs
+
       - name: Verify deployment scope
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = "refs/heads/fix/staging-auth-release-gate-20261203"
+          case "$GITHUB_REF" in
+            refs/heads/fix/staging-auth-release-gate-20261203)
+              test "$PREVIEW_BRANCH" = "tasun-auth-roster-preview"
+              ;;
+            refs/heads/fix/material-dropbox-stage-d-20261214)
+              test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+              test "${{ inputs.confirm_staging }}" = "true"
+              test "$PREVIEW_BRANCH" = "tasun-material-login-qa"
+              # This branch performs login-only Pages deployment, not Worker deployment.
+              ;;
+            *) exit 1 ;;
+          esac
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           grep -Fxq 'name = "tasun-worker-staging"' tasun-api/wrangler.staging.toml
@@ -87,6 +106,10 @@ jobs:
               raise SystemExit('Staging Pages host detection is missing from index.html')
           if staging not in Path('dist/tasun-resources.json').read_text(encoding='utf-8'):
               raise SystemExit('Staging resource API base was not applied')
+          page = Path('dist/捷運汐止東湖線-材料查驗管控表.html')
+          text = page.read_text(encoding='utf-8')
+          assert text.count('</head>') == 1
+          page.write_text(text.replace('</head>', '<script>if(location.origin==="https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev")window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;</script></head>'), encoding='utf-8')
           print(f'Redirected production Worker references in {changed} static files; no production Worker host remains.')
           PY
 
@@ -95,7 +118,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$PAGES_PROJECT" = "tasun-g3-pr104-preview"
-          test "$PREVIEW_BRANCH" = "tasun-auth-roster-preview"
+          case "$PREVIEW_BRANCH" in
+            tasun-auth-roster-preview|tasun-material-login-qa) ;;
+            *) exit 1 ;;
+          esac
           python3 - <<'PY'
           import json, os, urllib.request
           account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
@@ -121,7 +147,7 @@ jobs:
             --project-name "$PAGES_PROJECT" \
             --branch "$PREVIEW_BRANCH" \
             --commit-hash "$GITHUB_SHA" \
-            --commit-message "Staging auth roster preview" \
+            --commit-message "Isolated Staging preview" \
             --skip-caching
           printf '\nStaging preview URL: %s\n' "$preview_url" | tee -a "$GITHUB_STEP_SUMMARY"
           ready=0
