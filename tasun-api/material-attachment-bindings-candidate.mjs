@@ -23,21 +23,11 @@ function signedEditor(me){
 function limit(v){
  return typeof v==='string'&&/^[1-9][0-9]*$/.test(v)&&Number.isSafeInteger(Number(v))?Number(v):0;
 }
-export function createMaterialAttachmentBindings({request,env,requireFreshSession}={}){
+export function createMaterialAttachmentAuthority({request,env,requireFreshSession}={}){
  // Separate reviewed policy opt-in: enabling the feature flag alone is insufficient.
  if(env?.TASUN_MATERIAL_ATTACHMENT_ENABLED!=='1'||env.TASUN_MATERIAL_ATTACHMENT_POLICY!=='explicit-page-grant-v1'||typeof requireFreshSession!=='function'||!env.DB)return null;
  const origin=env.TASUN_MATERIAL_ATTACHMENT_ORIGIN;
  try{const u=new URL(origin);if(u.protocol!=='https:'||u.origin!==origin||request.headers.get('Origin')!==origin)return null;}catch{return null;}
- const maxBytes=limit(env.TASUN_MATERIAL_ATTACHMENT_MAX_BYTES),maxRequestBytes=limit(env.TASUN_MATERIAL_ATTACHMENT_MAX_REQUEST_BYTES);
- // Technical memory ceiling, not an approved production file policy.
- if(!maxBytes||maxBytes>50*1024*1024||!maxRequestBytes||maxRequestBytes>16*1024*1024||maxRequestBytes<4*Math.ceil(Math.min(maxBytes,5*1024*1024)/3)+8192)return null;
- const key=env.TASUN_MATERIAL_DROPBOX_APP_KEY,appSecret=env.TASUN_MATERIAL_DROPBOX_APP_SECRET,refresh=env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
- if(![key,appSecret,refresh].every(secret))return null;
- const allowedExtensions=env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS==='*'?'*':typeof env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS==='string'?env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS.split(','):[];
- let service;
- try{
-  service=createMaterialDropboxCandidate({roleRoots:{admin:env.TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT,write:env.TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT},allowedExtensions,maxBytes,getToken:createMaterialDropboxTokenProvider({enabled:true,key,appSecret,refresh})});
- }catch{return null;}
  // Capture only authority evidence, never a password, token or secret. The
  // batch writer checks this exact matrix and live account state transactionally.
  const captureWriteAuthority=async me=>{
@@ -60,5 +50,22 @@ export function createMaterialAttachmentBindings({request,env,requireFreshSessio
    return r?.n===1;
   }catch{return false;}
  };
- return {authorizeMaterial,authorizeRow,captureWriteAuthority,createService:()=>service,maxRequestBytes,maxBinaryBytes:maxBytes};
+ return {authorizeMaterial,authorizeRow,captureWriteAuthority};
+}
+
+export function createMaterialAttachmentBindings(args={}){
+ const authority=createMaterialAttachmentAuthority(args);
+ if(!authority)return null;
+ const {env}=args;
+ const maxBytes=limit(env.TASUN_MATERIAL_ATTACHMENT_MAX_BYTES),maxRequestBytes=limit(env.TASUN_MATERIAL_ATTACHMENT_MAX_REQUEST_BYTES);
+ // Technical memory ceiling, not an approved production file policy.
+ if(!maxBytes||maxBytes>50*1024*1024||!maxRequestBytes||maxRequestBytes>16*1024*1024||maxRequestBytes<4*Math.ceil(Math.min(maxBytes,5*1024*1024)/3)+8192)return null;
+ const key=env.TASUN_MATERIAL_DROPBOX_APP_KEY,appSecret=env.TASUN_MATERIAL_DROPBOX_APP_SECRET,refresh=env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
+ if(![key,appSecret,refresh].every(secret))return null;
+ const allowedExtensions=env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS==='*'?'*':typeof env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS==='string'?env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS.split(','):[];
+ let service;
+ try{
+  service=createMaterialDropboxCandidate({roleRoots:{admin:env.TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT,write:env.TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT},allowedExtensions,maxBytes,getToken:createMaterialDropboxTokenProvider({enabled:true,key,appSecret,refresh})});
+ }catch{return null;}
+ return {...authority,createService:()=>service,maxRequestBytes,maxBinaryBytes:maxBytes};
 }

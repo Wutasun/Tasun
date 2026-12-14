@@ -270,7 +270,7 @@ export default {
 
         const rows = dedupeHydratedRows((rs.results || []).map(hydrateRow));
         const nextItemNumber = resourceKey === MATERIAL_RESOURCE_KEY ? await materialNextItemNumber(env, rows) : undefined;
-        return json({ ok: true, resourceKey, rows, ...(nextItemNumber ? { nextItemNumber } : {}) }, 200, cors);
+        return json({ ok: true, resourceKey, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' } : {}) }, 200, cors);
       }
 
       if (path === '/api/tasun/merge') {
@@ -288,14 +288,22 @@ export default {
         const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' ? {} : null;
         const guardedRows = [];
         if (attachmentGuard) {
-          const { createMaterialAttachmentBindings } = await import('./material-attachment-bindings-candidate.mjs');
-          const bindings = createMaterialAttachmentBindings({request, env, requireFreshSession:()=>requireSession(request,env,{allowAccessHeader:false})});
-          if (!bindings) return json({ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'},503,cors);
-          if (!await bindings.authorizeMaterial(me)) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
+          const { createMaterialAttachmentBindings, createMaterialAttachmentAuthority } = await import('./material-attachment-bindings-candidate.mjs');
+          const options = {request, env, requireFreshSession:()=>requireSession(request,env,{allowAccessHeader:false})};
+          // Ordinary material edits still require the same explicit page grant,
+          // signed session and atomic D1 authority check. Dropbox credentials
+          // are needed only when a changed nonempty link must be verified.
+          const authorityBindings = createMaterialAttachmentAuthority(options);
+          if (!authorityBindings) return json({ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'},503,cors);
+          if (!await authorityBindings.authorizeMaterial(me)) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
           attachmentGuard.base = payload.attachmentBase;
-          attachmentGuard.authorize = () => bindings.authorizeMaterial(me);
-          attachmentGuard.captureWriteAuthority = () => bindings.captureWriteAuthority(me);
-          attachmentGuard.verify = url => bindings.createService(me).verifyStoredLink({role:me.r,url});
+          attachmentGuard.authorize = () => authorityBindings.authorizeMaterial(me);
+          attachmentGuard.captureWriteAuthority = () => authorityBindings.captureWriteAuthority(me);
+          attachmentGuard.verify = async url => {
+            const bindings = createMaterialAttachmentBindings(options);
+            if (!bindings) return {ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'};
+            return bindings.createService(me).verifyStoredLink({role:me.r,url});
+          };
         }
         if (resourceKey === MATERIAL_RESOURCE_KEY) {
           incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now, attachmentGuard);
@@ -368,7 +376,7 @@ export default {
         `).bind(resourceKey).all();
         const rows = dedupeHydratedRows((rs.results || []).map(hydrateRow));
         const nextItemNumber = resourceKey === MATERIAL_RESOURCE_KEY ? await materialNextItemNumber(env, rows) : undefined;
-        return json({ ok: true, resourceKey, count, rows, ...(nextItemNumber ? { nextItemNumber } : {}) }, 200, cors);
+        return json({ ok: true, resourceKey, count, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' } : {}) }, 200, cors);
       }
 
       return json({ ok: false, error: 'NOT_FOUND', path }, 404, cors);

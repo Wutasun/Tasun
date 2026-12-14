@@ -165,3 +165,16 @@ test('candidate attachment change requires exact prior server version before acc
  assert.doesNotThrow(()=>validateBase({incomingRows:[{...next,'附件':'old'}],storedByUid}));
  assert.throws(()=>validateBase({incomingRows:[{uid:'2','附件':'new',updatedAt:100,rev:100}],storedByUid}),{code:'ATTACHMENT_BASE_REQUIRED'});
 });
+
+test('ordinary create, edit and delete preserve attachment invariants without a Dropbox provider',async()=>{
+ const old={...row('1','legacy'),updatedAt:1,rev:1};
+ const storedByUid=new Map([['1',old]]);
+ for(const next of [{...old,updatedAt:2,rev:2,subject:'edited'},{...old,updatedAt:2,rev:2,deleted:true},{...row('2',''),updatedAt:2,rev:2}]){
+  validateBase({incomingRows:[next],storedByUid});
+  await validate({enabled:true,candidates:[next],storedByUid,authorize:async()=>true,verify:async()=>{throw Error('provider must not be called');}});
+ }
+ const next={...old,'附件':'new',updatedAt:2,rev:2};
+ assert.throws(()=>validateBase({incomingRows:[next],storedByUid}),{code:'ATTACHMENT_BASE_REQUIRED'});
+ validateBase({incomingRows:[next],storedByUid,base:{uid:'1',updatedAt:1,rev:1,previousAttachment:'legacy',nextAttachment:'new'}});
+ await assert.rejects(validate({enabled:true,candidates:[next],storedByUid,authorize:async()=>true,verify:async()=>({ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'})}),{code:'ATTACHMENT_UNVERIFIED'});
+});

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createMaterialAttachmentBindings as bind,explicitMaterialPageGrant as grant} from '../tasun-api/material-attachment-bindings-candidate.mjs';
+import {createMaterialAttachmentBindings as bind,createMaterialAttachmentAuthority as authorityOnly,explicitMaterialPageGrant as grant} from '../tasun-api/material-attachment-bindings-candidate.mjs';
 const button='xidong_material_inspection_control',file='汐東文件管理表.html',alias='xidong-doc-manager';
 const actor={u:'operator',r:'write',exp:Date.now()+600000,source:'cookie'};
 const matrix=()=>({users:{operator:{[file]:{[button]:true}}}});
@@ -57,4 +57,16 @@ test('50 MiB and unrestricted formats require explicit configuration without cha
  assert.equal(bind({...h.args,env:{...env,TASUN_MATERIAL_ATTACHMENT_MAX_BYTES:'52428801'}}),null);
  assert.equal(bind({...h.args,env:{...env,TASUN_MATERIAL_ATTACHMENT_MAX_REQUEST_BYTES:'16777217'}}),null);
  assert.equal(bind({...h.args,env:{...env,TASUN_MATERIAL_ATTACHMENT_POLICY:''}}),null);
+});
+
+test('ordinary data authority remains available when Dropbox configuration is absent, without relaxing permissions',async()=>{
+ const h=fixture(),env={...h.args.env};delete env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
+ assert.equal(bind({...h.args,env}),null);
+ const a=authorityOnly({...h.args,env});assert.ok(a);assert.equal(await a.authorizeMaterial(actor),true);
+ assert.ok(await a.captureWriteAuthority(actor));assert.equal(await a.authorizeRow(actor,'row-1'),true);
+ assert.equal(a.createService,undefined);
+ assert.equal(await a.authorizeMaterial({...actor,r:'read'}),false);
+ h.setMatrix({users:{operator:{}}});assert.equal(await a.authorizeMaterial(actor),false);
+ assert.equal(authorityOnly({...h.args,env:{...env,TASUN_MATERIAL_ATTACHMENT_POLICY:''}}),null);
+ assert.equal(authorityOnly({...h.args,env:{...env,TASUN_MATERIAL_ATTACHMENT_ENABLED:'0'}}),null);
 });

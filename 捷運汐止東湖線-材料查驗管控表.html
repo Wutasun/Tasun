@@ -948,7 +948,7 @@
       attachmentFlow=null;materialAttachmentVerified=null;materialCapabilityGrant=null;
       state.formMode=row ? "edit" : "add"; state.formUid=row ? row.uid : "";
       buildForm(); refreshOptions();
-      state.candidateFormBase=materialCandidateRequested()&&row?{uid:row.uid,updatedAt:row.updatedAt,rev:row.rev,previousAttachment:row["附件"]??""}:null;
+      state.candidateFormBase=row?{uid:row.uid,updatedAt:row.updatedAt,rev:row.rev,previousAttachment:row["附件"]??""}:null;
       qs("#formTitle").textContent=row ? "編輯查驗管控資料" : "新增查驗管控資料";
       setFormData(row || {});
       openOverlay("#formOverlay");
@@ -1070,6 +1070,18 @@
     }
     // Candidate-only confirmation: compare the actual server response, not the
     // optimistic merged local cache. No changes to legacy sync when disabled.
+    // Server advertisement is informational, not a grant. Bind it to the
+    // active actor and never infer production settings from a QA hostname.
+    function applyMaterialAttachmentPolicy(js,actor){
+      if(!js||js.ok!==true||actor!==attachmentOwner())return false;
+      if(typeof js.materialAttachmentEnabled==="boolean"){
+        state.materialAttachmentPolicy={owner:actor,enabled:js.materialAttachmentEnabled};
+      }else if(!state.materialAttachmentPolicy||state.materialAttachmentPolicy.owner!==actor){
+        // A legacy Worker does not advertise the candidate. Preserve legacy UI.
+        state.materialAttachmentPolicy={owner:actor,enabled:window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__===true};
+      }
+      return true;
+    }
     function materialCandidateAttachmentEchoMatches(expected, received){
       if(!Array.isArray(expected)||!Array.isArray(received))return false;
       var byUid=new Map(),duplicate=new Set();
@@ -1079,8 +1091,9 @@
         byUid.set(r.uid,r);
       });
       return expected.every(function(r){
-        if(!r||r.deleted)return true;
+        if(!r)return false;
         var actual=byUid.get(r.uid);
+        if(r.deleted)return typeof r.uid==="string"&&!!actual&&!duplicate.has(r.uid)&&!!actual.deleted;
         return typeof r.uid==="string"&&!!actual&&!duplicate.has(r.uid)&&!actual.deleted&&
           typeof (actual["附件"]??"")==="string"&&
           (actual["附件"]??"")===(r["附件"]??"");
@@ -1194,10 +1207,11 @@
     }
     async function cloudPull(reason){
       setBadge("#cloudText","連線中","warn");
-      var candidateActor=materialCandidateRequested()?attachmentOwner():null;
+      var candidateActor=attachmentOwner();
       var js=await apiPost("/api/tasun/read",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,reason:reason||"pull"});
-      if(candidateActor!==null&&candidateActor!==attachmentOwner())return materialCandidateSyncUnconfirmed();
+      if(candidateActor!==attachmentOwner())return materialCandidateSyncUnconfirmed();
       if(js && js.ok && Array.isArray(js.rows)){
+        applyMaterialAttachmentPolicy(js,candidateActor);
         if(Number(js.nextItemNumber)>0) state.nextItemNo=Number(js.nextItemNumber);
         mergeIncoming(state.rows.concat(deletedRows()), js.rows);
         var candidate=materialCandidateRequested();
@@ -1219,10 +1233,14 @@
     }
     async function cloudPush(reason){
       if(!canEdit()) return false;
+      if(state.booted&&(!state.materialAttachmentPolicy||state.materialAttachmentPolicy.owner!==attachmentOwner())){
+        if(!await cloudPull("attachment-policy-before-merge"))return materialCandidateSyncUnconfirmed();
+      }
       var payloadRows=dedupeRows(state.rows.concat(deletedRows()), true);
       var payloadTombs=dedupeTombstonesR576(deletedRows());
       var candidate=materialCandidateRequested(),pending=candidate?materialCandidateJournalRead():null;
-      var candidateActor=candidate?attachmentOwner():null;
+      var candidateActor=attachmentOwner();
+      if(pending!==null&&state.materialAttachmentPolicy?.owner===candidateActor&&state.materialAttachmentPolicy.enabled===false){toast("附件功能已停用，待確認紀錄僅可下傳確認，不可重送。");return materialCandidateSyncUnconfirmed();}
       if(candidate&&pending!==null){
         // Only the current form save may send its prepared attempt, exactly once.
         if(!pending||pending.phase!=="prepared"||reason!=="form-save"||state.candidatePreparedAttempt!==JSON.stringify(pending)){
@@ -1237,12 +1255,14 @@
       if(candidate){
         state.candidatePushUnconfirmed=true;
         // Capture scalar values; later local mutation must not alter the expected result.
-        state.candidateAttachmentReadback=payloadRows.filter(function(r){return r&&!r.deleted;}).map(function(r){return {uid:r.uid,"附件":r["附件"]??""};});
+        state.candidateAttachmentReadback=payloadRows.filter(function(r){return !!r;}).map(function(r){return {uid:r.uid,deleted:!!r.deleted,"附件":r["附件"]??""};});
         materialCandidateSyncUnconfirmed();
       }
       var js=await apiPost("/api/tasun/merge",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,payload:{rows:payloadRows,db:payloadRows,deletedRows:payloadTombs,tombstones:payloadTombs,...(pending?{attachmentBase:pending.base}:{})},reason:reason||"merge"});
-      if(candidateActor!==null&&candidateActor!==attachmentOwner())return materialCandidateSyncUnconfirmed();
+      if(candidateActor!==attachmentOwner())return materialCandidateSyncUnconfirmed();
       if(js && js.ok){
+        applyMaterialAttachmentPolicy(js,candidateActor);
+        if(!candidate&&materialCandidateRequested()){state.candidatePushUnconfirmed=true;return materialCandidateSyncUnconfirmed();}
         if(candidate&&!materialCandidateAttachmentEchoMatches(state.candidateAttachmentReadback,js.rows)){
           toast("附件寫入結果尚未確認，請勿重複上傳。");return materialCandidateSyncUnconfirmed();
         }
@@ -1430,6 +1450,10 @@
       }
       return input;
     }
+    function materialOrdinaryImportPreservesAttachments(previous,next){
+      var before=new Map(previous.map(function(r){return [r.uid,r];}));
+      return next.every(function(r){var old=before.get(r.uid);return (r["附件"]??"")===(old?.["附件"]??"")&&!(old?.deleted&&!r.deleted&&r["附件"]);});
+    }
     async function uploadExcelFile(file){
       if(!canEdit()){ toast("目前權限不可上傳 Excel。"); return false; }
       if(materialCandidateRequested()&&materialCandidateJournalRead()!==null){toast("附件同步尚未確認，請先下載確認。");return false;}
@@ -1444,6 +1468,7 @@
         if(!excelRows.length){ toast("Excel 未讀到可匯入資料，請確認第一列欄名或資料內容。"); return false; }
         var importFields=excelRows.__tasunExcelImportFieldsR577 || EXCEL_FIELDS.filter(function(f){ return f!=="項次"; });
         var merged=dedupeRows([].concat(state.rows,deletedRows(),mergeExcelImportRows(state.rows,excelRows,importFields)), true);
+        if((materialCandidateRequested()||materialAttachmentPolicyPending())&& !materialOrdinaryImportPreservesAttachments(state.rows.concat(deletedRows()),merged)){toast("Excel 不可批次新增或變更附件連結；請使用各筆附件流程。其他資料可移除附件欄後再匯入。");return false;}
         saveLocal(merged);
         refreshOptions(); renderRows(state.rows,"excel-upload-local");
         setBadge("#cloudText","上傳中","warn");
@@ -1487,6 +1512,7 @@
     }
     function startAttachmentSelection(){
       if(!canEdit()||!qs("#formOverlay.open"))return;
+      if(materialAttachmentPolicyPending()){toast("附件功能狀態尚未確認，請先同步資料。");return;}
       if(materialCandidateRequested()&&typeof materialCandidateJournalRead==="function"&&materialCandidateJournalRead()!==null){toast("附件同步尚未確認，請先確認原紀錄。");return;}
       if(materialCandidateRequested()&&!materialAttachmentDirectoryCandidateEnabled()){toast("附件授權尚未確認，請勿上傳。");return;}
       if(!materialAttachmentDirectoryCandidateEnabled()&&!configuredAttachmentFolder()&&!setupAttachmentFolder())return;
@@ -1494,7 +1520,7 @@
       attachmentFlow=null;input.value="";input.click();
     }
     function openDropboxDrive(ev){
-      if(!canEdit()||!qs("#formOverlay.open"))return false;
+      if(!canEdit()||!qs("#formOverlay.open")||materialAttachmentPolicyPending())return false;
       if(materialCandidateRequested()&&!materialAttachmentDirectoryCandidateEnabled())return false;
       if(materialAttachmentDirectoryCandidateEnabled()){
         var selected=ev&&ev.target&&ev.target.files&&ev.target.files[0];
@@ -1537,13 +1563,22 @@
     var materialAttachmentVerified=null;
     var materialCapabilityGrant=null,materialCapabilityRequest=0;
     function materialCandidateRequested(){
-      // Explicit opt-in is intentionally NOT set by this candidate.
-      // Client flags never grant server authority.
-      return typeof window!=="undefined"&&window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__===true;
+      // Preserve unresolved journals even after server-side deactivation.
+      // No browser flag grants authority or overrides an explicit server state.
+      var policy=state.materialAttachmentPolicy;
+      if(policy&&policy.owner===attachmentOwner()){
+        if(policy.enabled)return true;
+        return typeof materialCandidateJournalRead==="function"&&materialCandidateJournalRead()!==null;
+      }
+      return (typeof window!=="undefined"&&window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__===true)||
+        (typeof materialCandidateJournalRead==="function"&&materialCandidateJournalRead()!==null);
+    }
+    function materialAttachmentPolicyPending(){
+      return state.booted===true&&(!state.materialAttachmentPolicy||state.materialAttachmentPolicy.owner!==attachmentOwner());
     }
     async function refreshMaterialCapability(){
       var id=++materialCapabilityRequest;materialCapabilityGrant=null;
-      if(!materialCandidateRequested()||!canEdit()||!qs("#formOverlay.open")||state.formMode!=="edit"||!state.formUid)return false;
+      if(materialAttachmentPolicyPending()||!materialCandidateRequested()||!canEdit()||!qs("#formOverlay.open")||state.formMode!=="edit"||!state.formUid)return false;
       var owner=attachmentOwner(),uid=state.formUid,target=formFieldElR570("附件");
       try{
         var result=await apiPost("/api/tasun/material/attachment/capability",{uid:uid});
@@ -1558,6 +1593,10 @@
     // UX guard only. Server-side enforcement for changed links is required before activation.
     function materialAttachmentSaveAllowed(value){
       var requested=materialCandidateRequested();
+      if(materialAttachmentPolicyPending()){
+        var prior;try{prior=JSON.parse(state.formInitial||"{}");}catch(_e){return false;}
+        return String(value||"")===String(prior&&prior["附件"]||"");
+      }
       if(!requested&&!materialAttachmentCandidateEnabled()&&!materialAttachmentDirectoryCandidateEnabled())return true;
       if(attachmentFlow&&(attachmentFlow.directoryCandidate||attachmentFlow.uploadBusy||attachmentFlow.candidateVerifyBusy))return false;
       var initial;try{initial=JSON.parse(state.formInitial||"{}");}catch(_e){return false;}
@@ -1573,7 +1612,7 @@
     // Separate dormant directory/upload path; enabling requires approved server bindings.
     function materialAttachmentDirectoryCandidateEnabled(){
       var grant=materialCapabilityGrant;
-      return !!(materialCandidateRequested()&&grant&&canEdit()&&qs("#formOverlay.open")&&state.formMode==="edit"&&grant.uid===state.formUid&&grant.owner===attachmentOwner()&&grant.target===formFieldElR570("附件"));
+      return !!(!materialAttachmentPolicyPending()&&!(state.materialAttachmentPolicy?.owner===attachmentOwner()&&state.materialAttachmentPolicy.enabled===false)&&materialCandidateRequested()&&grant&&canEdit()&&qs("#formOverlay.open")&&state.formMode==="edit"&&grant.uid===state.formUid&&grant.owner===attachmentOwner()&&grant.target===formFieldElR570("附件"));
     }
     function materialCandidatePath(path){
       return typeof path==="string"&&path.length<=1024&&path.startsWith("/")&&!/[\\%?#\x00-\x1f\x7f]/.test(path)&&path.slice(1).split("/").every(function(p){return p&&p!=="."&&p!==".."&&p===p.trim();});
@@ -1699,6 +1738,7 @@
     }
     async function confirmAttachmentLink(explicit){
       var flow=attachmentFlow, target=formFieldElR570("附件");
+      if(materialAttachmentPolicyPending()||(materialCandidateRequested()&&!flow?.directoryCandidate&&!materialAttachmentCandidateEnabled()))return false;
       if(materialCandidateRequested()&&!materialAttachmentDirectoryCandidateEnabled())return false;
       if(!attachmentFlowCurrent(flow)||!target){toast("請先選取附件並完成 Dropbox 上傳。");return false;}
       var raw="";
@@ -1734,7 +1774,7 @@
     // for existing external callers; UI events always use this explicit sequence.
     var attachmentWizard=null;
     function attachmentWizardCurrent(w){
-      return !!(w&&attachmentWizard===w&&canEdit()&&qs("#formOverlay.open")&&w.owner===attachmentOwner()&&w.uid===state.formUid&&w.mode===state.formMode&&w.target===formFieldElR570("附件")&&(!w.candidate||materialAttachmentDirectoryCandidateEnabled()));
+      return !!(w&&attachmentWizard===w&&canEdit()&&qs("#formOverlay.open")&&w.owner===attachmentOwner()&&w.uid===state.formUid&&w.mode===state.formMode&&w.target===formFieldElR570("附件")&&w.candidate===materialCandidateRequested()&&(!w.candidate||materialAttachmentDirectoryCandidateEnabled()));
     }
     function attachmentWizardStatus(message){
       var el=qs("#attachWizardStatus");if(el)el.textContent=message;
@@ -1767,6 +1807,7 @@
     }
     function openAttachmentWizard(){
       if(!canEdit()||!qs("#formOverlay.open"))return false;
+      if(materialAttachmentPolicyPending()){toast("附件功能狀態尚未確認，請先同步資料。");return false;}
       if(materialCandidateRequested()&&materialCandidateJournalRead()!==null){toast("附件同步尚未確認，請先確認原紀錄。");return false;}
       // The parent form can open this dialog before its async grant completes.
       // No file selection or network operation occurs until the grant is ready.

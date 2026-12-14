@@ -114,3 +114,19 @@ test('ambiguous transport outcome or prepared marker only performs readback, nev
   assert.equal(h.calls.filter(p=>p.endsWith('/merge')).length,mode==='uncertain'?1:0);
  }
 });
+
+test('server policy is actor scoped, explicitly disabled stays disabled, and old response cannot erase explicit state',async()=>{
+ const h=fixture(),c=h.context;
+ assert.equal(c.applyMaterialAttachmentPolicy({ok:true,materialAttachmentEnabled:true},'actor'),true);
+ assert.equal(h.state.materialAttachmentPolicy.enabled,true);
+ assert.equal(c.applyMaterialAttachmentPolicy({ok:true,materialAttachmentEnabled:false},'another'),false);
+ assert.equal(h.state.materialAttachmentPolicy.enabled,true);
+ assert.equal(c.applyMaterialAttachmentPolicy({ok:true},'actor'),true);assert.equal(h.state.materialAttachmentPolicy.enabled,true);
+ assert.equal(c.applyMaterialAttachmentPolicy({ok:true,materialAttachmentEnabled:false},'actor'),true);assert.equal(h.state.materialAttachmentPolicy.enabled,false);
+});
+test('candidate readback also confirms tombstones rather than treating a missing deleted row as success',()=>{
+ const h=fixture(),c=h.context,r={uid:'row-1',deleted:true};
+ assert.equal(c.materialCandidateAttachmentEchoMatches([r],[]),false);
+ assert.equal(c.materialCandidateAttachmentEchoMatches([r],[{uid:'row-1',deleted:false}]),false);
+ assert.equal(c.materialCandidateAttachmentEchoMatches([r],[r]),true);
+});

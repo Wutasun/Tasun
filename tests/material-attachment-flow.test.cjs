@@ -271,3 +271,20 @@ test('candidate wizard shows only current step, keeps filename and streams 50 Mi
  assert.equal(await c.attachmentWizardConfirm(),true);assert.equal(h.target.value,h.file);
  assert.deepEqual(calls,['capability','folders','upload','verify']);
 });
+
+test('server attachment policy supersedes legacy client flag and is scoped to the active account',async()=>{
+ const h=harness(),c=h.ctx;c.state.booted=true;
+ assert.equal(c.materialAttachmentPolicyPending(),true);
+ c.startAttachmentSelection();assert.equal(h.nodes['#attachmentFileInput'].clicked,undefined);
+ c.state.formInitial=JSON.stringify({'附件':'old attachment'});
+ assert.equal(c.materialAttachmentSaveAllowed('old attachment'),true);
+ assert.equal(c.materialAttachmentSaveAllowed(h.file),false);
+ c.state.materialAttachmentPolicy={owner:'user',enabled:true};
+ assert.equal(c.materialCandidateRequested(),true);assert.equal(c.materialAttachmentPolicyPending(),false);
+ c.apiPost=async(_p,b)=>({ok:true,enabled:true,user:'user',uid:b.uid});
+ assert.equal(await c.refreshMaterialCapability(),true);
+ c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
+ c.state.materialAttachmentPolicy={owner:'user',enabled:false};
+ assert.equal(c.materialCandidateRequested(),false);assert.equal(c.materialAttachmentDirectoryCandidateEnabled(),false);
+ h.owner('other');assert.equal(c.materialAttachmentPolicyPending(),true);
+});
