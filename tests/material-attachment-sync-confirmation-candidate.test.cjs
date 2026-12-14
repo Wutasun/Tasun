@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const html=fs.readFileSync(require('node:path').join(__dirname,'../捷運汐止東湖線-材料查驗管控表.html'),'utf8');
-const begin=html.indexOf('    function materialCandidateAttachmentEchoMatches('),end=html.indexOf('    function manualCloudRoundtrip(',begin);
+const begin=html.indexOf('    function materialCandidateAttachmentEchoMatches('),end=html.indexOf('    async function manualCloudRoundtrip(',begin);
 function fixture({enabled=true,merge,read}={}){
  const row={uid:'row-1','附件':'new-link',deleted:false};
  const calls=[],badges=[],state={rows:[row],cloudConfirmed:false,lastSyncAt:0,syncing:false};
