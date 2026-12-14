@@ -30,7 +30,27 @@ test('route bounds request size and forwards only server-derived role and intend
 });
 
 test('all attachment operations require an existing row grant before provider access',async()=>{
- for(const op of ['folders','upload','verify','capability'])for(const override of [{authorizeRow:undefined},{authorizeRow:async()=>false},{request:request({uid:'other'})}]){
+ for(const op of ['folders','upload','verify','capability','create-folder','status'])for(const override of [{authorizeRow:undefined},{authorizeRow:async()=>false},{request:request({uid:'other'})}]){
   const r=await handle({...args(),path:'/api/tasun/material/attachment/'+op,...override,createService:()=>{throw Error('unexpected provider');}});assert.equal(r.status,403);
+ }
+});
+
+test('binary upload uses explicit row grant before provider and server-derived role',async()=>{
+ const route='/api/tasun/material/attachment/upload';let calls=0;
+ const req=(uid,size=52428800,length)=>new Request(origin+route,{method:'POST',headers:{Origin:origin,'Content-Type':'application/octet-stream','x-tasun-attachment-meta':encodeURIComponent(JSON.stringify({uid,folder:'/example/material',name:'圖說.pdf',size,role:'admin'})),...(length===undefined?{}:{'Content-Length':String(length)})},body:Uint8Array.of(1,2)});
+ const a={...args(),path:route,maxBinaryBytes:52428800,createService:async()=>({uploadDirectoryFile:async input=>{calls++;assert.equal(input.role,'write');assert.equal(input.name,'圖說.pdf');assert.equal(input.size,52428800);assert.equal(typeof input.stream.pipeTo,'function');assert.equal(input.base64,undefined);return {ok:true};}})};
+ assert.equal((await handle({...a,request:req('row-1')})).status,200);
+ assert.equal((await handle({...a,request:req('other')})).status,403);
+ assert.equal((await handle({...a,request:req('row-1',52428801)})).status,413);
+ assert.equal((await handle({...a,request:req('row-1',52428800,2)})).status,400);
+ assert.equal((await handle({...a,request:req('row-1'),authorizeMaterial:async()=>false})).status,403);
+ assert.equal((await handle({...a,request:req('row-1'),authorizeRow:undefined})).status,403);
+ assert.equal(calls,1);
+});
+test('folder creation and read-only status use only authorized row and intended fields',async()=>{
+ for(const [op,method,body,expected] of [['create-folder','createFolder',{path:'/example/material',name:'sub'},{role:'write',path:'/example/material',name:'sub'}],['status','inspectDirectoryFile',{folder:'/example/material',name:'a.pdf'},{role:'write',folder:'/example/material',name:'a.pdf'}]]){
+  let calls=0;const a={...args(),path:'/api/tasun/material/attachment/'+op,createService:async()=>({[method]:async x=>{calls++;assert.deepEqual(x,expected);return {ok:true};}})};
+  assert.equal((await handle({...a,request:request({...body,uid:'row-1',role:'admin',token:'ignored'})})).status,200);
+  assert.equal((await handle({...a,request:request({...body,uid:'other'})})).status,403);assert.equal(calls,1);
  }
 });

@@ -105,6 +105,7 @@ test('directory candidate denies invalid folder response, excessive size and unc
   let uploads=0;
   c.apiPost=async(path)=>{
    if(path.endsWith('/folders'))return {ok:true,root:'/example',path:mode==='wrong-root'?'/other':'/example',folders:[],maxBytes:mode==='size'?1:10};
+   if(path.endsWith('/status'))return {ok:true,fileState:'absent'};
    uploads++;return {ok:false};
   };
   assert.equal(await c.openDropboxDrive({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}}),false);
@@ -245,4 +246,28 @@ test('step 2 browses authorized folders and parent; step 3 alone uploads to sele
  assert.equal(c.attachmentWizardChoose(),true);await new Promise(r=>setImmediate(r));
  assert.equal(calls.filter(x=>x.op==='upload').length,1);assert.equal(calls.at(-1).folder,child);
  assert.equal(await c.attachmentWizardConfirm(),true);
+});
+
+test('candidate wizard shows only current step, keeps filename and streams 50 MiB with row UID',async()=>{
+ const h=wizardHarness(),c=h.ctx,root='/fixture/material',calls=[];
+ c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
+ const file={name:'fixture.pdf',size:52428800,arrayBuffer:async()=>{throw Error('must not buffer');}};
+ c.apiPost=async(path,body,raw)=>{
+  calls.push(path.split('/').pop());assert.equal(body.uid,'row-1');
+  if(path.endsWith('/capability'))return {ok:true,enabled:true,user:'user',uid:body.uid};
+  if(path.endsWith('/folders'))return {ok:true,path:root,root,folders:[],maxBytes:52428800};
+  if(path.endsWith('/upload')){assert.equal(raw,file);assert.equal(body.size,52428800);assert.equal(body.base64,undefined);}
+  return {ok:true,url:h.file,audience:'no_one',folder:root};
+ };
+ await c.refreshMaterialCapability();c.openAttachmentWizard();
+ assert.equal(h.nodes['#attachStep1'].hidden,false);assert.equal(h.nodes['#attachStep2'].hidden,true);
+ c.attachmentWizardFile({target:{files:[file]}});
+ assert.match(h.nodes['#attachSelectedName'].textContent,/fixture.pdf/);assert.match(h.nodes['#attachSelectedName'].textContent,/50.00 MiB/);
+ assert.equal(h.nodes['#attachStep1'].hidden,true);assert.equal(h.nodes['#attachStep2'].hidden,false);assert.equal(h.nodes['#attachStep4'].hidden,true);
+ c.attachmentWizardOpenDropbox();await new Promise(r=>setImmediate(r));
+ assert.equal(h.nodes['#attachStep3'].hidden,false);assert.equal(h.nodes['#attachStep4'].hidden,true);
+ c.attachmentWizardChoose();await new Promise(r=>setImmediate(r));
+ assert.equal(h.nodes['#attachStep3'].hidden,true);assert.equal(h.nodes['#attachStep4'].hidden,false);
+ assert.equal(await c.attachmentWizardConfirm(),true);assert.equal(h.target.value,h.file);
+ assert.deepEqual(calls,['capability','folders','upload','verify']);
 });

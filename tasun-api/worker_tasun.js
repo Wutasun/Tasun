@@ -1626,11 +1626,12 @@ function corsHeaders(request, env) {
     .filter(Boolean);
   const isAllowed = allowList.includes(origin) || isStagingPreviewCorsOriginAllowed(origin, env);
   const allowOrigin = isAllowed ? origin : (allowList[0] || 'https://wutasun.github.io');
+  const binaryUploadHeader = isAllowed && env.TASUN_MATERIAL_ATTACHMENT_ENABLED==='1' && env.TASUN_MATERIAL_ATTACHMENT_POLICY==='explicit-page-grant-v1' && origin===env.TASUN_MATERIAL_ATTACHMENT_ORIGIN && new URL(request.url).pathname==='/api/tasun/material/attachment/upload' ? ',x-tasun-attachment-meta' : '';
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-    'Access-Control-Allow-Headers': 'content-type,authorization,cache-control,pragma,x-tasun-release-token,x-tasun-user,x-tasun-role,x-tasun-session-bridge,x-tasun-page-key,x-tasun-page-file,x-tasun-resource-key,x-tasun-token,x-tasun-auth-token,x-tasun-worker-token,x-worker-token,x-api-key,x-tasun-api-key,x-tasun-client',
+    'Access-Control-Allow-Headers': 'content-type,authorization,cache-control,pragma,x-tasun-release-token,x-tasun-user,x-tasun-role,x-tasun-session-bridge,x-tasun-page-key,x-tasun-page-file,x-tasun-resource-key,x-tasun-token,x-tasun-auth-token,x-tasun-worker-token,x-worker-token,x-api-key,x-tasun-api-key,x-tasun-client' + binaryUploadHeader,
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
   };

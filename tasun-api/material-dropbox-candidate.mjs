@@ -34,7 +34,8 @@ async function rpc(token,route,body,fetchImpl){
   if(r.status===401||r.status===403||r.status===409){
    let payload;try{payload=await r.json();}catch{}
    const error=payload?.error,kind=tag(error);
-   if(kind==='missing_scope')code='DROPBOX_SCOPE_MISSING';
+   if(kind==='shared_link_already_exists')code='DROPBOX_LINK_ALREADY_EXISTS';
+   else if(kind==='missing_scope')code='DROPBOX_SCOPE_MISSING';
    else if(kind==='expired_access_token')code='DROPBOX_TOKEN_EXPIRED';
    else if(kind==='invalid_access_token')code='DROPBOX_AUTH_FAILED';
    else if(kind==='path'&&tag(error.path)==='not_found')code='DROPBOX_FOLDER_NOT_FOUND';
@@ -45,17 +46,18 @@ async function rpc(token,route,body,fetchImpl){
  }
  try{return await r.json();}catch{throw safeFailure('DROPBOX_RESPONSE_INVALID');}
 }
-export function createMaterialDropboxCandidate({roleRoots,allowedExtensions,maxBytes,getToken}={}){
+export function createMaterialDropboxCandidate({roleRoots,allowedExtensions,maxBytes,getToken,makeFixedLengthStream=size=>new FixedLengthStream(size)}={}){
  if(!roleRoots||!validPath(roleRoots.admin)||!validPath(roleRoots.write)||!within(roleRoots.write,roleRoots.admin))throw new TypeError('Explicit authorized roots required');
- if(!Array.isArray(allowedExtensions)||!allowedExtensions.length||!allowedExtensions.every(x=>typeof x==='string'&&/^[a-z0-9]{1,12}$/.test(x)))throw new TypeError('Explicit allowed extensions required');
+ const anyExtension=allowedExtensions==='*';
+ if(!anyExtension&&(!Array.isArray(allowedExtensions)||!allowedExtensions.length||!allowedExtensions.every(x=>typeof x==='string'&&/^[a-z0-9]{1,12}$/.test(x))))throw new TypeError('Explicit allowed extensions required');
  if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>Math.floor(Number.MAX_SAFE_INTEGER/4))throw new TypeError('Explicit size limit required');
  const roots=Object.freeze({admin:roleRoots.admin,write:roleRoots.write});
- const extensions=new Set(allowedExtensions);
+ const extensions=new Set(anyExtension?[]:allowedExtensions);
  function permittedFolder(role,path){
   return (role==='admin'||role==='write')&&validPath(path)&&within(path,roots[role]);
  }
  function allowedName(name){
-  return typeof name==='string'&&name.length<=255&&validPath('/'+name)&&!name.includes('/')&&extensions.has(name.slice(name.lastIndexOf('.')+1).toLowerCase())&&name.lastIndexOf('.')>0;
+  return typeof name==='string'&&name.length<=255&&validPath('/'+name)&&!name.includes('/')&&(anyExtension||(name.lastIndexOf('.')>0&&extensions.has(name.slice(name.lastIndexOf('.')+1).toLowerCase())));
  }
 async function resolveOperationToken(){
  if(typeof getToken!=='function')return fail('DROPBOX_OAUTH_UNCONFIGURED');
@@ -83,10 +85,29 @@ async function listFolders({role,path,fetchImpl=workerFetch}){
   return fail(codes.includes(e?.safeCode)?e.safeCode:'FOLDER_UNAVAILABLE');
  }
 }
+// Create exactly one child inside the authorized root. Never overwrite or autorename.
+async function createFolder({role,path,name,fetchImpl=workerFetch}){
+ if(!permittedFolder(role,path))return fail('FOLDER_FORBIDDEN');
+ if(typeof name!=='string'||name.length>255||name.includes('/')||!validPath('/'+name)||!validPath(path+'/'+name))return fail('FOLDER_NAME_INVALID');
+ const credential=await resolveOperationToken();
+ if(!credential.ok)return credential;
+ try{
+  const m=await rpc(credential.token,'files/get_metadata',{path},fetchImpl);
+  if(tag(m)!=='folder'||!permittedFolder(role,m.path_lower)||lower(m.path_lower)!==lower(path))return fail('FOLDER_UNVERIFIED');
+  const child=m.path_lower+'/'+name;
+  if(!permittedFolder(role,child))return fail('FOLDER_FORBIDDEN');
+  const result=await rpc(credential.token,'files/create_folder_v2',{path:child,autorename:false},fetchImpl);
+  const created=result?.metadata;
+  if(tag(created)!=='folder'||!permittedFolder(role,created.path_lower)||lower(created.path_lower)!==lower(child)||created.name!==name)return fail('FOLDER_CREATE_UNCONFIRMED');
+  return {ok:true,path:created.path_lower,name:created.name};
+ }catch(e){
+  return fail(['DROPBOX_SCOPE_MISSING','DROPBOX_ACCESS_DENIED','DROPBOX_AUTH_FAILED','DROPBOX_TOKEN_EXPIRED'].includes(e?.safeCode)?e.safeCode:'FOLDER_CREATE_UNCONFIRMED');
+ }
+}
 async function verifyDirectoryLink(args){return verifyLink(args,true);}
 // Merge verification derives the file name from provider metadata, never from client input.
 async function verifyStoredLink({role,url,fetchImpl=workerFetch}){return verifyLink({role,url,fetchImpl},false);}
-async function verifyLink({role,url,name,folder,fetchImpl=workerFetch},requireName){
+async function verifyLink({role,url,name,folder,expectedFileId,fetchImpl=workerFetch},requireName){
  const link=fileUrl(url);
  if(!link||(requireName&&!allowedName(name)))return fail('ATTACHMENT_FILE_REQUIRED');
  if(folder!==undefined&&!permittedFolder(role,folder))return fail('FOLDER_FORBIDDEN');
@@ -96,42 +117,98 @@ async function verifyLink({role,url,name,folder,fetchImpl=workerFetch},requireNa
  const token=credential.token;
  try{
   const m=await rpc(token,'sharing/get_shared_link_metadata',{url:link},fetchImpl);
-  if(tag(m)!=='file'||fileUrl(m.url)!==link||!restricted(m)||!allowedName(m.name)||(requireName&&m.name!==name)||typeof m.id!=='string'||!m.id||!validPath(m.path_lower))return fail('LINK_UNVERIFIED');
+  if(tag(m)!=='file'||fileUrl(m.url)!==link||!restricted(m)||!allowedName(m.name)||(requireName&&m.name!==name)||typeof m.id!=='string'||!m.id||(expectedFileId!==undefined&&m.id!==expectedFileId)||!validPath(m.path_lower))return fail('LINK_UNVERIFIED');
   name=m.name;
   const p=parent(m.path_lower);
   if(!permittedFolder(role,p)||(folder!==undefined&&lower(folder)!==lower(p))||lower(m.path_lower)!==lower(p+'/'+name))return fail('FOLDER_FORBIDDEN');
   const actual=await rpc(token,'files/get_metadata',{path:m.path_lower},fetchImpl);
   if(tag(actual)!=='file'||actual.id!==m.id||actual.path_lower!==m.path_lower||actual.name!==name)return fail('LINK_UNVERIFIED');
   return {ok:true,url:link,audience:'no_one',folder:p};
- }catch{return fail('LINK_UNVERIFIED');}
+ }catch(e){return fail(e?.safeCode||'LINK_UNVERIFIED');}
+}
+// Read-only diagnosis: presence is not proof of this upload or permission to attach.
+async function inspectDirectoryFile({role,folder,name,fetchImpl=workerFetch}){
+ if(!permittedFolder(role,folder))return fail('FOLDER_FORBIDDEN');
+ if(!allowedName(name))return fail('ATTACHMENT_FILE_REQUIRED');
+ const credential=await resolveOperationToken();
+ if(!credential.ok)return credential;
+ try{
+  const m=await rpc(credential.token,'files/get_metadata',{path:folder},fetchImpl);
+  if(tag(m)!=='folder'||!permittedFolder(role,m.path_lower)||lower(m.path_lower)!==lower(folder))return fail('FOLDER_UNVERIFIED');
+  try{
+   const actual=await rpc(credential.token,'files/get_metadata',{path:m.path_lower+'/'+name},fetchImpl);
+   if(tag(actual)==='file'&&actual.name===name&&typeof actual.id==='string'&&actual.id&&actual.path_lower===lower(m.path_lower+'/'+name))return {ok:true,fileState:'present'};
+   return {ok:true,fileState:'occupied'};
+  }catch(e){if(e?.safeCode==='DROPBOX_FOLDER_NOT_FOUND')return {ok:true,fileState:'absent'};return fail(e?.safeCode||'FILE_STATUS_UNCONFIRMED');}
+ }catch(e){return fail(e?.safeCode||'FILE_STATUS_UNCONFIRMED');}
+}
+async function existingRestrictedLink(token,file,fetchImpl){
+ const listing=await rpc(token,'sharing/list_shared_links',{path:file.path_lower,direct_only:true},fetchImpl);
+ if(!Array.isArray(listing?.links)||listing.has_more!==false)return null;
+ return listing.links.find(m=>tag(m)==='file'&&m.id===file.id&&m.path_lower===file.path_lower&&restricted(m)&&fileUrl(m.url))||null;
 }
 // Never overwrite or automatically rename an existing attachment.
-async function uploadDirectoryFile({role,folder,name,base64,fetchImpl=workerFetch}){
+async function uploadDirectoryFile({role,folder,name,base64,stream,size,fetchImpl=workerFetch}){
  if(!permittedFolder(role,folder))return fail('FOLDER_FORBIDDEN');
- if(!allowedName(name)||typeof base64!=='string'||!base64||base64.length>4*Math.ceil(maxBytes/3)||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))return fail('ATTACHMENT_FILE_REQUIRED');
+ const streaming=stream!==undefined;
+ if(!allowedName(name)||!validPath(folder+'/'+name))return fail('ATTACHMENT_FILE_REQUIRED');
+ if(streaming){
+  if(base64!==undefined||!stream||typeof stream.pipeTo!=='function'||!Number.isSafeInteger(size)||size<1||size>maxBytes)return fail('ATTACHMENT_FILE_REQUIRED');
+ }else if(typeof base64!=='string'||!base64||base64.length>4*Math.ceil(Math.min(maxBytes,5*1024*1024)/3)||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))return fail('ATTACHMENT_FILE_REQUIRED');
  const credential=await resolveOperationToken();
  if(!credential.ok)return credential;
  const token=credential.token;
- let uploaded=false;
+ let uploaded=false,stage='folder',pumpAbort=null;
  try{
-  const bytes=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
-  if(!bytes.length||bytes.length>maxBytes)return fail('ATTACHMENT_FILE_REQUIRED');
+  const bytes=streaming?null:Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+  if(!streaming&&(!bytes.length||bytes.length>Math.min(maxBytes,5*1024*1024)))return fail('ATTACHMENT_FILE_REQUIRED');
   const m=await rpc(token,'files/get_metadata',{path:folder},fetchImpl);
   if(tag(m)!=='folder'||!permittedFolder(role,m.path_lower)||lower(m.path_lower)!==lower(folder))return fail('FOLDER_UNVERIFIED');
   const path=m.path_lower+'/'+name;
   const arg=JSON.stringify({path,mode:'add',autorename:false,mute:true,strict_conflict:true}).replace(/[\u007f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
-  const response=await fetchImpl('https://content.dropboxapi.com/2/files/upload',{method:'POST',redirect:'manual',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream','Dropbox-API-Arg':arg},body:bytes});
+  stage='upload';
+  let uploadBody=bytes,pump=null;
+  if(streaming){
+   // Workers FixedLengthStream supplies the outgoing Content-Length and rejects
+   // any excess or short input. No full-file Base64 conversion or buffering.
+   const fixed=makeFixedLengthStream(size);
+   pumpAbort=new AbortController();
+   pump=stream.pipeTo(fixed.writable,{signal:pumpAbort.signal}).then(()=>true,()=>false);
+   uploadBody=fixed.readable;
+  }
+  const response=await fetchImpl('https://content.dropboxapi.com/2/files/upload',{method:'POST',redirect:'manual',headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream','Dropbox-API-Arg':arg},body:uploadBody});
+  if(streaming&&response.ok&&!(await pump))return {...fail('UPLOAD_LENGTH_UNVERIFIED'),stage,uploadConfirmed:false};
   if(response.status>=300&&response.status<400)return fail('DROPBOX_REDIRECT_DENIED');
-  if(!response.ok)return fail('UPLOAD_FAILED_OR_CONFLICT');
-  uploaded=true;
+  if(!response.ok){
+   let code='UPLOAD_FAILED_OR_CONFLICT';
+   if(response.status===409){
+    let payload;try{payload=await response.json();}catch{}
+    if(tag(payload?.error)==='path'&&tag(payload.error.path)==='conflict')code='UPLOAD_NAME_CONFLICT';
+   }else if(response.status===401)code='DROPBOX_AUTH_FAILED';
+   else if(response.status===403)code='DROPBOX_ACCESS_DENIED';
+   else if(response.status===429)code='DROPBOX_RATE_LIMITED';
+   else if(response.status>=500)code='DROPBOX_SERVICE_UNAVAILABLE';
+   return {...fail(code),stage:'upload',uploadConfirmed:false};
+  }
+  uploaded=true;stage='metadata';
   const file=await response.json();
-  if(tag(file)&&tag(file)!=='file'||file.path_lower!==lower(path)||file.name!==name||!file.id)return fail('UPLOAD_METADATA_UNVERIFIED');
-  const share=await rpc(token,'sharing/create_shared_link_with_settings',{path:file.id,settings:{audience:{'.tag':'no_one'}}},fetchImpl);
-  const link=fileUrl(share.url);
-  if(!link||share.id!==file.id||!restricted(share))return fail('UPLOADED_LINK_UNVERIFIED');
-  return await verifyDirectoryLink({role,url:link,name,folder,fetchImpl});
- }catch{return fail(uploaded?'UPLOADED_LINK_UNVERIFIED':'UPLOAD_FAILED');}
+  if(tag(file)&&tag(file)!=='file'||file.path_lower!==lower(path)||file.name!==name||!file.id||(streaming&&file.size!==size))return {...fail('UPLOAD_METADATA_UNVERIFIED'),stage,uploadConfirmed:true};
+  stage='share';
+  let share;
+  try{share=await rpc(token,'sharing/create_shared_link_with_settings',{path:file.id,settings:{audience:{'.tag':'no_one'}}},fetchImpl);}
+  catch(e){
+   if(e?.safeCode!=='DROPBOX_LINK_ALREADY_EXISTS')throw e;
+   // Only after THIS upload was confirmed: read existing restricted link; never alter access.
+   share=await existingRestrictedLink(token,file,fetchImpl);
+  }
+  const link=fileUrl(share?.url);
+  if(!link||share.id!==file.id||!restricted(share))return {...fail('UPLOADED_LINK_UNVERIFIED'),stage,uploadConfirmed:true};
+  stage='verify';
+  const verified=await verifyLink({role,url:link,name,folder,fetchImpl,expectedFileId:file.id},true);
+  return verified.ok?verified:{...verified,stage,uploadConfirmed:true};
+ }catch(e){return {...fail(e?.safeCode||(uploaded?'UPLOADED_LINK_UNVERIFIED':'UPLOAD_FAILED')),stage,uploadConfirmed:uploaded};}
+ finally{if(pumpAbort)pumpAbort.abort();}
 }
 
- return Object.freeze({permittedFolder,listFolders,verifyDirectoryLink,verifyStoredLink,uploadDirectoryFile});
+ return Object.freeze({permittedFolder,listFolders,createFolder,inspectDirectoryFile,verifyDirectoryLink,verifyStoredLink,uploadDirectoryFile});
 }

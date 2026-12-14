@@ -30,10 +30,10 @@ export function createMaterialAttachmentBindings({request,env,requireFreshSessio
  try{const u=new URL(origin);if(u.protocol!=='https:'||u.origin!==origin||request.headers.get('Origin')!==origin)return null;}catch{return null;}
  const maxBytes=limit(env.TASUN_MATERIAL_ATTACHMENT_MAX_BYTES),maxRequestBytes=limit(env.TASUN_MATERIAL_ATTACHMENT_MAX_REQUEST_BYTES);
  // Technical memory ceiling, not an approved production file policy.
- if(!maxBytes||!maxRequestBytes||maxRequestBytes>16*1024*1024||maxRequestBytes<4*Math.ceil(maxBytes/3)+8192)return null;
+ if(!maxBytes||maxBytes>50*1024*1024||!maxRequestBytes||maxRequestBytes>16*1024*1024||maxRequestBytes<4*Math.ceil(Math.min(maxBytes,5*1024*1024)/3)+8192)return null;
  const key=env.TASUN_MATERIAL_DROPBOX_APP_KEY,appSecret=env.TASUN_MATERIAL_DROPBOX_APP_SECRET,refresh=env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
  if(![key,appSecret,refresh].every(secret))return null;
- const allowedExtensions=typeof env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS==='string'?env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS.split(','):[];
+ const allowedExtensions=env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS==='*'?'*':typeof env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS==='string'?env.TASUN_MATERIAL_ATTACHMENT_EXTENSIONS.split(','):[];
  let service;
  try{
   service=createMaterialDropboxCandidate({roleRoots:{admin:env.TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT,write:env.TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT},allowedExtensions,maxBytes,getToken:createMaterialDropboxTokenProvider({enabled:true,key,appSecret,refresh})});
@@ -60,5 +60,5 @@ export function createMaterialAttachmentBindings({request,env,requireFreshSessio
    return r?.n===1;
   }catch{return false;}
  };
- return {authorizeMaterial,authorizeRow,captureWriteAuthority,createService:()=>service,maxRequestBytes};
+ return {authorizeMaterial,authorizeRow,captureWriteAuthority,createService:()=>service,maxRequestBytes,maxBinaryBytes:maxBytes};
 }

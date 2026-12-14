@@ -66,3 +66,111 @@ test('stored-link verification derives actual name and rejects links outside pol
  assert.equal((await c.verifyStoredLink({role:'write',url,fetchImpl:async()=>response(link('/example/other'))})).ok,false);
  assert.equal((await c.verifyDirectoryLink({role:'write',url,fetchImpl:async()=>{throw Error('unexpected');}})).ok,false);
 });
+
+test('create folder is one direct authorized child and never autorenames',async()=>{
+ const c=createMaterialDropboxCandidate(settings);let calls=[];
+ const fetchImpl=async(u,o)=>{const body=JSON.parse(o.body);calls.push([u,body]);if(u.endsWith('/get_metadata'))return response(folder(sub));assert.ok(u.endsWith('/files/create_folder_v2'));assert.deepEqual(body,{path:sub+'/new',autorename:false});return response({metadata:folder(sub+'/new')});};
+ assert.deepEqual(await c.createFolder({role:'write',path:sub,name:'new',fetchImpl}),{ok:true,path:sub+'/new',name:'new'});
+ assert.equal(calls.length,2);
+ for(const [role,path,name] of [['read',sub,'new'],['write','/example','new'],['write',sub,'../x'],['write',sub,'x/y'],['write',sub,'..'],['write',sub,''],['write',sub,'%2e']]){
+  assert.equal((await c.createFolder({role,path,name,fetchImpl})).ok,false);
+ }
+ assert.equal(calls.length,2);
+ const bad=await c.createFolder({role:'write',path:sub,name:'new',fetchImpl:async(u)=>response(u.endsWith('/get_metadata')?folder(sub):{metadata:folder('/example/other')})});
+ assert.equal(bad.ok,false);
+});
+
+test('status checks exact authorized file without writing or exposing file details',async()=>{
+ const c=createMaterialDropboxCandidate(settings),calls=[];
+ const fetchImpl=async(u,o)=>{assert.ok(u.endsWith('/files/get_metadata'));const p=JSON.parse(o.body).path;calls.push(p);return response(p===sub?folder(sub):file(sub));};
+ assert.deepEqual(await c.inspectDirectoryFile({role:'write',folder:sub,name,fetchImpl}),{ok:true,fileState:'present'});
+ assert.deepEqual(calls,[sub,sub+'/'+name]);
+ assert.equal((await c.inspectDirectoryFile({role:'write',folder:'/example',name,fetchImpl})).ok,false);
+ assert.equal(calls.length,2);
+ const missing=await c.inspectDirectoryFile({role:'write',folder:sub,name,fetchImpl:async(u,o)=>JSON.parse(o.body).path===sub?response(folder(sub)):{ok:false,status:409,json:async()=>({error:{'.tag':'path',path:{'.tag':'not_found'}}})}});
+ assert.deepEqual(missing,{ok:true,fileState:'absent'});
+});
+test('upload distinguishes explicit conflict and sharing failure without overwriting',async()=>{
+ const c=createMaterialDropboxCandidate(settings);
+ const args={role:'write',folder:sub,name,base64:'QUI='};
+ const conflict=await c.uploadDirectoryFile({...args,fetchImpl:async(u)=>u.endsWith('/files/upload')?{ok:false,status:409,json:async()=>({error:{'.tag':'path',path:{'.tag':'conflict'}}})}:response(folder(sub))});
+ assert.deepEqual(conflict,{ok:false,error:'UPLOAD_NAME_CONFLICT',stage:'upload',uploadConfirmed:false});
+ const scope=await c.uploadDirectoryFile({...args,fetchImpl:async(u)=>u.endsWith('/files/upload')?response(file(sub)):u.endsWith('/create_shared_link_with_settings')?{ok:false,status:403,json:async()=>({error:{'.tag':'missing_scope'}})}:response(folder(sub))});
+ assert.deepEqual(scope,{ok:false,error:'DROPBOX_SCOPE_MISSING',stage:'share',uploadConfirmed:true});
+});
+test('confirmed upload may recover existing restricted link only for exact uploaded file',async()=>{
+ const c=createMaterialDropboxCandidate(settings);
+ for(const safe of [true,false]){
+  let uploads=0,lists=0;
+  const fetchImpl=async(u,o)=>{
+   if(u.endsWith('/files/upload')){uploads++;return response(file(sub));}
+   if(u.endsWith('/create_shared_link_with_settings'))return {ok:false,status:409,json:async()=>({error:{'.tag':'shared_link_already_exists'}})};
+   if(u.endsWith('/list_shared_links')){lists++;assert.deepEqual(JSON.parse(o.body),{path:sub+'/'+name,direct_only:true});return response({links:[safe?link(sub):{...link(sub),id:'other'}],has_more:false});}
+   if(u.endsWith('/get_shared_link_metadata'))return response(link(sub));
+   return response(JSON.parse(o.body).path===sub?folder(sub):file(sub));
+  };
+  const result=await c.uploadDirectoryFile({role:'write',folder:sub,name,base64:'QUI=',fetchImpl});
+  assert.equal(result.ok,safe);assert.equal(uploads,1);assert.equal(lists,1);
+ }
+});
+
+test('explicit unrestricted file type policy supports binary and extensionless files without changing safety rules',async()=>{
+ const c=createMaterialDropboxCandidate({...settings,allowedExtensions:'*'});
+ for(const filename of ['設計圖說.pdf','報表.xlsx','現場照片.JPG','設計.dwg','模型.ifc','附件.zip','README','sample.特殊']){
+  let uploads=0;
+  const actual={'.tag':'file',id:'id:test',name:filename,path_lower:sub+'/'+filename.toLowerCase()};
+  const shared={...actual,url:'https://www.dropbox.com/scl/fi/example/'+encodeURIComponent(filename)+'?rlkey=test',link_permissions:{effective_audience:{'.tag':'no_one'},resolved_visibility:{'.tag':'no_one'}}};
+  const fetchImpl=async(u,o)=>{
+   if(u.endsWith('/files/upload')){
+    uploads++;const arg=JSON.parse(o.headers['Dropbox-API-Arg']);
+    assert.equal(arg.path,sub+'/'+filename);assert.equal(arg.mode,'add');assert.equal(arg.autorename,false);assert.equal(arg.strict_conflict,true);
+    assert.deepEqual([...o.body],[0,255,128,65]);return response(actual);
+   }
+   if(u.endsWith('/create_shared_link_with_settings')||u.endsWith('/get_shared_link_metadata'))return response(shared);
+   return response(JSON.parse(o.body).path===sub?folder(sub):actual);
+  };
+  assert.equal((await c.uploadDirectoryFile({role:'write',folder:sub,name:filename,base64:'AP+AQQ==',fetchImpl})).ok,true,filename);
+  assert.equal(uploads,1);
+ }
+ for(const filename of ['../bad.pdf','a/b.txt','a\\b.txt','bad%2f.txt','bad?.txt','bad#.txt','.','..','']){
+  assert.equal((await c.uploadDirectoryFile({role:'write',folder:sub,name:filename,base64:'QUI=',fetchImpl:async()=>{throw Error('must not contact provider');}})).ok,false);
+ }
+ assert.equal((await c.uploadDirectoryFile({role:'read',folder:sub,name:'file.pdf',base64:'QUI=',fetchImpl:async()=>{throw Error('must not contact provider');}})).ok,false);
+ assert.equal((await c.uploadDirectoryFile({role:'write',folder:sub,name:'file.pdf',base64:'',fetchImpl:async()=>{throw Error('must not contact provider');}})).ok,false);
+ const restricted=createMaterialDropboxCandidate(settings);
+ assert.equal((await restricted.uploadDirectoryFile({role:'write',folder:sub,name:'file.xlsx',base64:'QUI=',fetchImpl:async()=>{throw Error('must not contact provider');}})).ok,false);
+});
+
+test('50 MiB binary transfer streams bytes, verifies exact size, and never overwrites',async()=>{
+ const size=52_428_800,chunkSize=1_000_000;
+ let sent=0,read=0,uploadCalls=0;
+ const makeFixedLengthStream=expected=>{
+  let n=0;
+  return new TransformStream({transform(chunk,controller){n+=chunk.byteLength;if(n>expected)throw Error('overflow');controller.enqueue(chunk);},flush(){if(n!==expected)throw Error('short');}});
+ };
+ const c=createMaterialDropboxCandidate({...settings,allowedExtensions:'*',maxBytes:size,makeFixedLengthStream});
+ const stream=new ReadableStream({pull(controller){if(sent===size)return controller.close();const chunk=new Uint8Array(Math.min(chunkSize,size-sent));sent+=chunk.length;controller.enqueue(chunk);}});
+ const actual={...file(sub),size};
+ const shared={...link(sub),size};
+ const fetchImpl=async(u,o)=>{
+  if(u.endsWith('/files/upload')){
+   uploadCalls++;assert.equal(JSON.parse(o.headers['Dropbox-API-Arg']).mode,'add');
+   for await(const chunk of o.body)read+=chunk.byteLength;
+   return response(actual);
+  }
+  if(u.endsWith('/create_shared_link_with_settings')||u.endsWith('/get_shared_link_metadata'))return response(shared);
+  return response(JSON.parse(o.body).path===sub?folder(sub):actual);
+ };
+ assert.equal((await c.uploadDirectoryFile({role:'write',folder:sub,name,stream,size,fetchImpl})).ok,true);
+ assert.equal(read,size);assert.equal(uploadCalls,1);
+ for(const badSize of [0,size+1]){
+  const result=await c.uploadDirectoryFile({role:'write',folder:sub,name,size:badSize,stream:new ReadableStream(),fetchImpl:async()=>{throw Error('must not contact provider');}});
+  assert.equal(result.ok,false);
+ }
+ const short=new ReadableStream({start(c){c.enqueue(Uint8Array.of(1));c.close();}});
+ const result=await c.uploadDirectoryFile({role:'write',folder:sub,name,stream:short,size:2,fetchImpl:async(u,o)=>{
+  if(u.endsWith('/files/upload')){for await(const chunk of o.body){};return response(actual);}
+  return response(folder(sub));
+ }});
+ assert.equal(result.ok,false);
+});

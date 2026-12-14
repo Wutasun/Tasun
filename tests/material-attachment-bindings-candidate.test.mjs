@@ -50,3 +50,11 @@ test('capture write authority freezes exact matrix and signed actor, rejects cha
  assert.equal((await b.captureWriteAuthority(actor)).expiresAt,actor.exp-1000);
  h.setSession({ok:true,me:{...actor,r:'admin'}});assert.equal(await b.captureWriteAuthority(actor),null);
 });
+
+test('50 MiB and unrestricted formats require explicit configuration without changing authority',async()=>{
+ const h=fixture(),env={...h.args.env,TASUN_MATERIAL_ATTACHMENT_MAX_BYTES:'52428800',TASUN_MATERIAL_ATTACHMENT_MAX_REQUEST_BYTES:'7000000',TASUN_MATERIAL_ATTACHMENT_EXTENSIONS:'*'};
+ const b=bind({...h.args,env});assert.ok(b);assert.equal(b.maxBinaryBytes,52428800);assert.equal(await b.authorizeRow(actor,'row-1'),true);
+ assert.equal(bind({...h.args,env:{...env,TASUN_MATERIAL_ATTACHMENT_MAX_BYTES:'52428801'}}),null);
+ assert.equal(bind({...h.args,env:{...env,TASUN_MATERIAL_ATTACHMENT_MAX_REQUEST_BYTES:'16777217'}}),null);
+ assert.equal(bind({...h.args,env:{...env,TASUN_MATERIAL_ATTACHMENT_POLICY:''}}),null);
+});
