@@ -30,7 +30,7 @@ test('route bounds request size and forwards only server-derived role and intend
 });
 
 test('all attachment operations require an existing row grant before provider access',async()=>{
- for(const op of ['folders','upload','verify','capability','create-folder','status'])for(const override of [{authorizeRow:undefined},{authorizeRow:async()=>false},{request:request({uid:'other'})}]){
+ for(const op of ['folders','upload','verify','capability','create-folder','delete-folder-check','status'])for(const override of [{authorizeRow:undefined},{authorizeRow:async()=>false},{request:request({uid:'other'})}]){
   const r=await handle({...args(),path:'/api/tasun/material/attachment/'+op,...override,createService:()=>{throw Error('unexpected provider');}});assert.equal(r.status,403);
  }
 });
@@ -56,16 +56,21 @@ test('folder creation and read-only status use only authorized row and intended 
 });
 
 
-test('folder create rejects Write, Read and forged admin body before provider access; Admin still needs page and row grants',async()=>{
+test('folder create allows both signed editors; deletion preflight rejects Write, Read and forged role',async()=>{
  const route='/api/tasun/material/attachment/create-folder';
- const req=request({uid:'row-1',path:'/example/material',name:'sub',role:'admin'});
+ for(const role of ['admin','write']){
+  const r=await handle({...args(),path:route,request:request({uid:'row-1',path:'/example/material',name:'sub',role:'admin'}),requireSession:async()=>({ok:true,me:{...me,r:role}}),createService:()=>({createFolder:async input=>{assert.equal(input.role,role);return {ok:true};}})});
+  assert.equal(r.status,200);
+ }
  for(const role of ['write','read']){
-  let called=0;const result=await handle({...args(),path:route,request:req,requireSession:async()=>({ok:true,me:{...me,r:role}}),createService:()=>{called++;throw Error('provider forbidden');}});
-  assert.equal(result.status,403);assert.equal(called,0);
-  if(role==='write')assert.equal(result.body.error,'FOLDER_CREATE_ADMIN_REQUIRED');
+  const r=await handle({...args(),path:'/api/tasun/material/attachment/delete-folder-check',request:request({uid:'row-1',path:'/example/material/sub',role:'admin'}),requireSession:async()=>({ok:true,me:{...me,r:role}}),createService:()=>{throw Error('provider forbidden');}});
+  assert.equal(r.status,403);
  }
  for(const denial of [{authorizeMaterial:async()=>false},{authorizeRow:async()=>false}]){
   const r=await handle({...args(),...denial,path:route,request:request({uid:'row-1',path:'/example/material',name:'sub'}),requireSession:async()=>({ok:true,me:{...me,r:'admin'}}),createService:()=>{throw Error('provider forbidden');}});
   assert.equal(r.status,403);
  }
+ const check=await handle({...args(),path:'/api/tasun/material/attachment/delete-folder-check',request:request({uid:'row-1',path:'/example/material/sub'}),requireSession:async()=>({ok:true,me:{...me,r:'admin'}}),createService:()=>({checkFolderDeletion:async input=>{assert.deepEqual(input,{role:'admin',path:'/example/material/sub'});return {ok:true,empty:true,deletionEnabled:false};}})});
+ assert.equal(check.body.deletionEnabled,false);
+ assert.equal((await handle({...args(),path:'/api/tasun/material/attachment/delete-folder'})).status,404);
 });

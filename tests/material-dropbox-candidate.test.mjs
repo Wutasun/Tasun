@@ -72,7 +72,7 @@ test('create folder is one direct authorized child and never autorenames',async(
  const fetchImpl=async(u,o)=>{const body=JSON.parse(o.body);calls.push([u,body]);if(u.endsWith('/get_metadata'))return response(folder(sub));assert.ok(u.endsWith('/files/create_folder_v2'));assert.deepEqual(body,{path:sub+'/new',autorename:false});return response({metadata:folder(sub+'/new')});};
  assert.deepEqual(await c.createFolder({role:'admin',path:sub,name:'new',fetchImpl}),{ok:true,path:sub+'/new',name:'new'});
  assert.equal(calls.length,2);
- for(const [role,path,name] of [['read',sub,'new'],['write',sub,'new'],['admin','/outside','new'],['admin',sub,'../x'],['admin',sub,'x/y'],['admin',sub,'..'],['admin',sub,''],['admin',sub,'%2e']]){
+ for(const [role,path,name] of [['read',sub,'new'],['write','/outside','new'],['admin','/outside','new'],['admin',sub,'../x'],['admin',sub,'x/y'],['admin',sub,'..'],['admin',sub,''],['admin',sub,'%2e']]){
   assert.equal((await c.createFolder({role,path,name,fetchImpl})).ok,false);
  }
  assert.equal(calls.length,2);
@@ -173,4 +173,26 @@ test('50 MiB binary transfer streams bytes, verifies exact size, and never overw
   return response(folder(sub));
  }});
  assert.equal(result.ok,false);
+});
+
+
+test('Write can create an authorized child; Admin-only deletion check is read-only and fail-closed',async()=>{
+ const c=createMaterialDropboxCandidate(settings);const calls=[];
+ let entries=[],more=false;
+ const fetchImpl=async(u,o)=>{
+  const body=JSON.parse(o.body);calls.push(u);
+  if(u.endsWith('/get_metadata'))return response(folder(body.path));
+  if(u.endsWith('/create_folder_v2'))return response({metadata:folder(body.path)});
+  if(u.endsWith('/list_folder'))return response({entries,has_more:more});
+  throw Error('no destructive endpoint allowed');
+ };
+ assert.equal((await c.createFolder({role:'write',path:sub,name:'new',fetchImpl})).ok,true);
+ const before=calls.length;
+ for(const [role,path] of [['write',sub],['read',sub],['admin','/example'],['admin',root],['admin','/outside']])assert.equal((await c.checkFolderDeletion({role,path,fetchImpl})).ok,false);
+ assert.equal(calls.length,before);
+ entries=[file(sub)];assert.equal((await c.checkFolderDeletion({role:'admin',path:sub,fetchImpl})).error,'FOLDER_DELETE_NOT_EMPTY');
+ entries=[folder(sub+'/child')];assert.equal((await c.checkFolderDeletion({role:'admin',path:sub,fetchImpl})).error,'FOLDER_DELETE_NOT_EMPTY');
+ entries=[];more=true;assert.equal((await c.checkFolderDeletion({role:'admin',path:sub,fetchImpl})).error,'FOLDER_LIST_INCOMPLETE');
+ more=false;assert.deepEqual(await c.checkFolderDeletion({role:'admin',path:sub,fetchImpl}),{ok:true,empty:true,deletionEnabled:false});
+ assert.equal(calls.some(u=>u.includes('delete')),false);
 });

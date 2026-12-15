@@ -179,7 +179,7 @@ test('attachment dialog has all numbered steps in one form and real UI uses the 
 });
 function wizardHarness(){
  const h=harness(),c=h.ctx;
- for(const id of ['attachStep1','attachStep2','attachStep3','attachStep4','attachWizardCancel','attachFolderUrl','attachLegacyFolder','attachSelectedName','attachFileLink','attachServerDirectory','attachManualLink','attachCurrentPath','attachFolderChoice','attachWizardStatus','attachFolderActions','attachCreateFolderControls','attachNewFolderName','attachNewFolderBtn','attachRefreshFolderBtn'])h.nodes['#'+id]={value:'',textContent:'',replaceChildren(){this.children=[];this.value='0';},appendChild(o){this.children.push(o);}};
+ for(const id of ['attachStep1','attachStep2','attachStep3','attachStep4','attachWizardCancel','attachFolderUrl','attachLegacyFolder','attachSelectedName','attachFileLink','attachServerDirectory','attachManualLink','attachCurrentPath','attachFolderChoice','attachWizardStatus','attachFolderActions','attachCreateFolderControls','attachDeleteFolderCheckBtn','attachNewFolderName','attachNewFolderBtn','attachRefreshFolderBtn'])h.nodes['#'+id]={value:'',textContent:'',replaceChildren(){this.children=[];this.value='0';},appendChild(o){this.children.push(o);}};
  h.nodes['#attachmentUploadDialog']={open:false,showModal(){this.open=true;},close(){this.open=false;}};
  c.materialCandidateJournalRead=()=>null;
  return h;
@@ -290,7 +290,7 @@ test('server attachment policy supersedes legacy client flag and is scoped to th
 });
 
 
-test('folder creation controls require Admin and authoritative capability; Write can refresh, browse and upload',async()=>{
+test('folder creation controls require authoritative capability for both editors; Write can refresh, browse and upload',async()=>{
  for(const [admin,grant] of [[false,false],[false,true],[true,false],[true,true]]){
   const h=wizardHarness(),c=h.ctx,root='/fixture/material',child=root+'/sub',calls=[];
   h.admin(admin);c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
@@ -298,21 +298,19 @@ test('folder creation controls require Admin and authoritative capability; Write
    const op=path.split('/').pop();calls.push(op);
    if(op==='capability')return {ok:true,enabled:true,user:'user',uid:body.uid,canCreateFolder:grant};
    if(op==='folders'){const at=body.path||root;return {ok:true,path:at,root,folders:at===root?[{path:child}]:[],maxBytes:100};}
-   if(op==='create-folder'){assert.equal(admin&&grant,true);assert.equal(body.name,'new');return {ok:true,path:root+'/new'};}
+   if(op==='create-folder'){assert.equal(grant,true);assert.equal(body.name,'new');return {ok:true,path:root+'/new'};}
    return {ok:true,url:h.file,audience:'no_one',folder:child};
   };
   await c.refreshMaterialCapability();c.openAttachmentWizard();
   c.attachmentWizardFile({target:{files:[{name:'test.pdf',size:2,arrayBuffer:async()=>Uint8Array.from([65,66]).buffer}]}});
   assert.equal(c.attachmentWizardOpenDropbox(),true);await new Promise(r=>setImmediate(r));
-  assert.equal(h.nodes['#attachCreateFolderControls'].hidden,!(admin&&grant));
-  assert.equal(h.nodes['#attachNewFolderBtn'].disabled,!(admin&&grant));
+  assert.equal(h.nodes['#attachCreateFolderControls'].hidden,!(grant));
+  assert.equal(h.nodes['#attachNewFolderBtn'].disabled,!(grant));
   assert.equal(h.nodes['#attachFolderActions'].hidden,false);
   h.nodes['#attachNewFolderName'].value='new';
-  if(admin&&grant){
-   // A demotion invalidates even a previously visible Admin control.
-   h.admin(false);assert.equal(c.attachmentWizardFolderAction(true),false);
+  if(grant){
+   assert.equal(c.attachmentWizardDeleteCheck(),false); // root cannot be checked
    assert.equal(calls.includes('create-folder'),false);
-   h.admin(true);c.attachmentWizardControls(c.attachmentWizard);
    assert.equal(c.attachmentWizardFolderAction(true),true);await new Promise(r=>setImmediate(r));
    assert.equal(calls.filter(x=>x==='create-folder').length,1);
    assert.equal(h.nodes['#attachCurrentPath'].textContent,root+'/new');
@@ -327,5 +325,30 @@ test('folder creation controls require Admin and authoritative capability; Write
    assert.equal(calls.filter(x=>x==='upload').length,1);
    assert.equal(calls.includes('create-folder'),false);
   }
+ }
+});
+
+
+test('Admin alone sees deletion safety check inside a child; no deletion request',async()=>{
+ for(const admin of [true,false]){
+  const h=wizardHarness(),c=h.ctx,root='/fixture/material',child=root+'/sub',calls=[];
+  h.admin(admin);c.window.__TASUN_MATERIAL_ATTACHMENT_ENABLED__=true;
+  c.apiPost=async(path,body)=>{
+   const op=path.split('/').pop();calls.push(op);
+   if(op==='capability')return {ok:true,enabled:true,user:'user',uid:body.uid,canCreateFolder:true,canCheckFolderDeletion:admin};
+   if(op==='folders'){const at=body.path||root;return {ok:true,path:at,root,folders:at===root?[{path:child}]:[],maxBytes:100};}
+   assert.equal(op,'delete-folder-check');assert.equal(body.path,child);return {ok:true,empty:true,deletionEnabled:false};
+  };
+  await c.refreshMaterialCapability();c.openAttachmentWizard();
+  assert.equal(c.attachmentWizardFile({target:{files:[{name:'test.pdf',size:2}]}}),true);
+  c.attachmentWizardOpenDropbox();await new Promise(r=>setImmediate(r));
+  assert.equal(h.nodes['#attachDeleteFolderCheckBtn'].hidden,true);
+  h.nodes['#attachFolderChoice'].value='1';c.attachmentWizardNavigate();await new Promise(r=>setImmediate(r));
+  assert.equal(h.nodes['#attachDeleteFolderCheckBtn'].hidden,!admin);
+  assert.equal(c.attachmentWizardDeleteCheck(),admin);await new Promise(r=>setImmediate(r));
+  assert.equal(calls.includes('delete-folder-check'),admin);
+  assert.equal(calls.includes('delete-folder'),false);
+  if(admin)assert.match(h.nodes['#attachWizardStatus'].textContent,/尚未啟用實際刪除/);
+  c.closeAttachmentWizard(false);await new Promise(r=>setImmediate(r));
  }
 });

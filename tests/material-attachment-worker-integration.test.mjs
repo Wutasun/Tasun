@@ -64,7 +64,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
     assert.ok([adminRoot,root].includes(body.path));
     return Response.json({entries:body.path===adminRoot?[folder(root)]:[],has_more:false});
    case '/2/files/create_folder_v2':
-    assert.deepEqual(body,{path:root+'/new',autorename:false});return Response.json({metadata:folder(root+'/new')});
+    assert.ok([root+'/new',root+'/write-new'].includes(body.path));assert.equal(body.autorename,false);return Response.json({metadata:folder(body.path)});
    case '/2/sharing/create_shared_link_with_settings':
     assert.ok(uploaded);assert.equal(body.path,file.id);assert.equal(body.settings.audience['.tag'],'no_one');shared=true;return Response.json(link);
    case '/2/sharing/get_shared_link_metadata':
@@ -92,7 +92,9 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  const login=async username=>(await call('/api/tasun/login',{username,password})).token;
  const admin=await login('admin-fixture'),write=await login('write-fixture'),read=await login('read-fixture'),denied=await login('denied-fixture');
  assert.equal((await call(prefix+'capability',{uid},admin)).canCreateFolder,true);
- assert.equal((await call(prefix+'capability',{uid},write)).canCreateFolder,false);
+ assert.equal((await call(prefix+'capability',{uid},write)).canCreateFolder,true);
+ assert.equal((await call(prefix+'capability',{uid},write)).canCheckFolderDeletion,false);
+ assert.equal((await call(prefix+'capability',{uid},admin)).canCheckFolderDeletion,true);
  await call(prefix+'capability',{uid},read,403);
  await call(prefix+'capability',{uid},denied,403);
  await call(prefix+'capability',{uid},null,401);
@@ -105,12 +107,13 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  assert.equal((await call(prefix+'folders',{uid,path:adminRoot},admin)).root,adminRoot);
  assert.equal((await call(prefix+'folders',{uid},write)).root,root);
  const folderRequest={uid,path:root,name:'new',role:'admin'},beforeFolderCalls=calls.length;
- assert.equal((await call(prefix+'create-folder',folderRequest,write,403)).error,'FOLDER_CREATE_ADMIN_REQUIRED');
+ await call(prefix+'delete-folder-check',{uid,path:root+'/new',role:'admin'},write,403);
  await call(prefix+'create-folder',folderRequest,read,403);
  await call(prefix+'create-folder',folderRequest,denied,403);
  assert.equal(calls.length,beforeFolderCalls);
  assert.equal((await call(prefix+'create-folder',folderRequest,admin)).path,root+'/new');
- assert.equal(calls.filter(x=>x==='/2/files/create_folder_v2').length,1);
+ assert.equal((await call(prefix+'create-folder',{...folderRequest,name:'write-new'},write)).path,root+'/write-new');
+ assert.equal(calls.filter(x=>x==='/2/files/create_folder_v2').length,2);
  const readRows=async token=>(await call('/api/tasun/read',{resourceKey},token)).rows;
  const before=(await readRows(write))[0];
  const newLink={...before,'附件':linkUrl,updatedAt:101,rev:101};
