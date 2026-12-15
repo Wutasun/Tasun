@@ -3,7 +3,7 @@
 import legacy from './worker_tasun.js';
 import candidate from './h-candidate/worker_tasun.js';
 import {createMaterialQaBindings} from './material-dropbox-staging-bindings.mjs';
-export const H_SHA='30769270ec8dd8c9e9ea83d6e77e001a20737c59';
+export const H_SHA='bbe57eaf39e0bf3cf32681ee4b24012879a5583b';
 const host='tasun-worker-staging.wutasun.workers.dev';
 const origin='https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev';
 const actor='g3_crosspc_qa_write_261109',uid='ic-mxhqylby-ev2w7g1d';
@@ -78,8 +78,7 @@ export function makeHWorker({legacyWorker=legacy,candidateWorker=candidate,makeQ
    if(request.method==='OPTIONS')return tagged(await candidateWorker.fetch(request,mapped,ctx));
    if(request.method!=='POST')return result('METHOD',405);
    // H validates new grants without repeating prior upload or writing any file.
-   if(op==='upload')return result('H_READ_ONLY');
-   if(!readOps.has(op)&&op!=='create-folder')return result('H_READ_ONLY');
+   if(!readOps.has(op))return result('H_READ_ONLY');
    try{
     const qa=makeQa(request,mapped);if(!qa)return result('H_QA_SCOPE_UNCONFIRMED',403);
     // Only signed Bearer/session cookie, no legacy token headers or Access fallback.
@@ -89,13 +88,15 @@ export function makeHWorker({legacyWorker=legacy,candidateWorker=candidate,makeQ
     if(cookie)headers.set('Cookie',cookie);
     const session=await candidateWorker.fetch(new Request(u.origin+'/api/tasun/me',{headers}),mapped,ctx);
     const me=await session.json();
-    if(!session.ok||me.ok!==true||me.user!==actor||me.role!=='write'||!await qa.verifyRuntimeScope({u:me.user,r:me.role,exp:me.exp}))return result('H_QA_SCOPE_UNCONFIRMED',403);
+    if(!session.ok||me.ok!==true)return result('H_SIGNED_SESSION_REQUIRED',401);
+    if(me.user!==actor||me.role!=='write')return result('H_QA_ACTOR_DENIED',403);
+    if(!await qa.verifyRuntimeScope({u:me.user,r:me.role,exp:me.exp}))return result('H_QA_SCOPE_UNCONFIRMED',403);
     const body=await boundedJson(request);
-    if(body.uid!==uid||!qa.allowsRows([{uid:body.uid}]))return result('H_QA_SCOPE_UNCONFIRMED',403);
-    // Never pass create/upload into a provider from the live H adapter.
-    // The exact candidate's create authorization is already tested by CI #707.
-    if(op==='create-folder')return result('FOLDER_CREATE_ADMIN_REQUIRED',403);
-    const next=new Request(request.url,{method:'POST',headers:request.headers,body:JSON.stringify(body)});
+    if(body.uid!==uid||!qa.allowsRows([{uid:body.uid}]))return result('H_QA_ROW_DENIED',403);
+    // Never forward caller-supplied role/identity headers to the candidate.
+    // Reuse the same verified bearer/cookie, exact origin, and bounded body.
+    headers.set('Content-Type','application/json');
+    const next=new Request(request.url,{method:'POST',headers,body:JSON.stringify(body)});
     return tagged(await candidateWorker.fetch(next,mapped,ctx));
    }catch{return result('H_QA_READ_UNCONFIRMED',403);}
   }

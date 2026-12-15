@@ -87,7 +87,6 @@ async function listFolders({role,path,fetchImpl=workerFetch}){
 }
 // Create exactly one child inside the authorized root. Never overwrite or autorename.
 async function createFolder({role,path,name,fetchImpl=workerFetch}){
- if(role!=='admin')return fail('FOLDER_CREATE_ADMIN_REQUIRED');
  if(!permittedFolder(role,path))return fail('FOLDER_FORBIDDEN');
  if(typeof name!=='string'||name.length>255||name.includes('/')||!validPath('/'+name)||!validPath(path+'/'+name))return fail('FOLDER_NAME_INVALID');
  const credential=await resolveOperationToken();
@@ -104,6 +103,21 @@ async function createFolder({role,path,name,fetchImpl=workerFetch}){
  }catch(e){
   return fail(['DROPBOX_SCOPE_MISSING','DROPBOX_ACCESS_DENIED','DROPBOX_AUTH_FAILED','DROPBOX_TOKEN_EXPIRED'].includes(e?.safeCode)?e.safeCode:'FOLDER_CREATE_UNCONFIRMED');
  }
+}
+// Deletion is deliberately fail-closed: Dropbox has no atomic empty-folder delete.
+async function checkFolderDeletion({role,path,fetchImpl=workerFetch}){
+ if(role!=='admin')return fail('FOLDER_DELETE_ADMIN_REQUIRED');
+ if(!permittedFolder(role,path))return fail('FOLDER_FORBIDDEN');
+ if(Object.values(roots).some(r=>within(r,path)))return fail('FOLDER_DELETE_ROOT_FORBIDDEN');
+ const credential=await resolveOperationToken();if(!credential.ok)return credential;
+ try{
+  const m=await rpc(credential.token,'files/get_metadata',{path},fetchImpl);
+  if(tag(m)!=='folder'||!permittedFolder(role,m.path_lower)||lower(m.path_lower)!==lower(path))return fail('FOLDER_UNVERIFIED');
+  const r=await rpc(credential.token,'files/list_folder',{path:m.path_lower,recursive:false,include_deleted:false,limit:200},fetchImpl);
+  if(!r||!Array.isArray(r.entries)||r.has_more!==false)return fail('FOLDER_LIST_INCOMPLETE');
+  if(r.entries.length)return fail('FOLDER_DELETE_NOT_EMPTY');
+  return {ok:true,empty:true,deletionEnabled:false};
+ }catch(e){return fail('FOLDER_DELETE_CHECK_UNCONFIRMED');}
 }
 async function verifyDirectoryLink(args){return verifyLink(args,true);}
 // Merge verification derives the file name from provider metadata, never from client input.
@@ -211,5 +225,5 @@ async function uploadDirectoryFile({role,folder,name,base64,stream,size,fetchImp
  finally{if(pumpAbort)pumpAbort.abort();}
 }
 
- return Object.freeze({permittedFolder,listFolders,createFolder,inspectDirectoryFile,verifyDirectoryLink,verifyStoredLink,uploadDirectoryFile});
+ return Object.freeze({permittedFolder,listFolders,createFolder,checkFolderDeletion,inspectDirectoryFile,verifyDirectoryLink,verifyStoredLink,uploadDirectoryFile});
 }
