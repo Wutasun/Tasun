@@ -5,6 +5,15 @@ import {createMaterialDropboxCandidate} from './material-dropbox-candidate.mjs';
 const fail=(status,error,stage)=>({status,body:{ok:false,error,...(stage?{stage}:{})}});
 const directoryErrors=new Set(['DROPBOX_AUTH_FAILED','DROPBOX_ACCESS_DENIED','DROPBOX_RATE_LIMITED','DROPBOX_SERVICE_UNAVAILABLE','DROPBOX_BAD_REQUEST','DROPBOX_SCOPE_MISSING','DROPBOX_TOKEN_EXPIRED','DROPBOX_FOLDER_NOT_FOUND','DROPBOX_PATH_NOT_FOLDER','DROPBOX_REQUEST_FAILED','DROPBOX_FETCH_RECEIVER_ERROR','DROPBOX_TRANSPORT_FAILED','DROPBOX_RESPONSE_INVALID','DROPBOX_REDIRECT_DENIED','FOLDER_UNVERIFIED','FOLDER_LIST_INCOMPLETE','FOLDER_FORBIDDEN','FOLDER_UNAVAILABLE']);
 const signedAdmin=me=>me?.r==='admin'&&typeof me.u==='string'&&!!me.u&&Number.isFinite(me.exp)&&me.exp>Date.now()&&(me.source===undefined||me.source==='cookie');
+// Incident-specific diagnostic gate. Worker login signs exp = issuance + 8 hours.
+ // Do not accept a client-provided issuance timestamp or change ordinary sessions.
+const DIAGNOSTIC_SESSION_NOT_BEFORE=Date.parse('2026-12-15T20:45:00+08:00');
+const DIAGNOSTIC_SESSION_TTL_MS=8*60*60*1000;
+function freshDiagnosticSession(me,now=Date.now()){
+ const exp=me?.exp;
+ const issuedAt=exp-DIAGNOSTIC_SESSION_TTL_MS;
+ return Number.isSafeInteger(exp)&&exp>now&&issuedAt>=DIAGNOSTIC_SESSION_NOT_BEFORE&&issuedAt<=now;
+}
 const validSecret=v=>typeof v==='string'&&v.length>0&&v.length<=16384&&v===v.trim()&&!/[\x00-\x1f\x7f]/.test(v);
 // Workers can represent a bodyless POST as a non-null, empty byte stream.
 // Accept only an actual empty stream, never a payload or a caller-supplied path.
@@ -46,6 +55,7 @@ export async function handleMaterialOAuthDiagnostic({request,env,requireSession,
   const session=await requireSession(),me=session?.me;
   if(session?.ok!==true)return fail(401,'UNAUTH');
   if(!signedAdmin(me))return fail(403,'FORBIDDEN');
+  if(!freshDiagnosticSession(me))return fail(403,'DIAGNOSTIC_FRESH_LOGIN_REQUIRED');
   const result=await env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind('auth-table:permMatrix').all();
   if(!Array.isArray(result?.results)||result.results.length!==1||typeof result.results[0].json!=='string'||!explicitMaterialPageGrant(JSON.parse(result.results[0].json),me.u))return fail(403,'FORBIDDEN');
   const key=env.TASUN_MATERIAL_DROPBOX_APP_KEY,appSecret=env.TASUN_MATERIAL_DROPBOX_APP_SECRET,refresh=env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
