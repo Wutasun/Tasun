@@ -5,10 +5,10 @@ import {createHash,webcrypto} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import candidate from '../tasun-api/h-candidate/worker_tasun.js';
 import {makeHWorker,readOnlyD1,H_SHA} from '../tasun-api/worker-h-staging.mjs';
-const blobs={"worker_tasun.js":"61da0b75fdbc929e87a6b977ade46b4bf4d758c4","material-attachment-bindings-candidate.mjs":"961a4553dfb28541588e695e9b14e47a54256b27","material-attachment-merge-candidate.mjs":"ffd5fd286158cd407d47a8154d3dc8751e09988f","material-attachment-route-candidate.mjs":"301dd68790d7641aa641b8b6f3c719ef66aeb9c5","material-dropbox-candidate.mjs":"96a376f78a8335aec67fd5976efa2c2b675d987f","material-dropbox-oauth-candidate.mjs":"a7f40713a1f05c64755810320a0e3e8571134372","material-page.snapshot":"412bcfe717ce21fcf920aeaaefcd1958701a79ba","index.snapshot":"6647f2fcae83304a16138df97c6cd254e21da241"};
+const blobs={"worker_tasun.js":"9b8cc3a64a814ed3554882e52dac545b47c54ea2","material-attachment-bindings-candidate.mjs":"961a4553dfb28541588e695e9b14e47a54256b27","material-attachment-merge-candidate.mjs":"b50dd4af235b165b0f88ea9e957b87dde930b4ae","material-attachment-route-candidate.mjs":"301dd68790d7641aa641b8b6f3c719ef66aeb9c5","material-dropbox-candidate.mjs":"96a376f78a8335aec67fd5976efa2c2b675d987f","material-dropbox-oauth-candidate.mjs":"a7f40713a1f05c64755810320a0e3e8571134372","material-page.snapshot":"412bcfe717ce21fcf920aeaaefcd1958701a79ba","index.snapshot":"6647f2fcae83304a16138df97c6cd254e21da241"};
 
-test('H copies exact folder-response-fix candidate blobs, not a merge of the old QA program',()=>{
- assert.equal(H_SHA,'e79ce6531f7a15d79057b09e3dafdc64738f1159');
+test('H copies exact material-authority compatibility candidate blobs, not a merge of the old QA program',()=>{
+ assert.equal(H_SHA,'617129b65e16df17478c9a0120422b619ddbce5d');
  for(const [name,sha] of Object.entries(blobs)){
   const bytes=readFileSync(new URL('../tasun-api/h-candidate/'+name,import.meta.url));
   const actual=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');

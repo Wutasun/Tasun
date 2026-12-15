@@ -299,16 +299,23 @@ export default {
         const guardedRows = [];
         if (attachmentGuard) {
           const { createMaterialAttachmentBindings, createMaterialAttachmentAuthority } = await import('./material-attachment-bindings-candidate.mjs');
-          const options = {request, env, requireFreshSession:()=>requireSession(request,env,{allowAccessHeader:false})};
-          // Ordinary material edits still require the same explicit page grant,
-          // signed session and atomic D1 authority check. Dropbox credentials
-          // are needed only when a changed nonempty link must be verified.
+          const options = {request, env, requireFreshSession:()=>requireSession(request,env,{allowAccessHeader:false,allowBrowserSessionBridge:false})};
+          // Keep legacy ordinary editor authority separate from the new Dropbox
+          // policy. Classify against the server row snapshot, never a client flag.
           const authorityBindings = createMaterialAttachmentAuthority(options);
-          if (!authorityBindings) return json({ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'},503,cors);
-          if (!await authorityBindings.authorizeMaterial(me)) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
           attachmentGuard.base = payload.attachmentBase;
-          attachmentGuard.authorize = () => authorityBindings.authorizeMaterial(me);
-          attachmentGuard.captureWriteAuthority = () => authorityBindings.captureWriteAuthority(me);
+          attachmentGuard.authorize = async () => !!authorityBindings && await authorityBindings.authorizeMaterial(me);
+          attachmentGuard.captureWriteAuthority = async () => authorityBindings ? authorityBindings.captureWriteAuthority(me) : null;
+          attachmentGuard.captureOrdinaryAuthority = async () => {
+            const fresh = await requireSession(request,env,{allowAccessHeader:true});
+            const f = fresh?.me;
+            if (!fresh.ok || !f || f.u!==me.u || f.r!==me.r || f.source!==me.source ||
+                !['admin','write'].includes(f.r) || !Number.isFinite(me.exp) || !Number.isFinite(f.exp) ||
+                Math.min(me.exp,f.exp)<=Date.now()) return null;
+            // Access retains the verified legacy identity mapping; all other
+            // sources are checked again against the live D1 account at commit.
+            return Object.freeze({username:f.u,role:f.r,expiresAt:Math.min(me.exp,f.exp),access:f.source==='access'});
+          };
           attachmentGuard.verify = async url => {
             const bindings = createMaterialAttachmentBindings(options);
             if (!bindings) return {ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'};
@@ -370,10 +377,16 @@ export default {
         }
 
         if (attachmentGuard) {
-          const { writeMaterialAttachmentCandidateBatch } = await import('./material-attachment-merge-candidate.mjs');
-          const authority = await attachmentGuard.captureWriteAuthority();
-          if (!authority) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
-          await writeMaterialAttachmentCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows, authority });
+          const { writeMaterialAttachmentCandidateBatch, writeMaterialOrdinaryCandidateBatch } = await import('./material-attachment-merge-candidate.mjs');
+          if (attachmentGuard.requiresAttachmentAuthority) {
+            const authority = await attachmentGuard.captureWriteAuthority();
+            if (!authority) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
+            await writeMaterialAttachmentCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows, authority });
+          } else {
+            const authority = await attachmentGuard.captureOrdinaryAuthority();
+            if (!authority) return json({ok:false,error:'FORBIDDEN'},403,cors);
+            await writeMaterialOrdinaryCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows, authority });
+          }
           count = guardedRows.length;
         }
 
@@ -1031,12 +1044,16 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   // Explicit, reviewed bindings are required before the candidate can run.
   if (env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1') {
     const { validateMaterialAttachmentMerge } = await import('./material-attachment-merge-candidate.mjs');
-    await validateMaterialAttachmentMerge({ enabled: true, candidates: items, storedByUid, authorize:attachmentGuard?.authorize, verify:attachmentGuard?.verify });
+    const requiresAttachmentAuthority = await validateMaterialAttachmentMerge({ enabled: true, candidates: items, storedByUid, authorize:attachmentGuard?.authorize, verify:attachmentGuard?.verify });
     // Preserve exact D1 values, not reconstructed JSON, for atomic row comparison.
     if (!attachmentGuard || (rs.results || []).some((raw, i) => String(raw.uid) !== String(storedRows[i].uid) || raw.resourceKey !== MATERIAL_RESOURCE_KEY || storedRows[i].resourceKey !== MATERIAL_RESOURCE_KEY)) {
       const error = new Error('ATTACHMENT_SNAPSHOT_INVALID'); error.code = 'ATTACHMENT_SNAPSHOT_INVALID'; error.status = 503; throw error;
     }
     attachmentGuard.snapshot = new Map((rs.results || []).map(raw => [String(raw.uid), { ...raw }]));
+    attachmentGuard.requiresAttachmentAuthority = requiresAttachmentAuthority;
+    if (!requiresAttachmentAuthority && !await attachmentGuard.captureOrdinaryAuthority()) {
+      const error = new Error('FORBIDDEN'); error.code = 'FORBIDDEN'; error.status = 403; throw error;
+    }
   }
 
   const maxExisting = storedRows.reduce((max, item) => Math.max(max, materialItemNumber(item['項次'])), 0);
