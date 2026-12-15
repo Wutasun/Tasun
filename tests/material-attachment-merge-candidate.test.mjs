@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
-import {validateMaterialAttachmentBase as validateBase,validateMaterialAttachmentMerge as validate,writeMaterialAttachmentCandidateRow as rawWrite,writeMaterialAttachmentCandidateBatch as rawBatch} from '../tasun-api/material-attachment-merge-candidate.mjs';
+import {validateMaterialAttachmentBase as validateBase,validateMaterialAttachmentMerge as validate,writeMaterialAttachmentCandidateRow as rawWrite,writeMaterialAttachmentCandidateBatch as rawBatch,writeMaterialOrdinaryCandidateBatch as ordinaryBatch} from '../tasun-api/material-attachment-merge-candidate.mjs';
 const row=(uid,url,deleted=false)=>({uid,'附件':url,deleted});
 const old=row('1','legacy');
 const args=(rows)=>({enabled:true,candidates:rows,storedByUid:new Map([['1',old]]),authorize:async()=>true,verify:async url=>({ok:true,url,audience:'no_one',folder:'/example'})});
@@ -20,6 +20,7 @@ test('merge candidate preserves unchanged links and clear operation; only verifi
  await validate({...a,verify:async url=>{calls.push(url);return {ok:true,url,audience:'no_one',folder:'/example'};}});
  assert.deepEqual(calls,['new']);
  await validate({...args([row('1','')]),verify:async()=>{throw Error('unexpected');}});
+ await assert.rejects(validate({...args([row('1','')]),authorize:async()=>false}),{code:'ATTACHMENT_FORBIDDEN'});
 });
 test('merge candidate rejects missing page grant, unverified links and tombstone injection',async()=>{
  const a=args([row('1','changed')]);
@@ -177,4 +178,35 @@ test('ordinary create, edit and delete preserve attachment invariants without a 
  assert.throws(()=>validateBase({incomingRows:[next],storedByUid}),{code:'ATTACHMENT_BASE_REQUIRED'});
  validateBase({incomingRows:[next],storedByUid,base:{uid:'1',updatedAt:1,rev:1,previousAttachment:'legacy',nextAttachment:'new'}});
  await assert.rejects(validate({enabled:true,candidates:[next],storedByUid,authorize:async()=>true,verify:async()=>({ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'})}),{code:'ATTACHMENT_UNVERIFIED'});
+});
+
+
+test('ordinary candidate transaction preserves legacy editor rights without grant and independently blocks link mutations',async()=>{
+ const h=database();try{
+  const data=JSON.stringify({'附件':'legacy','主旨':'old'});
+  h.seed(record('1',data));
+  h.sqlite.prepare("UPDATE tasun_store SET json='{}' WHERE id='auth-table:permMatrix'").run();
+  const a={username:'operator',role:'write',expiresAt:Date.now()+600000,access:false};
+  const snapshot=new Map([['1',h.read('1')]]);
+  const edit=record('1',JSON.stringify({'附件':'legacy','主旨':'edit'}),2,2);
+  for(const changed of [record('1',JSON.stringify({'附件':'new'}),2,2),record('1',JSON.stringify({'附件':''}),2,2),record('2',JSON.stringify({'附件':'new'})),record('1',JSON.stringify({'附件':null}),2,2)]){
+   await assert.rejects(ordinaryBatch({db:h.db,snapshot,rows:[edit.uid===changed.uid?changed:edit,...(edit.uid===changed.uid?[]:[changed])],authority:a}),{code:'ATTACHMENT_FORBIDDEN'});
+   assert.equal(h.read('1').data,data);assert.equal(h.read('2'),undefined);
+  }
+  await ordinaryBatch({db:h.db,snapshot,rows:[edit,record('2',JSON.stringify({'附件':''}))],authority:a});
+  assert.equal(h.read('1').data,edit.data);
+  const latest=new Map([['1',h.read('1')]]);
+  await ordinaryBatch({db:h.db,snapshot:latest,rows:[{...edit,deleted:1,updatedAt:3,rev:3}],authority:a});
+  await assert.rejects(ordinaryBatch({db:h.db,snapshot:new Map([['1',h.read('1')]]),rows:[{...edit,updatedAt:4,rev:4}],authority:a}),{code:'ATTACHMENT_FORBIDDEN'});
+  h.sqlite.prepare("UPDATE tasun_auth SET role='read' WHERE username='operator'").run();
+  await assert.rejects(ordinaryBatch({db:h.db,snapshot:new Map([['2',h.read('2')]]),rows:[record('2','{}',2,2)],authority:a}),{code:'ATTACHMENT_CONCURRENT_WRITE'});
+ }finally{h.sqlite.close();}
+});
+test('ordinary validator reports no attachment authorization needed for unchanged data, but clears and resurrection are protected',async()=>{
+ const storedByUid=new Map([['1',{...old,updatedAt:1,rev:1}]]);
+ const deny=async()=>{throw Error('no attachment authority/provider should be called');};
+ assert.equal(await validate({enabled:true,candidates:[{...old,subject:'changed'},{uid:'2','附件':''}],storedByUid,authorize:deny,verify:deny}),false);
+ assert.equal(await validate({...args([row('1','')]),verify:deny}),true);
+ assert.throws(()=>validateBase({incomingRows:[{...old,'附件':null,updatedAt:2,rev:2}],storedByUid}),{code:'ATTACHMENT_BASE_REQUIRED'});
+ assert.throws(()=>validateBase({incomingRows:[{...old,updatedAt:2,rev:2}],storedByUid:new Map([['1',{...old,deleted:true,updatedAt:1,rev:1}]])}),{code:'ATTACHMENT_BASE_REQUIRED'});
 });

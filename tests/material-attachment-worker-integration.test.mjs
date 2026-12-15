@@ -82,7 +82,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  await call('/api/tasun/login',{},null,400);
  const password='fictional-password',hash=createHash('sha256').update(password).digest('hex');
  const grants={users:{}};
- for(const [name,role,grant] of [['admin-fixture','admin',true],['write-fixture','write',true],['read-fixture','read',true],['denied-fixture','write',false]]){
+ for(const [name,role,grant] of [['admin-fixture','admin',true],['write-fixture','write',true],['read-fixture','read',true],['denied-fixture','write',false],['admin-no-grant','admin',false]]){
   sqlite.prepare('INSERT INTO tasun_users(username,pass_hash,role,enabled) VALUES(?,?,?,1)').run(name,hash,role);
   sqlite.prepare('INSERT INTO tasun_auth(username,role) VALUES(?,?)').run(name,role);
   grants.users[name]={'汐東文件管理表.html':{xidong_material_inspection_control:grant}};
@@ -90,7 +90,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  sqlite.prepare('INSERT INTO tasun_store(id,json) VALUES(?,?)').run('auth-table:permMatrix',JSON.stringify(grants));
  sqlite.prepare('INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(?,?,?,?,?,0)').run(resourceKey,uid,JSON.stringify({uid,'項次':1,'附件':'','抽查項目':'fictional'}),100,100);
  const login=async username=>(await call('/api/tasun/login',{username,password})).token;
- const admin=await login('admin-fixture'),write=await login('write-fixture'),read=await login('read-fixture'),denied=await login('denied-fixture');
+ const admin=await login('admin-fixture'),write=await login('write-fixture'),read=await login('read-fixture'),denied=await login('denied-fixture'),deniedAdmin=await login('admin-no-grant');
  assert.equal((await call(prefix+'capability',{uid},admin)).canCreateFolder,true);
  assert.equal((await call(prefix+'capability',{uid},write)).canCreateFolder,true);
  assert.equal((await call(prefix+'capability',{uid},write)).canCheckFolderDeletion,false);
@@ -128,23 +128,48 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  const saved=(await readRows(read))[0];assert.equal(saved['附件'],linkUrl);
  assert.equal((await readRows(admin))[0]['附件'],linkUrl);
  await merge([newLink],write,409,base);
- await merge([{...saved,'抽查項目':'denied',updatedAt:saved.updatedAt+1,rev:saved.rev+1}],denied,403);
+ // Explicitly denied Dropbox editors retain ordinary role-based editing.
+ await call(prefix+'capability',{uid},deniedAdmin,403);
+ const beforeOrdinary=calls.length;
+ for(const [token,role] of [[denied,'write'],[deniedAdmin,'admin']]){
+  const current=(await readRows(token)).find(r=>r.uid===uid);
+  const update={...current,'抽查項目':'ordinary '+role,updatedAt:current.updatedAt+1,rev:current.rev+1};
+  await merge([update],token);
+  const after=(await readRows(token)).find(r=>r.uid===uid);assert.equal(after['抽查項目'],'ordinary '+role);assert.equal(after['附件'],linkUrl);
+  const clear={...after,'附件':'',updatedAt:after.updatedAt+1,rev:after.rev+1};
+  await merge([clear],token,403,{uid,updatedAt:after.updatedAt,rev:after.rev,previousAttachment:linkUrl,nextAttachment:''});
+  const replacement='https://www.dropbox.com/scl/fi/fixture/other.pdf';
+  await merge([{...clear,'附件':replacement}],token,403,{uid,updatedAt:after.updatedAt,rev:after.rev,previousAttachment:linkUrl,nextAttachment:replacement});
+  assert.equal((await readRows(token)).find(r=>r.uid===uid)['附件'],linkUrl);
+  await call(prefix+'create-folder',{uid,path:root,name:'denied-new'},token,403);
+ }
+ assert.equal(calls.length,beforeOrdinary);
  await merge([{...saved,'抽查項目':'read denied',updatedAt:saved.updatedAt+1,rev:saved.rev+1}],read,403);
  // Dropbox unavailable: unchanged ordinary data must still work with same grant.
  delete env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
  const priorCalls=calls.length;
- await merge([{...saved,'抽查項目':'ordinary edit',updatedAt:saved.updatedAt+1,rev:saved.rev+1}],write);
+ const current=(await readRows(write)).find(r=>r.uid===uid);
+ await merge([{...current,'抽查項目':'ordinary edit',updatedAt:current.updatedAt+1,rev:current.rev+1}],write);
  const edited=(await readRows(write))[0];assert.equal(edited['抽查項目'],'ordinary edit');assert.equal(edited['附件'],linkUrl);
  const newUid='fixture-new';
- await merge([{uid:newUid,'附件':'','抽查項目':'ordinary new',updatedAt:edited.updatedAt+1,rev:edited.rev+1}],write);
+ await merge([{uid:newUid,'附件':'','抽查項目':'ordinary new',updatedAt:edited.updatedAt+1,rev:edited.rev+1}],denied);
  const added=(await readRows(write)).find(r=>r.uid===newUid);assert.ok(added);
- await merge([{...added,deleted:true,updatedAt:added.updatedAt+1,rev:added.rev+1}],write);
+ await merge([{...added,deleted:true,updatedAt:added.updatedAt+1,rev:added.rev+1}],deniedAdmin);
  assert.equal((await readRows(write)).find(r=>r.uid===newUid).deleted,true);
+ assert.equal(calls.length,priorCalls);
+ // Legacy bridge may edit unchanged data, but not add/remove links even with a page grant.
+ const bridgeBody={resourceKey,pageKey:'xidong-material-inspection-control',payload:{rows:[{...edited,'抽查項目':'bridge edit',updatedAt:edited.updatedAt+1,rev:edited.rev+1}]}};
+ const bridgeCall=async body=>worker.fetch(new Request(api+'/api/tasun/merge',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','x-tasun-session-bridge':'1','x-tasun-user':'write-fixture','x-tasun-role':'write'},body:JSON.stringify(body)}),env);
+ const bridgeResponse=await bridgeCall(bridgeBody);assert.equal(bridgeResponse.status,200,await bridgeResponse.text());
+ const bridged=(await readRows(write)).find(r=>r.uid===uid);assert.equal(bridged['抽查項目'],'bridge edit');
+ const bridgeClear={...bridged,'附件':'',updatedAt:bridged.updatedAt+1,rev:bridged.rev+1};
+ const rejected=await bridgeCall({...bridgeBody,payload:{rows:[bridgeClear],attachmentBase:{uid,updatedAt:bridged.updatedAt,rev:bridged.rev,previousAttachment:linkUrl,nextAttachment:''}}});
+ assert.equal(rejected.status,403);assert.equal((await readRows(write)).find(r=>r.uid===uid)['附件'],linkUrl);
  assert.equal(calls.length,priorCalls);
  // Hold blocks all new attachment operations and material merges, but reads remain.
  env.TASUN_MATERIAL_ATTACHMENT_WRITE_HOLD='1';
  await call(prefix+'folders',{uid},write,503);
  await merge([{...edited,'抽查項目':'blocked',updatedAt:edited.updatedAt+1,rev:edited.rev+1}],write,503);
- assert.equal((await readRows(write)).find(r=>r.uid===uid)['抽查項目'],'ordinary edit');
+ assert.equal((await readRows(write)).find(r=>r.uid===uid)['抽查項目'],'bridge edit');
  assert.equal(calls.length,priorCalls);
 });
