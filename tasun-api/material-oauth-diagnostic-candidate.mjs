@@ -6,13 +6,42 @@ const fail=(status,error,stage)=>({status,body:{ok:false,error,...(stage?{stage}
 const directoryErrors=new Set(['DROPBOX_AUTH_FAILED','DROPBOX_ACCESS_DENIED','DROPBOX_RATE_LIMITED','DROPBOX_SERVICE_UNAVAILABLE','DROPBOX_BAD_REQUEST','DROPBOX_SCOPE_MISSING','DROPBOX_TOKEN_EXPIRED','DROPBOX_FOLDER_NOT_FOUND','DROPBOX_PATH_NOT_FOLDER','DROPBOX_REQUEST_FAILED','DROPBOX_FETCH_RECEIVER_ERROR','DROPBOX_TRANSPORT_FAILED','DROPBOX_RESPONSE_INVALID','DROPBOX_REDIRECT_DENIED','FOLDER_UNVERIFIED','FOLDER_LIST_INCOMPLETE','FOLDER_FORBIDDEN','FOLDER_UNAVAILABLE']);
 const signedAdmin=me=>me?.r==='admin'&&typeof me.u==='string'&&!!me.u&&Number.isFinite(me.exp)&&me.exp>Date.now()&&(me.source===undefined||me.source==='cookie');
 const validSecret=v=>typeof v==='string'&&v.length>0&&v.length<=16384&&v===v.trim()&&!/[\x00-\x1f\x7f]/.test(v);
+// Workers can represent a bodyless POST as a non-null, empty byte stream.
+// Accept only an actual empty stream, never a payload or a caller-supplied path.
+// Bound reads and time; do not buffer arbitrary request content.
+async function hasEmptyDiagnosticBody(request){
+ const length=request.headers.get('content-length');
+ if(length!==null&&!/^0+$/.test(length))return false;
+ if(request.bodyUsed)return false;
+ if(request.body===null)return true;
+ let reader,timer;
+ try{
+  reader=request.body.getReader();
+  const deadline=new Promise(resolve=>{timer=setTimeout(()=>resolve(null),2000);});
+  for(let i=0;i<32;i++){
+   const chunk=await Promise.race([reader.read(),deadline]);
+   if(chunk===null)return false;
+   if(chunk.done)return true;
+   if(!(chunk.value instanceof Uint8Array)||chunk.value.byteLength!==0)return false;
+  }
+  return false;
+ }catch{return false;}
+ finally{
+  clearTimeout(timer);
+  if(reader){
+   // Do not await cancellation: a hostile or stalled stream cannot hold the route.
+   try{void reader.cancel().catch(()=>{});}catch{}
+   try{reader.releaseLock();}catch{}
+  }
+ }
+}
 export async function handleMaterialOAuthDiagnostic({request,env,requireSession,fetchImpl=(input,init)=>globalThis.fetch(input,init)}){
  if(request.method!=='POST')return fail(405,'METHOD');
  if(env.TASUN_MATERIAL_OAUTH_DIAGNOSTIC_ENABLED!=='1'||env.TASUN_MATERIAL_ATTACHMENT_ENABLED!=='0'||env.TASUN_MATERIAL_ATTACHMENT_POLICY!=='explicit-page-grant-v1')return fail(503,'DIAGNOSTIC_DISABLED');
  const origin=env.TASUN_MATERIAL_ATTACHMENT_ORIGIN;
  try{const u=new URL(origin);if(u.protocol!=='https:'||u.origin!==origin||request.headers.get('Origin')!==origin)return fail(403,'FORBIDDEN');}catch{return fail(403,'FORBIDDEN');}
  // No user-supplied path, row, account or credential. Only the fixed server root.
- if(new URL(request.url).search||request.body!==null)return fail(400,'BAD_INPUT');
+ if(new URL(request.url).search||!await hasEmptyDiagnosticBody(request))return fail(400,'BAD_INPUT');
  try{
   const session=await requireSession(),me=session?.me;
   if(session?.ok!==true)return fail(401,'UNAUTH');

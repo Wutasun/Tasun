@@ -98,7 +98,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  const diag='/api/tasun/material/oauth-diagnostic';
  const diagnostic=async (token,status=200,opts={})=>{
   const headers={Origin:opts.origin||origin,...(token?{Authorization:'Bearer '+token}:{}),...opts.headers};
-  const res=await worker.fetch(new Request(api+diag+(opts.query||''),{method:opts.method||'POST',headers,...(opts.body===undefined?{}:{body:opts.body})}),env);
+  const res=await worker.fetch(new Request(api+diag+(opts.query||''),{method:opts.method||'POST',headers,...(opts.body===undefined?{}:{body:opts.body,duplex:'half'})}),env);
   assert.equal(res.status,status);assert.equal(res.headers.get('cache-control'),'no-store');return res.json();
  };
  const beforeDiag=sqlite.prepare('SELECT total_changes() AS n').get().n;
@@ -112,7 +112,17 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  await diagnostic(write,403);await diagnostic(read,403);await diagnostic(deniedAdmin,403);
  await diagnostic(null,401,{headers:{'x-tasun-session-bridge':'1','x-tasun-user':'admin-fixture','x-tasun-role':'admin'}});
  await diagnostic(admin,403,{origin:'https://untrusted.invalid'});
+ const emptyStream=()=>new ReadableStream({start(c){c.close();}});
+ const byteStream=()=>new ReadableStream({start(c){c.enqueue(new Uint8Array(0));c.enqueue(new Uint8Array([1]));c.close();}});
  await diagnostic(admin,400,{body:'{}'});await diagnostic(admin,400,{query:'?path=/other'});
+ await diagnostic(admin,400,{body:' '});
+ await diagnostic(admin,400,{body:byteStream(),headers:{'content-length':'0'}});
+ await diagnostic(admin,400,{body:emptyStream(),headers:{'content-length':'1'}});
+ await diagnostic(admin,400,{body:new ReadableStream({start(c){for(let i=0;i<40;i++)c.enqueue(new Uint8Array(0));c.close();}})});
+ await diagnostic(admin,400,{body:new ReadableStream({start(){}})});
+ await diagnostic(write,403,{body:emptyStream()});
+ await diagnostic(deniedAdmin,403,{body:emptyStream()});
+ await diagnostic(null,401,{body:emptyStream()});
  await diagnostic(admin,405,{method:'GET'});
  const savedRefresh=env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
  delete env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
@@ -123,8 +133,11 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  assert.deepEqual(await diagnostic(admin,400),{ok:false,error:'DROPBOX_OAUTH_CLIENT_REJECTED',stage:'token_exchange'});
  assert.deepEqual(calls.splice(0),['/oauth2/token']);
  oauthFailure=null;
- assert.deepEqual(await diagnostic(admin),{ok:true,configuration:'PASS',tokenExchange:'PASS',directoryRead:'PASS',readOnly:true});
- assert.deepEqual(calls.splice(0),['/oauth2/token','/2/files/get_metadata','/2/files/list_folder']);
+ const expectedDiagnostic={ok:true,configuration:'PASS',tokenExchange:'PASS',directoryRead:'PASS',readOnly:true};
+ for(const opts of [{},{body:''},{headers:{'content-length':'0'}},{body:emptyStream()},{body:emptyStream(),headers:{'content-length':'0'}},{body:new ReadableStream({start(c){c.enqueue(new Uint8Array(0));c.close();}})}]){
+  assert.deepEqual(await diagnostic(admin,200,opts),expectedDiagnostic);
+  assert.deepEqual(calls.splice(0),['/oauth2/token','/2/files/get_metadata','/2/files/list_folder']);
+ }
  directoryFailure=true;
  assert.deepEqual(await diagnostic(admin,400),{ok:false,error:'DROPBOX_SCOPE_MISSING',stage:'directory_read'});
  assert.deepEqual(calls.splice(0),['/oauth2/token','/2/files/get_metadata','/2/files/list_folder']);
