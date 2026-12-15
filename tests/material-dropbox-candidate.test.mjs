@@ -222,3 +222,31 @@ test('official untagged create_folder_v2 response requires exact tagged metadata
   if(mode==='provider-error')assert.equal(result.error,'DROPBOX_RATE_LIMITED');
  }
 });
+
+test('OAuth failures propagate fixed categories only and never contact Dropbox data endpoints',async()=>{
+ let calls=0;
+ const fetchImpl=async()=>{calls++;throw Error('unexpected data endpoint');};
+ const operations=c=>[
+  c.listFolders({role:'write',path:root,fetchImpl}),
+  c.createFolder({role:'write',path:root,name:'new',fetchImpl}),
+  c.checkFolderDeletion({role:'admin',path:sub,fetchImpl}),
+  c.inspectDirectoryFile({role:'write',folder:sub,name:'fixture.pdf',fetchImpl}),
+  c.uploadDirectoryFile({role:'write',folder:sub,name:'fixture.pdf',base64:'QUI=',fetchImpl}),
+  c.verifyDirectoryLink({role:'write',folder:sub,name:'fixture.pdf',url:'https://www.dropbox.com/scl/fi/fixture/fixture.pdf',fetchImpl}),
+  c.verifyStoredLink({role:'write',url:'https://www.dropbox.com/scl/fi/fixture/fixture.pdf',fetchImpl})
+ ];
+ for(const [credential,expected] of [
+  [{ok:false,error:'DROPBOX_OAUTH_CLIENT_REJECTED',token:'fixture-secret'},'DROPBOX_OAUTH_CLIENT_REJECTED'],
+  [{ok:false,error:'DROPBOX_OAUTH_REAUTH_REQUIRED'},'DROPBOX_OAUTH_REAUTH_REQUIRED'],
+  [{ok:false,error:'DROPBOX_OAUTH_TIMEOUT'},'DROPBOX_OAUTH_TIMEOUT'],
+  [{ok:false,error:'DROPBOX_OAUTH_RESPONSE_INVALID'},'DROPBOX_OAUTH_RESPONSE_INVALID'],
+  [{ok:false,error:'fixture-secret'},'DROPBOX_OAUTH_UNAVAILABLE'],
+  [{ok:true,token:'invalid token'},'DROPBOX_OAUTH_UNAVAILABLE']
+ ]){
+  const c=createMaterialDropboxCandidate({...settings,getToken:async()=>credential});
+  for(const result of await Promise.all(operations(c)))assert.deepEqual(result,{ok:false,error:expected});
+ }
+ const thrown=createMaterialDropboxCandidate({...settings,getToken:async()=>{throw Error('fixture-secret');}});
+ for(const result of await Promise.all(operations(thrown)))assert.deepEqual(result,{ok:false,error:'DROPBOX_OAUTH_UNAVAILABLE'});
+ assert.equal(calls,0);
+});

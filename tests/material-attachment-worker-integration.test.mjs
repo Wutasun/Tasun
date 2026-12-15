@@ -35,7 +35,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  TASUN_MATERIAL_ATTACHMENT_MAX_BYTES:'52428800',TASUN_MATERIAL_ATTACHMENT_MAX_REQUEST_BYTES:'8388608',TASUN_MATERIAL_ATTACHMENT_EXTENSIONS:'*',
  TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:adminRoot,TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT:root,
  TASUN_MATERIAL_DROPBOX_APP_KEY:'fixture-key',TASUN_MATERIAL_DROPBOX_APP_SECRET:'fixture-secret',TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:'fixture-refresh'};
- let uploaded=false,shared=false;
+ let uploaded=false,shared=false,oauthFailure=null;
  const calls=[];
  const folder=p=>({'.tag':'folder',path_lower:p,name:p.split('/').pop()});
  const file={'.tag':'file',id:'id:fixture-file',path_lower:root+'/'+filename,name:filename,size:2};
@@ -46,6 +46,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
   if(u.href==='https://api.dropboxapi.com/oauth2/token'){
    const body=new URLSearchParams(init.body);
    assert.equal(body.get('grant_type'),'refresh_token');assert.equal(body.get('refresh_token'),'fixture-refresh');
+   if(oauthFailure)return Response.json({error:oauthFailure,error_description:'fixture-secret fixture-refresh'},{status:400});
    return Response.json({access_token:'fixture-access',token_type:'bearer',expires_in:3600});
   }
   assert.equal(init.headers.Authorization,'Bearer fixture-access');
@@ -104,6 +105,15 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  assert.equal(calls.length,0);
  assert.equal((await call(prefix+'folders',{uid,path:adminRoot},write,400)).error,'FOLDER_FORBIDDEN');
  assert.equal(calls.length,0);
+ // Real Worker route must expose only a fixed diagnostic to authorized editors.
+ oauthFailure='invalid_client';
+ const beforeOAuthFailure=calls.length;
+ assert.deepEqual(await call(prefix+'folders',{uid},admin,400),{ok:false,error:'DROPBOX_OAUTH_CLIENT_REJECTED'});
+ assert.deepEqual(await call(prefix+'folders',{uid},write,400),{ok:false,error:'DROPBOX_OAUTH_CLIENT_REJECTED'});
+ await call(prefix+'folders',{uid},denied,403);
+ assert.deepEqual(calls.slice(beforeOAuthFailure),['/oauth2/token','/oauth2/token']);
+ assert.equal(JSON.parse(sqlite.prepare('SELECT data FROM tasun_rows WHERE uid=?').get(uid).data)['附件'],'');
+ oauthFailure=null;
  assert.equal((await call(prefix+'folders',{uid,path:adminRoot},admin)).root,adminRoot);
  assert.equal((await call(prefix+'folders',{uid},write)).root,root);
  const folderRequest={uid,path:root,name:'new',role:'admin'},beforeFolderCalls=calls.length;
