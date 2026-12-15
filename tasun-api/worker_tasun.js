@@ -155,6 +155,31 @@ export default {
         }, 200, cors);
       }
 
+      // Material Dropbox candidate endpoints are isolated from existing read/merge.
+      // Do not activate until the existing material-page authority and production
+      // Dropbox policy have been verified and explicitly approved.
+      if (path.startsWith('/api/tasun/material/attachment/')) {
+        // Emergency hold is opt-in and independent of the attachment enable flag.
+        // Never turn off validation as a substitute for a safe rollback.
+        if (env.TASUN_MATERIAL_ATTACHMENT_WRITE_HOLD === '1') {
+          const headers = new Headers(cors);
+          headers.set('Cache-Control', 'no-store');
+          return json({ok:false,error:'MATERIAL_WRITE_HOLD'},503,headers);
+        }
+        const { handleMaterialAttachmentCandidate } = await import('./material-attachment-route-candidate.mjs');
+        const { createMaterialAttachmentBindings } = await import('./material-attachment-bindings-candidate.mjs');
+        const fresh = () => requireSession(request, env, { allowAccessHeader: false, allowBrowserSessionBridge: false });
+        const bindings = createMaterialAttachmentBindings({request, env, requireFreshSession:fresh});
+        const result = await handleMaterialAttachmentCandidate({
+          request, path, env,
+          requireSession: () => requireSession(request, env, { allowAccessHeader: false, allowBrowserSessionBridge: false }),
+          ...(bindings || {}),
+        });
+        const headers = new Headers(cors);
+        headers.set('Cache-Control', 'no-store');
+        return json(result.body, result.status, headers);
+      }
+
       // Generic session for tasun protected endpoints
       const session = await requireSession(request, env, { allowAccessHeader: true });
       if (!session.ok) return json({ ok: false, error: session.error }, 401, cors);
@@ -252,7 +277,7 @@ export default {
 
         const rows = dedupeHydratedRows((rs.results || []).map(hydrateRow));
         const nextItemNumber = resourceKey === MATERIAL_RESOURCE_KEY ? await materialNextItemNumber(env, rows) : undefined;
-        return json({ ok: true, resourceKey, rows, ...(nextItemNumber ? { nextItemNumber } : {}) }, 200, cors);
+        return json({ ok: true, resourceKey, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' } : {}) }, 200, cors);
       }
 
       if (path === '/api/tasun/merge') {
@@ -263,12 +288,42 @@ export default {
         const payload = body.payload || {};
         const db = Array.isArray(payload.db) ? payload.db : (Array.isArray(payload.rows) ? payload.rows : (Array.isArray(body.rows) ? body.rows : (Array.isArray(body.db) ? body.db : [])));
         if (!resourceKey) return json({ ok: false, error: 'BAD_INPUT' }, 400, cors);
+        if (resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_WRITE_HOLD === '1') {
+          return json({ok:false,error:'MATERIAL_WRITE_HOLD'},503,cors);
+        }
 
         let count = 0;
         const now = Date.now();
         let incomingRows = normalizeIncomingRows(db, resourceKey, now);
+        const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' ? {} : null;
+        const guardedRows = [];
+        if (attachmentGuard) {
+          const { createMaterialAttachmentBindings, createMaterialAttachmentAuthority } = await import('./material-attachment-bindings-candidate.mjs');
+          const options = {request, env, requireFreshSession:()=>requireSession(request,env,{allowAccessHeader:false,allowBrowserSessionBridge:false})};
+          // Keep legacy ordinary editor authority separate from the new Dropbox
+          // policy. Classify against the server row snapshot, never a client flag.
+          const authorityBindings = createMaterialAttachmentAuthority(options);
+          attachmentGuard.base = payload.attachmentBase;
+          attachmentGuard.authorize = async () => !!authorityBindings && await authorityBindings.authorizeMaterial(me);
+          attachmentGuard.captureWriteAuthority = async () => authorityBindings ? authorityBindings.captureWriteAuthority(me) : null;
+          attachmentGuard.captureOrdinaryAuthority = async () => {
+            const fresh = await requireSession(request,env,{allowAccessHeader:true});
+            const f = fresh?.me;
+            if (!fresh.ok || !f || f.u!==me.u || f.r!==me.r || f.source!==me.source ||
+                !['admin','write'].includes(f.r) || !Number.isFinite(me.exp) || !Number.isFinite(f.exp) ||
+                Math.min(me.exp,f.exp)<=Date.now()) return null;
+            // Access retains the verified legacy identity mapping; all other
+            // sources are checked again against the live D1 account at commit.
+            return Object.freeze({username:f.u,role:f.r,expiresAt:Math.min(me.exp,f.exp),access:f.source==='access'});
+          };
+          attachmentGuard.verify = async url => {
+            const bindings = createMaterialAttachmentBindings(options);
+            if (!bindings) return {ok:false,error:'ATTACHMENT_POLICY_UNAVAILABLE'};
+            return bindings.createService(me).verifyStoredLink({role:me.r,url});
+          };
+        }
         if (resourceKey === MATERIAL_RESOURCE_KEY) {
-          incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now);
+          incomingRows = await prepareMaterialRowsForMerge(env, incomingRows, me.r, now, attachmentGuard);
         } else if (resourceKey === INSPECTION_RESOURCE_KEY) {
           incomingRows = await prepareInspectionRowsForMerge(env, incomingRows, me.r, now);
         }
@@ -287,6 +342,11 @@ export default {
           delete clone.deleted;
           delete clone._deleted;
           const data = JSON.stringify(clone);
+
+          if (attachmentGuard) {
+            guardedRows.push({ resourceKey, uid, data, updatedAt, rev, deleted });
+            continue;
+          }
 
           await env.DB.prepare(`
             INSERT INTO tasun_rows(resourceKey, uid, data, updatedAt, rev, deleted)
@@ -316,6 +376,20 @@ export default {
           count++;
         }
 
+        if (attachmentGuard) {
+          const { writeMaterialAttachmentCandidateBatch, writeMaterialOrdinaryCandidateBatch } = await import('./material-attachment-merge-candidate.mjs');
+          if (attachmentGuard.requiresAttachmentAuthority) {
+            const authority = await attachmentGuard.captureWriteAuthority();
+            if (!authority) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
+            await writeMaterialAttachmentCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows, authority });
+          } else {
+            const authority = await attachmentGuard.captureOrdinaryAuthority();
+            if (!authority) return json({ok:false,error:'FORBIDDEN'},403,cors);
+            await writeMaterialOrdinaryCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows, authority });
+          }
+          count = guardedRows.length;
+        }
+
         const rs = await env.DB.prepare(`
           SELECT resourceKey, uid, data, updatedAt, rev, deleted
           FROM tasun_rows
@@ -325,7 +399,7 @@ export default {
         `).bind(resourceKey).all();
         const rows = dedupeHydratedRows((rs.results || []).map(hydrateRow));
         const nextItemNumber = resourceKey === MATERIAL_RESOURCE_KEY ? await materialNextItemNumber(env, rows) : undefined;
-        return json({ ok: true, resourceKey, count, rows, ...(nextItemNumber ? { nextItemNumber } : {}) }, 200, cors);
+        return json({ ok: true, resourceKey, count, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' } : {}) }, 200, cors);
       }
 
       return json({ ok: false, error: 'NOT_FOUND', path }, 404, cors);
@@ -887,7 +961,7 @@ async function materialNextItemNumber(env, rows = []) {
   return Math.max(stored, maximum) + 1;
 }
 
-async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.now()) {
+async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.now(), attachmentGuard = null) {
   const rs = await env.DB.prepare(`
     SELECT resourceKey, uid, data, updatedAt, rev, deleted
     FROM tasun_rows
@@ -895,6 +969,10 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   `).bind(MATERIAL_RESOURCE_KEY).all();
   const storedRows = (rs.results || []).map(hydrateRow);
   const storedByUid = new Map(storedRows.map(row => [String(row.uid), row]));
+  if(attachmentGuard){
+    const {validateMaterialAttachmentBase} = await import('./material-attachment-merge-candidate.mjs');
+    validateMaterialAttachmentBase({incomingRows,storedByUid,base:attachmentGuard.base});
+  }
   // Keep merge candidates separate from the D1 snapshot so number repairs can
   // still compare against the original stored value when deciding what to write.
   const candidates = new Map(storedRows.map(row => [String(row.uid), { ...row }]));
@@ -959,6 +1037,22 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
       error.status = 409;
       error.code = 'ITEM_NUMBER_DUPLICATE';
       throw error;
+    }
+  }
+
+  // Candidate attachment enforcement must precede any item-sequence or row write.
+  // Explicit, reviewed bindings are required before the candidate can run.
+  if (env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1') {
+    const { validateMaterialAttachmentMerge } = await import('./material-attachment-merge-candidate.mjs');
+    const requiresAttachmentAuthority = await validateMaterialAttachmentMerge({ enabled: true, candidates: items, storedByUid, authorize:attachmentGuard?.authorize, verify:attachmentGuard?.verify });
+    // Preserve exact D1 values, not reconstructed JSON, for atomic row comparison.
+    if (!attachmentGuard || (rs.results || []).some((raw, i) => String(raw.uid) !== String(storedRows[i].uid) || raw.resourceKey !== MATERIAL_RESOURCE_KEY || storedRows[i].resourceKey !== MATERIAL_RESOURCE_KEY)) {
+      const error = new Error('ATTACHMENT_SNAPSHOT_INVALID'); error.code = 'ATTACHMENT_SNAPSHOT_INVALID'; error.status = 503; throw error;
+    }
+    attachmentGuard.snapshot = new Map((rs.results || []).map(raw => [String(raw.uid), { ...raw }]));
+    attachmentGuard.requiresAttachmentAuthority = requiresAttachmentAuthority;
+    if (!requiresAttachmentAuthority && !await attachmentGuard.captureOrdinaryAuthority()) {
+      const error = new Error('FORBIDDEN'); error.code = 'FORBIDDEN'; error.status = 403; throw error;
     }
   }
 
@@ -1347,8 +1441,12 @@ async function parseSession(request, env, opts = {}) {
 
   // Preserve the existing Tasun Pages session bridge. Authorization is
   // rechecked against D1 below in requireSession for non-Access sessions.
-  const bridged = await parseBrowserSessionBridge(request, env);
-  if (bridged) return bridged;
+  // Attachment routes require signed sessions; never clone or buffer an
+  // unauthenticated binary upload while attempting a legacy JSON bridge.
+  if (opts.allowBrowserSessionBridge !== false) {
+    const bridged = await parseBrowserSessionBridge(request, env);
+    if (bridged) return bridged;
+  }
 
   if (opts.allowAccessHeader) {
     const access = await verifyAccessAssertion(request, env);
@@ -1567,11 +1665,12 @@ function corsHeaders(request, env) {
     .filter(Boolean);
   const isAllowed = allowList.includes(origin) || isStagingPreviewCorsOriginAllowed(origin, env);
   const allowOrigin = isAllowed ? origin : (allowList[0] || 'https://wutasun.github.io');
+  const binaryUploadHeader = isAllowed && env.TASUN_MATERIAL_ATTACHMENT_ENABLED==='1' && env.TASUN_MATERIAL_ATTACHMENT_POLICY==='explicit-page-grant-v1' && origin===env.TASUN_MATERIAL_ATTACHMENT_ORIGIN && new URL(request.url).pathname==='/api/tasun/material/attachment/upload' ? ',x-tasun-attachment-meta' : '';
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-    'Access-Control-Allow-Headers': 'content-type,authorization,cache-control,pragma,x-tasun-release-token,x-tasun-user,x-tasun-role,x-tasun-session-bridge,x-tasun-page-key,x-tasun-page-file,x-tasun-resource-key,x-tasun-token,x-tasun-auth-token,x-tasun-worker-token,x-worker-token,x-api-key,x-tasun-api-key,x-tasun-client',
+    'Access-Control-Allow-Headers': 'content-type,authorization,cache-control,pragma,x-tasun-release-token,x-tasun-user,x-tasun-role,x-tasun-session-bridge,x-tasun-page-key,x-tasun-page-file,x-tasun-resource-key,x-tasun-token,x-tasun-auth-token,x-tasun-worker-token,x-worker-token,x-api-key,x-tasun-api-key,x-tasun-client' + binaryUploadHeader,
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
   };
