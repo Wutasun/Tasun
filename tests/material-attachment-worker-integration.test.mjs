@@ -35,7 +35,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  TASUN_MATERIAL_ATTACHMENT_MAX_BYTES:'52428800',TASUN_MATERIAL_ATTACHMENT_MAX_REQUEST_BYTES:'8388608',TASUN_MATERIAL_ATTACHMENT_EXTENSIONS:'*',
  TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:adminRoot,TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT:root,
  TASUN_MATERIAL_DROPBOX_APP_KEY:'fixture-key',TASUN_MATERIAL_DROPBOX_APP_SECRET:'fixture-secret',TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:'fixture-refresh'};
- let uploaded=false,shared=false,oauthFailure=null;
+ let uploaded=false,shared=false,oauthFailure=null,directoryFailure=false;
  const calls=[];
  const folder=p=>({'.tag':'folder',path_lower:p,name:p.split('/').pop()});
  const file={'.tag':'file',id:'id:fixture-file',path_lower:root+'/'+filename,name:filename,size:2};
@@ -62,6 +62,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
     if(body.path===adminRoot||body.path===root)return Response.json(folder(body.path));
     assert.equal(body.path,file.path_lower);assert.ok(uploaded);return Response.json(file);
    case '/2/files/list_folder':
+    if(directoryFailure)return Response.json({error:{'.tag':'missing_scope'},error_summary:'fixture-secret fixture-refresh'},{status:403});
     assert.ok([adminRoot,root].includes(body.path));
     return Response.json({entries:body.path===adminRoot?[folder(root)]:[],has_more:false});
    case '/2/files/create_folder_v2':
@@ -92,6 +93,47 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  sqlite.prepare('INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(?,?,?,?,?,0)').run(resourceKey,uid,JSON.stringify({uid,'項次':1,'附件':'','抽查項目':'fictional'}),100,100);
  const login=async username=>(await call('/api/tasun/login',{username,password})).token;
  const admin=await login('admin-fixture'),write=await login('write-fixture'),read=await login('read-fixture'),denied=await login('denied-fixture'),deniedAdmin=await login('admin-no-grant');
+ // Diagnostic route is independent, disabled by default, and never initializes
+ // schema or writes D1. Existing signed Admin + explicit grant are required.
+ const diag='/api/tasun/material/oauth-diagnostic';
+ const diagnostic=async (token,status=200,opts={})=>{
+  const headers={Origin:opts.origin||origin,...(token?{Authorization:'Bearer '+token}:{}),...opts.headers};
+  const res=await worker.fetch(new Request(api+diag+(opts.query||''),{method:opts.method||'POST',headers,...(opts.body===undefined?{}:{body:opts.body})}),env);
+  assert.equal(res.status,status);assert.equal(res.headers.get('cache-control'),'no-store');return res.json();
+ };
+ const beforeDiag=sqlite.prepare('SELECT total_changes() AS n').get().n;
+ const diagnosticDb=env.DB;
+ env.DB={prepare(sql){assert.match(sql,/^\s*SELECT\b/i);return diagnosticDb.prepare(sql);}};
+ await diagnostic(admin,503);
+ env.TASUN_MATERIAL_OAUTH_DIAGNOSTIC_ENABLED='1';
+ await diagnostic(admin,503); // attachment still enabled
+ env.TASUN_MATERIAL_ATTACHMENT_ENABLED='0';
+ await diagnostic(null,401);
+ await diagnostic(write,403);await diagnostic(read,403);await diagnostic(deniedAdmin,403);
+ await diagnostic(null,401,{headers:{'x-tasun-session-bridge':'1','x-tasun-user':'admin-fixture','x-tasun-role':'admin'}});
+ await diagnostic(admin,403,{origin:'https://untrusted.invalid'});
+ await diagnostic(admin,400,{body:'{}'});await diagnostic(admin,400,{query:'?path=/other'});
+ await diagnostic(admin,405,{method:'GET'});
+ const savedRefresh=env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
+ delete env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
+ assert.deepEqual(await diagnostic(admin,400),{ok:false,error:'DROPBOX_OAUTH_UNCONFIGURED',stage:'configuration'});
+ env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN=savedRefresh;
+ assert.equal(calls.length,0);
+ oauthFailure='invalid_client';
+ assert.deepEqual(await diagnostic(admin,400),{ok:false,error:'DROPBOX_OAUTH_CLIENT_REJECTED',stage:'token_exchange'});
+ assert.deepEqual(calls.splice(0),['/oauth2/token']);
+ oauthFailure=null;
+ assert.deepEqual(await diagnostic(admin),{ok:true,configuration:'PASS',tokenExchange:'PASS',directoryRead:'PASS',readOnly:true});
+ assert.deepEqual(calls.splice(0),['/oauth2/token','/2/files/get_metadata','/2/files/list_folder']);
+ directoryFailure=true;
+ assert.deepEqual(await diagnostic(admin,400),{ok:false,error:'DROPBOX_SCOPE_MISSING',stage:'directory_read'});
+ assert.deepEqual(calls.splice(0),['/oauth2/token','/2/files/get_metadata','/2/files/list_folder']);
+ directoryFailure=false;
+ env.DB=diagnosticDb;
+ for(const op of ['folders','create-folder','upload','verify','delete-folder-check'])await call(prefix+op,{uid},admin,503);
+ assert.equal(calls.length,0);assert.equal(sqlite.prepare('SELECT total_changes() AS n').get().n,beforeDiag);
+ delete env.TASUN_MATERIAL_OAUTH_DIAGNOSTIC_ENABLED;
+ env.TASUN_MATERIAL_ATTACHMENT_ENABLED='1';
  assert.equal((await call(prefix+'capability',{uid},admin)).canCreateFolder,true);
  assert.equal((await call(prefix+'capability',{uid},write)).canCreateFolder,true);
  assert.equal((await call(prefix+'capability',{uid},write)).canCheckFolderDeletion,false);
