@@ -5,10 +5,10 @@ import {createHash,webcrypto} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import candidate from '../tasun-api/h-candidate/worker_tasun.js';
 import {makeHWorker,readOnlyD1,H_SHA} from '../tasun-api/worker-h-staging.mjs';
-const blobs={"worker_tasun.js":"61da0b75fdbc929e87a6b977ade46b4bf4d758c4","material-attachment-bindings-candidate.mjs":"961a4553dfb28541588e695e9b14e47a54256b27","material-attachment-merge-candidate.mjs":"ffd5fd286158cd407d47a8154d3dc8751e09988f","material-attachment-route-candidate.mjs":"301dd68790d7641aa641b8b6f3c719ef66aeb9c5","material-dropbox-candidate.mjs":"eb76a70142cf1624c06195e8eb56ba6bd6b571aa","material-dropbox-oauth-candidate.mjs":"a7f40713a1f05c64755810320a0e3e8571134372","material-page.snapshot":"dfbb192ece3e5c8b433e59291ca8cdb07212635c","index.snapshot":"6647f2fcae83304a16138df97c6cd254e21da241"};
+const blobs={"worker_tasun.js":"61da0b75fdbc929e87a6b977ade46b4bf4d758c4","material-attachment-bindings-candidate.mjs":"961a4553dfb28541588e695e9b14e47a54256b27","material-attachment-merge-candidate.mjs":"ffd5fd286158cd407d47a8154d3dc8751e09988f","material-attachment-route-candidate.mjs":"301dd68790d7641aa641b8b6f3c719ef66aeb9c5","material-dropbox-candidate.mjs":"96a376f78a8335aec67fd5976efa2c2b675d987f","material-dropbox-oauth-candidate.mjs":"a7f40713a1f05c64755810320a0e3e8571134372","material-page.snapshot":"412bcfe717ce21fcf920aeaaefcd1958701a79ba","index.snapshot":"6647f2fcae83304a16138df97c6cd254e21da241"};
 
-test('H copies exact CI #709 candidate blobs, not a merge of the old QA program',()=>{
- assert.equal(H_SHA,'bbe57eaf39e0bf3cf32681ee4b24012879a5583b');
+test('H copies exact folder-response-fix candidate blobs, not a merge of the old QA program',()=>{
+ assert.equal(H_SHA,'e79ce6531f7a15d79057b09e3dafdc64738f1159');
  for(const [name,sha] of Object.entries(blobs)){
   const bytes=readFileSync(new URL('../tasun-api/h-candidate/'+name,import.meta.url));
   const actual=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
@@ -86,12 +86,12 @@ test('H actual signed login and exact candidate capability/folder reads preserve
   const u=new URL(input);provider.push(u.pathname);
   if(u.pathname==='/oauth2/token'){assert.equal(new URLSearchParams(init.body).get('refresh_token'),'staging-fixture-refresh');return Response.json({access_token:'fixture-access',token_type:'bearer',expires_in:3600});}
   assert.equal(u.origin,'https://api.dropboxapi.com');const body=JSON.parse(init.body);
-  if(u.pathname==='/2/files/get_metadata')return Response.json({'.tag':'folder',path_lower:body.path.toLowerCase(),name:body.path.split('/').at(-1)});
+  if(u.pathname==='/2/files/get_metadata')return Response.json({'.tag':'folder',path_lower:body.path.toLowerCase(),name:body.path.split('/').at(-1),...(created.has(body.path)?{id:'id:'+body.path.split('/').at(-1)}:{})});
   if(u.pathname==='/2/files/list_folder')return Response.json({entries:body.path===root.toLowerCase()?[{'.tag':'folder',path_lower:child,name:'fixture'}]:[...created].filter(p=>p.startsWith(body.path+'/')).map(p=>({'.tag':'folder',path_lower:p,name:p.split('/').at(-1)})),has_more:false});
   if(u.pathname==='/2/files/create_folder_v2'){
    assert.equal(body.autorename,false);assert.ok([jParent+'/qa-j-admin-20261215',jParent+'/qa-j-write-20261215'].includes(body.path));
    if(created.has(body.path))return Response.json({error:{'.tag':'path'}},{status:409});
-   created.add(body.path);return Response.json({metadata:{'.tag':'folder',path_lower:body.path,name:body.path.split('/').at(-1)}});
+   created.add(body.path);return Response.json({metadata:{id:'id:'+body.path.split('/').at(-1),path_lower:body.path,name:body.path.split('/').at(-1)}});
   }
   throw Error('Unexpected provider endpoint');
  };
@@ -143,6 +143,7 @@ test('H actual signed login and exact candidate capability/folder reads preserve
  assert.equal((await jCall('folders',{uid,path:jParent},write)).folders.length,2);
  assert.equal((await jCall('create-folder',adminBody,admin,400)).ok,false);
  assert.equal(created.size,2);
+ assert.equal(provider.filter(p=>p==='/2/files/create_folder_v2').length,3);
  const afterJ=provider.length;
  for(const token of [admin,write])for(const op of ['upload','delete-folder','delete-folder-check'])assert.equal((await jCall(op,adminBody,token,503)).error,'H_READ_ONLY');
  assert.equal(provider.length,afterJ);

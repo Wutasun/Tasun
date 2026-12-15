@@ -3,7 +3,7 @@
 import legacy from './worker_tasun.js';
 import candidate from './h-candidate/worker_tasun.js';
 import {createMaterialQaBindings} from './material-dropbox-staging-bindings.mjs';
-export const H_SHA='bbe57eaf39e0bf3cf32681ee4b24012879a5583b';
+export const H_SHA='e79ce6531f7a15d79057b09e3dafdc64738f1159';
 const host='tasun-worker-staging.wutasun.workers.dev';
 const origin='https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev';
 const actor='g3_crosspc_qa_write_261109',uid='ic-mxhqylby-ev2w7g1d';

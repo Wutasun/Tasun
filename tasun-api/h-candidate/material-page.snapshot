@@ -1043,7 +1043,7 @@
       return h;
     }
     async function apiPost(path, body, rawFile){
-      var timeout=path==="/api/tasun/material/attachment/upload"?(rawFile?300000:45000):path==="/api/tasun/material/attachment/verify"?25000:path==="/api/tasun/material/attachment/status"?15000:8000;
+      var timeout=path==="/api/tasun/material/attachment/upload"?(rawFile?300000:45000):path==="/api/tasun/material/attachment/verify"?25000:path==="/api/tasun/material/attachment/status"?15000:path==="/api/tasun/material/attachment/create-folder"?30000:8000;
       var ctl=new AbortController(), tm=setTimeout(function(){ try{ctl.abort();}catch(_e){} },timeout);
       try{
         var headers=authHeaders(),payload;
@@ -1687,7 +1687,17 @@
             if(folders.some(function(f){return f.path.toLowerCase()===(path+"/"+name).toLowerCase();})){if(ui.status)ui.status("同名子目錄已存在，請直接選取。");continue;}
             var created=await apiPost("/api/tasun/material/attachment/create-folder",{uid:flow.uid,path:path,name:name});
             if(!current())return false;
-            if(!created||created.ok!==true||!materialCandidatePath(created.path)||created.path.toLowerCase()!==(path+"/"+name).toLowerCase()){if(ui.status)ui.status("新增子目錄未確認，請重新整理確認，勿重複建立。");return false;}
+            if(!created||created.ok!==true||!materialCandidatePath(created.path)||created.path.toLowerCase()!==(path+"/"+name).toLowerCase()){
+              var createCode=created?.error;
+              var safeCode=typeof createCode==="string"&&/^[A-Z][A-Z0-9_]{1,63}$/.test(createCode)?createCode:"FOLDER_CREATE_UNCONFIRMED";
+              // A request can succeed at Dropbox even when its response is lost.
+              // Read the same parent once; do not submit another create request.
+              var refreshed=await apiPost("/api/tasun/material/attachment/folders",{uid:flow.uid,path:path});
+              if(!current())return false;
+              var exists=refreshed?.ok===true&&materialCandidatePath(refreshed.root)&&refreshed.root.toLowerCase()===root&&materialCandidatePath(refreshed.path)&&refreshed.path.toLowerCase()===actual&&Array.isArray(refreshed.folders)&&refreshed.folders.some(function(f){return f&&materialCandidatePath(f.path)&&f.path.toLowerCase()===(path+"/"+name).toLowerCase();});
+              if(ui.status)ui.status(exists?"已唯讀確認同名子目錄存在，未重複建立；請重新開啟 Dropbox 2 選取該目錄。":"新增子目錄未確認（"+safeCode+"），請重新開啟 Dropbox 2 確認目錄，勿重複建立。");
+              return false;
+            }
             path=created.path;continue;
           }
           if(ui&&choice==="delete-check"){
