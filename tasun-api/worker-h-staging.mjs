@@ -10,6 +10,9 @@ const actor='g3_crosspc_qa_write_261109',uid='ic-mxhqylby-ev2w7g1d';
 const root='/Tasun-C-QA/材料';
 const prefix='/api/tasun/material/attachment/';
 const readOps=new Set(['capability','folders','status','verify']);
+// J allows exactly one synthetic child per designated actor, inside the already reviewed QA folder.
+const jParent='/tasun-c-qa/材料/qa-folder-20261214';
+const jNames=Object.freeze({admin:'qa-j-admin-20261215',write:'qa-j-write-20261215'});
 const normalReads=new Set(['/api/auth/public','/api/auth/table','/api/tasun/auth/read','/api/tasun/login','/api/tasun/logout','/api/tasun/me','/api/tasun/read','/api/tasun/health']);
 const schemaNames=new Set(['tasun_users','tasun_auth','tasun_rows','tasun_store','idx_tasun_rows_resource_updated','idx_tasun_rows_resource_deleted']);
 function result(error,status=503){
@@ -89,8 +92,9 @@ export function makeHWorker({legacyWorker=legacy,candidateWorker=candidate,makeQ
    const op=p.slice(prefix.length);
    if(request.method==='OPTIONS')return tagged(await candidateWorker.fetch(request,mapped,ctx));
    if(request.method!=='POST')return result('METHOD',405);
-   // H validates new grants without repeating prior upload or writing any file.
-   if(!readOps.has(op))return result('H_READ_ONLY');
+   // J is an explicit opt-in for a bounded folder create; no upload, deletion or D1 write.
+   const jCreate=op==='create-folder'&&mapped.TASUN_H_J_CREATE_ENABLED==='1';
+   if(!readOps.has(op)&&!jCreate)return result('H_READ_ONLY');
    try{
     const qa=makeQa(request,mapped);if(!qa)return result('H_QA_SCOPE_UNCONFIRMED',403);
     // Only signed Bearer/session cookie, no legacy token headers or Access fallback.
@@ -104,16 +108,22 @@ export function makeHWorker({legacyWorker=legacy,candidateWorker=candidate,makeQ
     if(me.user===actor&&me.role==='write'){
      if(!await qa.verifyRuntimeScope({u:me.user,r:me.role,exp:me.exp}))return result('H_QA_SCOPE_UNCONFIRMED',403);
     }else if(me.role==='admin'&&me.user===reviewedAdmin(mapped)){
-     // Admin may only validate file-selector capability and folder listing.
-     if(op!=='capability'&&op!=='folders')return result('H_READ_ONLY');
+     // Admin may validate capability and listing, plus the exact J creation.
+     if(op!=='capability'&&op!=='folders'&&!jCreate)return result('H_READ_ONLY');
      if(!await verifyAdminScope(me,mapped,qa))return result('H_QA_SCOPE_UNCONFIRMED',403);
     }else return result('H_QA_ACTOR_DENIED',403);
     const body=await boundedJson(request);
     if(body.uid!==uid||!qa.allowsRows([{uid:body.uid}]))return result('H_QA_ROW_DENIED',403);
+    if(jCreate){
+     if(me.role==='admin'&&me.user!==reviewedAdmin(mapped))return result('H_QA_ACTOR_DENIED',403);
+     if(typeof body.path!=='string'||body.path.toLowerCase()!==jParent||body.name!==jNames[me.role])return result('J_TEST_FOLDER_ONLY',403);
+     // Ignore extra caller fields; the candidate rechecks signed identity, page grant,
+     // row and Dropbox metadata and uses autorename:false. Existing folders are never overwritten.
+    }
     // Never forward caller-supplied role/identity headers to the candidate.
     // Reuse the same verified bearer/cookie, exact origin, and bounded body.
     headers.set('Content-Type','application/json');
-    const next=new Request(request.url,{method:'POST',headers,body:JSON.stringify(body)});
+    const next=new Request(request.url,{method:'POST',headers,body:JSON.stringify(jCreate?{uid,path:jParent,name:jNames[me.role]}:body)});
     return tagged(await candidateWorker.fetch(next,mapped,ctx));
    }catch{return result('H_QA_READ_UNCONFIRMED',403);}
   }

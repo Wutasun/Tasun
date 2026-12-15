@@ -81,13 +81,19 @@ test('H actual signed login and exact candidate capability/folder reads preserve
  const DB={prepare(sql){sqls.push(sql);assert.match(sql.trim(),/^SELECT\s/i);const stmt=args=>({bind:(...next)=>stmt(next),first:async()=>db.prepare(sql).get(...args)??null,all:async()=>({results:db.prepare(sql).all(...args)})});return stmt([]);},batch:async ss=>Promise.all(ss.map(s=>s.all()))};
  const live={...env,DB,AUTH_SECRET:'synthetic-auth-secret-for-h-fixture-only',CORS_ALLOW_ORIGINS:origin};
  const root='/Tasun-C-QA/材料',child=root.toLowerCase()+'/fixture';
+ const jParent=root.toLowerCase()+'/qa-folder-20261214',created=new Set();
  globalThis.fetch=async(input,init)=>{
   const u=new URL(input);provider.push(u.pathname);
   if(u.pathname==='/oauth2/token'){assert.equal(new URLSearchParams(init.body).get('refresh_token'),'staging-fixture-refresh');return Response.json({access_token:'fixture-access',token_type:'bearer',expires_in:3600});}
   assert.equal(u.origin,'https://api.dropboxapi.com');const body=JSON.parse(init.body);
   if(u.pathname==='/2/files/get_metadata')return Response.json({'.tag':'folder',path_lower:body.path.toLowerCase(),name:body.path.split('/').at(-1)});
-  if(u.pathname==='/2/files/list_folder')return Response.json({entries:body.path===root.toLowerCase()?[{'.tag':'folder',path_lower:child,name:'fixture'}]:[],has_more:false});
-  throw Error('Unexpected non-read provider endpoint');
+  if(u.pathname==='/2/files/list_folder')return Response.json({entries:body.path===root.toLowerCase()?[{'.tag':'folder',path_lower:child,name:'fixture'}]:[...created].filter(p=>p.startsWith(body.path+'/')).map(p=>({'.tag':'folder',path_lower:p,name:p.split('/').at(-1)})),has_more:false});
+  if(u.pathname==='/2/files/create_folder_v2'){
+   assert.equal(body.autorename,false);assert.ok([jParent+'/qa-j-admin-20261215',jParent+'/qa-j-write-20261215'].includes(body.path));
+   if(created.has(body.path))return Response.json({error:{'.tag':'path'}},{status:409});
+   created.add(body.path);return Response.json({metadata:{'.tag':'folder',path_lower:body.path,name:body.path.split('/').at(-1)}});
+  }
+  throw Error('Unexpected provider endpoint');
  };
  const h=makeHWorker();
  const call=async(path,body,token,expected=200,worker=h,mapped=live)=>{
@@ -121,6 +127,26 @@ test('H actual signed login and exact candidate capability/folder reads preserve
  const beforeBlocked=provider.length;
  for(const op of ['create-folder','delete-folder','delete-folder-check','upload','status','verify'])assert.equal((await adminCall(op,{uid,path:child},503)).error,'H_READ_ONLY');
  assert.equal(provider.length,beforeBlocked);
+ // J uses the actual candidate Worker, synthetic signed accounts and fake Dropbox.
+ const jEnv={...adminEnv,TASUN_H_J_CREATE_ENABLED:'1'};
+ const jCall=(op,body,token,status=200,e=jEnv)=>call(prefix+op,body,token,status,h,e);
+ const adminBody={uid,path:jParent,name:'qa-j-admin-20261215'},writeBody={uid,path:jParent,name:'qa-j-write-20261215'};
+ const beforeJ=provider.length;
+ for(const [body,token] of [[adminBody,write],[writeBody,admin],[{...adminBody,path:root},admin],[{...adminBody,path:'/outside'},admin],[{...adminBody,path:jParent+'/nested'},admin],[{...adminBody,name:'arbitrary'},admin],[{...adminBody,name:'../x'},admin]])assert.equal((await jCall('create-folder',body,token,403)).error,'J_TEST_FOLDER_ONLY');
+ assert.equal((await jCall('create-folder',adminBody,otherAdmin,403)).error,'H_QA_ACTOR_DENIED');
+ assert.equal((await jCall('create-folder',adminBody,null,401)).error,'H_SIGNED_SESSION_REQUIRED');
+ assert.equal((await jCall('create-folder',{...adminBody,uid:'wrong'},admin,403)).error,'H_QA_ROW_DENIED');
+ assert.equal(provider.length,beforeJ);
+ assert.equal((await jCall('create-folder',adminBody,admin)).path,jParent+'/qa-j-admin-20261215');
+ assert.equal((await jCall('create-folder',writeBody,write)).path,jParent+'/qa-j-write-20261215');
+ assert.equal((await jCall('folders',{uid,path:jParent},admin)).folders.length,2);
+ assert.equal((await jCall('folders',{uid,path:jParent},write)).folders.length,2);
+ assert.equal((await jCall('create-folder',adminBody,admin,400)).ok,false);
+ assert.equal(created.size,2);
+ const afterJ=provider.length;
+ for(const token of [admin,write])for(const op of ['upload','delete-folder','delete-folder-check'])assert.equal((await jCall(op,adminBody,token,503)).error,'H_READ_ONLY');
+ assert.equal(provider.length,afterJ);
+ assert.equal((await call('/api/tasun/merge',{resourceKey:'sxdh-material-inspection-control'},admin,503,h,jEnv)).error,'H_READ_ONLY');
  for(const name of ['fixture-admin,fixture-other-admin',actor,' fixture-admin'])assert.equal((await adminCall('capability',{uid},403,admin,{...live,TASUN_H_READONLY_ADMIN_USER:name})).error,'H_QA_ACTOR_DENIED');
  db.prepare("UPDATE tasun_rows SET deleted=1 WHERE uid=?").run(uid);
  assert.equal((await adminCall('capability',{uid},403)).error,'H_QA_SCOPE_UNCONFIRMED');
@@ -146,6 +172,7 @@ test('H deployment pins only the designated Admin and retains the original write
  assert.match(config,/^name = "tasun-worker-staging"$/m);
  assert.match(config,/^main = "worker-h-staging.mjs"$/m);
  assert.match(config,/^TASUN_H_READONLY_ADMIN_USER = "alex"$/m);
+ assert.match(config,/^TASUN_H_J_CREATE_ENABLED = "1"$/m);
  assert.equal((config.match(/^TASUN_H_READONLY_ADMIN_USER\s*=/gm)||[]).length,1);
  assert.match(config,/^TASUN_MATERIAL_QA_USERS = "g3_crosspc_qa_write_261109"$/m);
  assert.match(config,/^TASUN_MATERIAL_QA_ROW_UIDS = "ic-mxhqylby-ev2w7g1d"$/m);
