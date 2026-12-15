@@ -54,6 +54,18 @@ function hEnv(env){
  TASUN_MATERIAL_DROPBOX_APP_SECRET:env.TASUN_STAGING_DROPBOX_APP_SECRET,
  TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:env.TASUN_STAGING_DROPBOX_REFRESH_TOKEN};
 }
+// Separate H-only opt-in; never add an Admin to the legacy QA write allowlist.
+function reviewedAdmin(env){
+ const name=env.TASUN_H_READONLY_ADMIN_USER;
+ return typeof name==='string'&&name.length>0&&name.length<=128&&name===name.trim()&&!/[\x00-\x20\x7f,]/.test(name)&&name.toLowerCase()!==actor.toLowerCase()?name:null;
+}
+async function verifyAdminScope(me,mapped,qa){
+ if(me.role!=='admin'||me.user!==reviewedAdmin(mapped)||!Number.isFinite(me.exp)||me.exp<=Date.now())return false;
+ const account=await mapped.DB.prepare("SELECT COUNT(*) AS n FROM tasun_users u JOIN tasun_auth a ON a.username=u.username WHERE u.username=? AND u.enabled=1 AND lower(a.role)='admin'").bind(me.user).first();
+ if(account?.n!==1)return false;
+ const r=await mapped.DB.prepare('SELECT resourceKey,uid,data,deleted FROM tasun_rows WHERE resourceKey=? AND uid=?').bind('sxdh-material-inspection-control',uid).all();
+ return Array.isArray(r?.results)&&r.results.length===1&&qa.matchesStoredRow(r.results[0]);
+}
 async function boundedJson(request){
  const reader=request.body?.getReader();if(!reader)throw Error('BODY');
  const chunks=[];let count=0;
@@ -89,8 +101,13 @@ export function makeHWorker({legacyWorker=legacy,candidateWorker=candidate,makeQ
     const session=await candidateWorker.fetch(new Request(u.origin+'/api/tasun/me',{headers}),mapped,ctx);
     const me=await session.json();
     if(!session.ok||me.ok!==true)return result('H_SIGNED_SESSION_REQUIRED',401);
-    if(me.user!==actor||me.role!=='write')return result('H_QA_ACTOR_DENIED',403);
-    if(!await qa.verifyRuntimeScope({u:me.user,r:me.role,exp:me.exp}))return result('H_QA_SCOPE_UNCONFIRMED',403);
+    if(me.user===actor&&me.role==='write'){
+     if(!await qa.verifyRuntimeScope({u:me.user,r:me.role,exp:me.exp}))return result('H_QA_SCOPE_UNCONFIRMED',403);
+    }else if(me.role==='admin'&&me.user===reviewedAdmin(mapped)){
+     // Admin may only validate file-selector capability and folder listing.
+     if(op!=='capability'&&op!=='folders')return result('H_READ_ONLY');
+     if(!await verifyAdminScope(me,mapped,qa))return result('H_QA_SCOPE_UNCONFIRMED',403);
+    }else return result('H_QA_ACTOR_DENIED',403);
     const body=await boundedJson(request);
     if(body.uid!==uid||!qa.allowsRows([{uid:body.uid}]))return result('H_QA_ROW_DENIED',403);
     // Never forward caller-supplied role/identity headers to the candidate.

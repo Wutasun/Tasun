@@ -70,7 +70,7 @@ test('H actual signed login and exact candidate capability/folder reads preserve
  db.exec('CREATE TABLE tasun_users(username TEXT PRIMARY KEY,pass_hash TEXT,role TEXT,enabled INTEGER,createdAt INTEGER DEFAULT 0,updatedAt INTEGER DEFAULT 0);CREATE TABLE tasun_auth(username TEXT PRIMARY KEY,role TEXT,btn1 INTEGER DEFAULT 0,btn2 INTEGER DEFAULT 0,btn3 INTEGER DEFAULT 0,btn4 INTEGER DEFAULT 0,btn5 INTEGER DEFAULT 0,updatedAt INTEGER DEFAULT 0);CREATE TABLE tasun_rows(resourceKey TEXT,uid TEXT,data TEXT,deleted INTEGER,updatedAt INTEGER,rev INTEGER,PRIMARY KEY(resourceKey,uid));CREATE TABLE tasun_store(id TEXT PRIMARY KEY,json TEXT,updatedAt TEXT,rev TEXT);CREATE INDEX idx_tasun_rows_resource_updated ON tasun_rows(resourceKey,updatedAt);CREATE INDEX idx_tasun_rows_resource_deleted ON tasun_rows(resourceKey,deleted)');
  const password='synthetic-test-password',hash=createHash('sha256').update(password).digest('hex');
  const grants={users:{}};
- for(const [name,role] of [[actor,'write'],['fixture-admin','admin']]){
+ for(const [name,role] of [[actor,'write'],['fixture-admin','admin'],['fixture-other-admin','admin']]){
   db.prepare('INSERT INTO tasun_users(username,pass_hash,role,enabled) VALUES(?,?,?,1)').run(name,hash,role);
   db.prepare('INSERT INTO tasun_auth(username,role) VALUES(?,?)').run(name,role);
   grants.users[name]={'汐東文件管理表.html':{xidong_material_inspection_control:true}};
@@ -97,7 +97,8 @@ test('H actual signed login and exact candidate capability/folder reads preserve
  };
  const write=(await call('/api/tasun/login',{username:actor,password})).token;
  const admin=(await call('/api/tasun/login',{username:'fixture-admin',password})).token;
- assert.ok(write&&admin);
+ const otherAdmin=(await call('/api/tasun/login',{username:'fixture-other-admin',password})).token;
+ assert.ok(write&&admin&&otherAdmin);
  assert.equal((await call(prefix+'capability',{uid},write)).canCreateFolder,true);
  assert.equal((await call(prefix+'capability',{uid},admin,403)).error,'H_QA_ACTOR_DENIED');
  assert.equal((await call(prefix+'capability',{uid},null,401)).error,'H_SIGNED_SESSION_REQUIRED');
@@ -108,7 +109,30 @@ test('H actual signed login and exact candidate capability/folder reads preserve
  const n=provider.length;
  for(const op of ['create-folder','delete-folder','delete-folder-check','upload'])assert.equal((await call(prefix+op,{uid,path:child},write,503)).error,'H_READ_ONLY');
  assert.equal(provider.length,n);
- // Admin candidate succeeds against this in-memory fixture only; H stays closed.
+ // Explicit H Admin opt-in is independent of the legacy Write allowlist.
+ const adminEnv={...live,TASUN_H_READONLY_ADMIN_USER:'fixture-admin'};
+ const adminCall=(op,body={uid},status=200,token=admin,e=adminEnv)=>call(prefix+op,body,token,status,h,e);
+ const cap=await adminCall('capability');assert.equal(cap.canCreateFolder,true);assert.equal(cap.canCheckFolderDeletion,true);
+ assert.equal((await adminCall('folders')).path,root.toLowerCase());
+ assert.equal((await adminCall('folders',{uid,path:child})).path,child);
+ assert.equal((await adminCall('folders',{uid,path:'/Tasun-C-QA'},400)).error,'FOLDER_FORBIDDEN');
+ assert.equal((await adminCall('capability',{uid:'wrong'},403)).error,'H_QA_ROW_DENIED');
+ assert.equal((await adminCall('capability',{uid},403,otherAdmin)).error,'H_QA_ACTOR_DENIED');
+ const beforeBlocked=provider.length;
+ for(const op of ['create-folder','delete-folder','delete-folder-check','upload','status','verify'])assert.equal((await adminCall(op,{uid,path:child},503)).error,'H_READ_ONLY');
+ assert.equal(provider.length,beforeBlocked);
+ for(const name of ['fixture-admin,fixture-other-admin',actor,' fixture-admin'])assert.equal((await adminCall('capability',{uid},403,admin,{...live,TASUN_H_READONLY_ADMIN_USER:name})).error,'H_QA_ACTOR_DENIED');
+ db.prepare("UPDATE tasun_rows SET deleted=1 WHERE uid=?").run(uid);
+ assert.equal((await adminCall('capability',{uid},403)).error,'H_QA_SCOPE_UNCONFIRMED');
+ db.prepare("UPDATE tasun_rows SET deleted=0 WHERE uid=?").run(uid);
+ const originalMatrix=JSON.stringify(grants);grants.users['fixture-admin']['汐東文件管理表.html'].xidong_material_inspection_control=false;
+ db.prepare('UPDATE tasun_store SET json=? WHERE id=?').run(JSON.stringify(grants),'auth-table:permMatrix');
+ assert.equal((await adminCall('capability',{uid},403)).error,'FORBIDDEN');
+ db.prepare('UPDATE tasun_store SET json=? WHERE id=?').run(originalMatrix,'auth-table:permMatrix');
+ db.prepare("UPDATE tasun_auth SET role='write' WHERE username='fixture-admin'").run();
+ assert.equal((await adminCall('capability',{uid},403)).error,'H_QA_ACTOR_DENIED');
+ db.prepare("UPDATE tasun_auth SET role='admin' WHERE username='fixture-admin'").run();
+ // Admin candidate succeeds against the in-memory fixture; default H stays closed.
  const mapped={...live,DB:readOnlyD1(DB),TASUN_MATERIAL_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:root,TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT:root,TASUN_MATERIAL_ATTACHMENT_MAX_BYTES:'52428800',TASUN_MATERIAL_ATTACHMENT_MAX_REQUEST_BYTES:'8388608',TASUN_MATERIAL_ATTACHMENT_EXTENSIONS:'*',TASUN_MATERIAL_DROPBOX_APP_KEY:'fixture-key',TASUN_MATERIAL_DROPBOX_APP_SECRET:'fixture-secret',TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:'staging-fixture-refresh'};
  const ac=await call(prefix+'capability',{uid},admin,200,candidate,mapped);assert.equal(ac.canCreateFolder,true);assert.equal(ac.canCheckFolderDeletion,true);
  assert.equal((await call(prefix+'folders',{uid},admin,200,candidate,mapped)).path,root.toLowerCase());
