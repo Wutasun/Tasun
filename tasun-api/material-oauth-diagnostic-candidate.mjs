@@ -1,0 +1,47 @@
+// Explicitly dormant read-only diagnostic; no schema initialization or mutation.
+import {explicitMaterialPageGrant} from './material-attachment-bindings-candidate.mjs';
+import {createMaterialDropboxTokenProvider,safeMaterialOAuthError} from './material-dropbox-oauth-candidate.mjs';
+import {createMaterialDropboxCandidate} from './material-dropbox-candidate.mjs';
+const fail=(status,error,stage)=>({status,body:{ok:false,error,...(stage?{stage}:{})}});
+const directoryErrors=new Set(['DROPBOX_AUTH_FAILED','DROPBOX_ACCESS_DENIED','DROPBOX_RATE_LIMITED','DROPBOX_SERVICE_UNAVAILABLE','DROPBOX_BAD_REQUEST','DROPBOX_SCOPE_MISSING','DROPBOX_TOKEN_EXPIRED','DROPBOX_FOLDER_NOT_FOUND','DROPBOX_PATH_NOT_FOLDER','DROPBOX_REQUEST_FAILED','DROPBOX_FETCH_RECEIVER_ERROR','DROPBOX_TRANSPORT_FAILED','DROPBOX_RESPONSE_INVALID','DROPBOX_REDIRECT_DENIED','FOLDER_UNVERIFIED','FOLDER_LIST_INCOMPLETE','FOLDER_FORBIDDEN','FOLDER_UNAVAILABLE']);
+const signedAdmin=me=>me?.r==='admin'&&typeof me.u==='string'&&!!me.u&&Number.isFinite(me.exp)&&me.exp>Date.now()&&(me.source===undefined||me.source==='cookie');
+const validSecret=v=>typeof v==='string'&&v.length>0&&v.length<=16384&&v===v.trim()&&!/[\x00-\x1f\x7f]/.test(v);
+export async function handleMaterialOAuthDiagnostic({request,env,requireSession,fetchImpl=(input,init)=>globalThis.fetch(input,init)}){
+ if(request.method!=='POST')return fail(405,'METHOD');
+ if(env.TASUN_MATERIAL_OAUTH_DIAGNOSTIC_ENABLED!=='1'||env.TASUN_MATERIAL_ATTACHMENT_ENABLED!=='0'||env.TASUN_MATERIAL_ATTACHMENT_POLICY!=='explicit-page-grant-v1')return fail(503,'DIAGNOSTIC_DISABLED');
+ const origin=env.TASUN_MATERIAL_ATTACHMENT_ORIGIN;
+ try{const u=new URL(origin);if(u.protocol!=='https:'||u.origin!==origin||request.headers.get('Origin')!==origin)return fail(403,'FORBIDDEN');}catch{return fail(403,'FORBIDDEN');}
+ // No user-supplied path, row, account or credential. Only the fixed server root.
+ if(new URL(request.url).search||request.body!==null)return fail(400,'BAD_INPUT');
+ try{
+  const session=await requireSession(),me=session?.me;
+  if(session?.ok!==true)return fail(401,'UNAUTH');
+  if(!signedAdmin(me))return fail(403,'FORBIDDEN');
+  const result=await env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind('auth-table:permMatrix').all();
+  if(!Array.isArray(result?.results)||result.results.length!==1||typeof result.results[0].json!=='string'||!explicitMaterialPageGrant(JSON.parse(result.results[0].json),me.u))return fail(403,'FORBIDDEN');
+  const key=env.TASUN_MATERIAL_DROPBOX_APP_KEY,appSecret=env.TASUN_MATERIAL_DROPBOX_APP_SECRET,refresh=env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN;
+  if(![key,appSecret,refresh].every(validSecret))return fail(400,'DROPBOX_OAUTH_UNCONFIGURED','configuration');
+  const getToken=createMaterialDropboxTokenProvider({enabled:true,key,appSecret,refresh},{fetchImpl});
+  let service;
+  try{service=createMaterialDropboxCandidate({roleRoots:{admin:env.TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT,write:env.TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT},allowedExtensions:['pdf'],maxBytes:1,getToken});}
+  catch{return fail(400,'DIAGNOSTIC_ROOT_CONFIGURATION_INVALID','configuration');}
+  const credential=await getToken();
+  if(credential?.ok!==true)return fail(400,safeMaterialOAuthError(credential?.error),'token_exchange');
+  // Defense in depth: the directory service may contact ONLY these two exact RPCs.
+  // No raw paths, names, metadata, tokens, or provider response bodies are returned.
+  const readOnlyFetch=async (input,init)=>{
+   if(!['https://api.dropboxapi.com/2/files/get_metadata','https://api.dropboxapi.com/2/files/list_folder'].includes(input)||init?.method!=='POST'||init.redirect!=='manual')throw Error('DIAGNOSTIC_TRANSPORT_DENIED');
+   const controller=new AbortController();
+   const timer=setTimeout(()=>controller.abort(),10000);
+   try{
+    const r=await fetchImpl(input,{...init,signal:controller.signal});
+    // Read the body while the deadline is still active.
+    const raw=await r.text();
+    return {ok:r.ok,status:r.status,json:async()=>JSON.parse(raw)};
+   }finally{clearTimeout(timer);}
+  };
+  const listing=await service.listFolders({role:'admin',fetchImpl:readOnlyFetch});
+  if(listing?.ok!==true)return fail(400,directoryErrors.has(listing?.error)?listing.error:safeMaterialOAuthError(listing?.error),'directory_read');
+  return {status:200,body:{ok:true,configuration:'PASS',tokenExchange:'PASS',directoryRead:'PASS',readOnly:true}};
+ }catch{return fail(503,'DIAGNOSTIC_UNAVAILABLE');}
+}
