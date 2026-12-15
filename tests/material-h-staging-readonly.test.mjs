@@ -131,6 +131,15 @@ test('H actual signed login and exact candidate capability/folder reads preserve
  const jEnv={...adminEnv,TASUN_H_J_CREATE_ENABLED:'1'};
  const jCall=(op,body,token,status=200,e=jEnv)=>call(prefix+op,body,token,status,h,e);
  const adminBody={uid,path:jParent,name:'qa-j-admin-20261215'},writeBody={uid,path:jParent,name:'qa-j-write-20261215'};
+ // K closure: both exact former J requests are denied with the deployed config
+ // switch off; even previously valid signed sessions cannot reach Dropbox.
+ const kEnv={...jEnv,TASUN_H_J_CREATE_ENABLED:'0'};
+ const beforeK=provider.length;
+ assert.equal((await jCall('create-folder',adminBody,admin,503,kEnv)).error,'H_READ_ONLY');
+ assert.equal((await jCall('create-folder',writeBody,write,503,kEnv)).error,'H_READ_ONLY');
+ assert.equal(provider.length,beforeK);
+ assert.equal((await jCall('folders',{uid,path:jParent},admin,200,kEnv)).path,jParent);
+ assert.equal((await jCall('folders',{uid,path:jParent},write,200,kEnv)).path,jParent);
  const beforeJ=provider.length;
  for(const [body,token] of [[adminBody,write],[writeBody,admin],[{...adminBody,path:root},admin],[{...adminBody,path:'/outside'},admin],[{...adminBody,path:jParent+'/nested'},admin],[{...adminBody,name:'arbitrary'},admin],[{...adminBody,name:'../x'},admin]])assert.equal((await jCall('create-folder',body,token,403)).error,'J_TEST_FOLDER_ONLY');
  assert.equal((await jCall('create-folder',adminBody,otherAdmin,403)).error,'H_QA_ACTOR_DENIED');
@@ -173,7 +182,7 @@ test('H deployment pins only the designated Admin and retains the original write
  assert.match(config,/^name = "tasun-worker-staging"$/m);
  assert.match(config,/^main = "worker-h-staging.mjs"$/m);
  assert.match(config,/^TASUN_H_READONLY_ADMIN_USER = "alex"$/m);
- assert.match(config,/^TASUN_H_J_CREATE_ENABLED = "1"$/m);
+ assert.match(config,/^TASUN_H_J_CREATE_ENABLED = "0"$/m);
  assert.equal((config.match(/^TASUN_H_READONLY_ADMIN_USER\s*=/gm)||[]).length,1);
  assert.match(config,/^TASUN_MATERIAL_QA_USERS = "g3_crosspc_qa_write_261109"$/m);
  assert.match(config,/^TASUN_MATERIAL_QA_ROW_UIDS = "ic-mxhqylby-ev2w7g1d"$/m);
