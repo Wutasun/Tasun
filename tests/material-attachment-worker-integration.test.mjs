@@ -9,6 +9,12 @@ if (!globalThis.crypto) globalThis.crypto=webcrypto;
 // Actual candidate Worker, actual SQL transactions, synthetic accounts and
 // intercepted provider transport. No Cloudflare/Dropbox requests or credentials.
 test('candidate Worker integrates signed login, role roots, restricted upload, guarded merge, independent readback and ordinary edits',async t=>{
+ // Freeze the incident-relative clock so the old signed token remains unexpired
+ // even when this regression is run months later.
+ const cutoff=Date.parse('2026-12-15T20:45:00+08:00');
+ const realNow=Date.now, started=realNow();
+ let loginTime;
+ t.mock.method(Date,'now',()=>loginTime??(cutoff+60000+realNow()-started));
  const sqlite=new DatabaseSync(':memory:');
  const originalFetch=globalThis.fetch;
  t.after(()=>{globalThis.fetch=originalFetch;sqlite.close();});
@@ -92,6 +98,8 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  sqlite.prepare('INSERT INTO tasun_store(id,json) VALUES(?,?)').run('auth-table:permMatrix',JSON.stringify(grants));
  sqlite.prepare('INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(?,?,?,?,?,0)').run(resourceKey,uid,JSON.stringify({uid,'項次':1,'附件':'','抽查項目':'fictional'}),100,100);
  const login=async username=>(await call('/api/tasun/login',{username,password})).token;
+ const loginAt=async at=>{loginTime=at;try{return await login('admin-fixture');}finally{loginTime=undefined;}};
+ const oldAdmin=await loginAt(cutoff-1), boundaryAdmin=await loginAt(cutoff), futureAdmin=await loginAt(cutoff+2*60*60*1000);
  const admin=await login('admin-fixture'),write=await login('write-fixture'),read=await login('read-fixture'),denied=await login('denied-fixture'),deniedAdmin=await login('admin-no-grant');
  // Diagnostic route is independent, disabled by default, and never initializes
  // schema or writes D1. Existing signed Admin + explicit grant are required.
@@ -109,6 +117,13 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  await diagnostic(admin,503); // attachment still enabled
  env.TASUN_MATERIAL_ATTACHMENT_ENABLED='0';
  await diagnostic(null,401);
+ const freshRequired={ok:false,error:'DIAGNOSTIC_FRESH_LOGIN_REQUIRED'};
+ assert.deepEqual(await diagnostic(oldAdmin,403),freshRequired);
+ assert.deepEqual(await diagnostic(null,403,{headers:{Cookie:'tasun_session_v4='+oldAdmin}}),freshRequired);
+ assert.deepEqual(await diagnostic(oldAdmin,403,{headers:{Cookie:'tasun_session_v4='+admin}}),freshRequired);
+ assert.deepEqual(await diagnostic(futureAdmin,403),freshRequired);
+ await diagnostic(admin.slice(0,-1)+(admin.endsWith('A')?'B':'A'),401);
+ assert.equal(calls.length,0);
  await diagnostic(write,403);await diagnostic(read,403);await diagnostic(deniedAdmin,403);
  await diagnostic(null,401,{headers:{'x-tasun-session-bridge':'1','x-tasun-user':'admin-fixture','x-tasun-role':'admin'}});
  await diagnostic(admin,403,{origin:'https://untrusted.invalid'});
@@ -138,6 +153,10 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
   assert.deepEqual(await diagnostic(admin,200,opts),expectedDiagnostic);
   assert.deepEqual(calls.splice(0),['/oauth2/token','/2/files/get_metadata','/2/files/list_folder']);
  }
+ for(const [token,opts] of [[boundaryAdmin,{}],[null,{headers:{Cookie:'tasun_session_v4='+admin}}]]){
+  assert.deepEqual(await diagnostic(token,200,opts),expectedDiagnostic);
+  assert.deepEqual(calls.splice(0),['/oauth2/token','/2/files/get_metadata','/2/files/list_folder']);
+ }
  directoryFailure=true;
  assert.deepEqual(await diagnostic(admin,400),{ok:false,error:'DROPBOX_SCOPE_MISSING',stage:'directory_read'});
  assert.deepEqual(calls.splice(0),['/oauth2/token','/2/files/get_metadata','/2/files/list_folder']);
@@ -147,6 +166,9 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  assert.equal(calls.length,0);assert.equal(sqlite.prepare('SELECT total_changes() AS n').get().n,beforeDiag);
  delete env.TASUN_MATERIAL_OAUTH_DIAGNOSTIC_ENABLED;
  env.TASUN_MATERIAL_ATTACHMENT_ENABLED='1';
+ // Incident cutoff applies only to diagnostics; an otherwise valid old session
+ // still follows existing ordinary authorization, unchanged.
+ assert.equal((await call('/api/tasun/read',{resourceKey},oldAdmin)).rows[0].uid,uid);
  assert.equal((await call(prefix+'capability',{uid},admin)).canCreateFolder,true);
  assert.equal((await call(prefix+'capability',{uid},write)).canCreateFolder,true);
  assert.equal((await call(prefix+'capability',{uid},write)).canCheckFolderDeletion,false);
