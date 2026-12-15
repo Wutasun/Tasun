@@ -139,3 +139,15 @@ test('H actual signed login and exact candidate capability/folder reads preserve
  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM tasun_rows').get().n,1);
  assert.ok(sqls.every(s=>/^SELECT\s/i.test(s.trim())));
 });
+
+// The approved live selection is configuration only; fixture identities remain synthetic.
+test('H deployment pins only the designated Admin and retains the original write and row scope',()=>{
+ const config=readFileSync(new URL('../tasun-api/wrangler.staging.toml',import.meta.url),'utf8');
+ assert.match(config,/^name = "tasun-worker-staging"$/m);
+ assert.match(config,/^main = "worker-h-staging.mjs"$/m);
+ assert.match(config,/^TASUN_H_READONLY_ADMIN_USER = "alex"$/m);
+ assert.equal((config.match(/^TASUN_H_READONLY_ADMIN_USER\s*=/gm)||[]).length,1);
+ assert.match(config,/^TASUN_MATERIAL_QA_USERS = "g3_crosspc_qa_write_261109"$/m);
+ assert.match(config,/^TASUN_MATERIAL_QA_ROW_UIDS = "ic-mxhqylby-ev2w7g1d"$/m);
+ assert.match(config,/^TASUN_ALLOW_BROWSER_SESSION_BRIDGE = "0"$/m);
+});
