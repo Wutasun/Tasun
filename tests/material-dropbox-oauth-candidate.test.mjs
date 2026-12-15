@@ -13,3 +13,25 @@ test('generic OAuth candidate exchanges once per provider and never follows redi
  const redirect=create(config,{fetchImpl:async()=>new Response(null,{status:302,headers:{Location:'https://example.invalid'}})});
  assert.deepEqual(await redirect(),{ok:false,error:'DROPBOX_OAUTH_REDIRECT_DENIED'});
 });
+
+test('OAuth errors are classified without reflecting provider descriptions or credentials',async()=>{
+ const config={enabled:true,key:'fixture-key',appSecret:'fixture-secret',refresh:'fixture-refresh'};
+ const cases=[
+ [400,'invalid_grant','REAUTH_REQUIRED'],[400,'invalid_client','CLIENT_REJECTED'],
+ [401,'unknown','CLIENT_REJECTED'],[400,'invalid_scope','SCOPE_REJECTED'],
+ [400,'invalid_request','REQUEST_REJECTED'],[400,'unsupported_grant_type','REQUEST_REJECTED'],
+ [400,'unauthorized_client','CLIENT_UNAUTHORIZED'],[400,'access_denied','CLIENT_UNAUTHORIZED'],
+ [400,'temporarily_unavailable','SERVICE_UNAVAILABLE'],[400,'server_error','SERVICE_UNAVAILABLE'],
+ [429,'unknown','RATE_LIMITED'],[503,'unknown','SERVICE_UNAVAILABLE'],[400,'fixture-secret','REJECTED']
+ ];
+ for(const [status,error,code] of cases){
+  const get=create(config,{fetchImpl:async()=>Response.json({error,error_description:'fixture-refresh fixture-secret',access_token:'fixture-access'},{status})});
+  assert.deepEqual(await get(),{ok:false,error:'DROPBOX_OAUTH_'+code});
+ }
+ const malformed=create(config,{fetchImpl:async()=>new Response('fixture-secret',{status:200})});
+ assert.deepEqual(await malformed(),{ok:false,error:'DROPBOX_OAUTH_RESPONSE_INVALID'});
+ const nonJson=create(config,{fetchImpl:async()=>new Response('fixture-secret',{status:400})});
+ assert.deepEqual(await nonJson(),{ok:false,error:'DROPBOX_OAUTH_REJECTED'});
+ const transport=create(config,{fetchImpl:async()=>{throw Error('fixture-secret fixture-refresh');}});
+ assert.deepEqual(await transport(),{ok:false,error:'DROPBOX_OAUTH_TRANSPORT_FAILED'});
+});

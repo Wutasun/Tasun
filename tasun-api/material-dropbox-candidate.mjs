@@ -1,4 +1,5 @@
 // Candidate only: not wired to any Worker route. Explicit server-side policy is required.
+import {safeMaterialOAuthError} from './material-dropbox-oauth-candidate.mjs';
 const tag=x=>x?.['.tag'];
 const fail=error=>({ok:false,error});
 const lower=s=>s.toLowerCase();
@@ -63,6 +64,7 @@ async function resolveOperationToken(){
  if(typeof getToken!=='function')return fail('DROPBOX_OAUTH_UNCONFIGURED');
  try {
   const credential=await getToken();
+  if(credential?.ok===false)return fail(safeMaterialOAuthError(credential.error));
   if(credential?.ok!==true || typeof credential.token!=='string' || !credential.token || /[\x00-\x20\x7f]/.test(credential.token)) return fail('DROPBOX_OAUTH_UNAVAILABLE');
   return {ok:true,token:credential.token};
  } catch { return fail('DROPBOX_OAUTH_UNAVAILABLE'); }
