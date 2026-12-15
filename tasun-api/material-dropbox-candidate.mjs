@@ -98,10 +98,18 @@ async function createFolder({role,path,name,fetchImpl=workerFetch}){
   if(!permittedFolder(role,child))return fail('FOLDER_FORBIDDEN');
   const result=await rpc(credential.token,'files/create_folder_v2',{path:child,autorename:false},fetchImpl);
   const created=result?.metadata;
-  if(tag(created)!=='folder'||!permittedFolder(role,created.path_lower)||lower(created.path_lower)!==lower(child)||created.name!==name)return fail('FOLDER_CREATE_UNCONFIRMED');
+  // create_folder_v2 returns concrete FolderMetadata, not the Metadata union.
+  // Its official success response has no .tag. Verify the exact returned folder
+  // with a separate read rather than guessing its type or repeating creation.
+  if(!created||(tag(created)!==undefined&&tag(created)!=='folder')||!permittedFolder(role,created.path_lower)||lower(created.path_lower)!==lower(child)||created.name!==name)return fail('FOLDER_CREATE_UNCONFIRMED');
+  if(tag(created)===undefined){
+   if(typeof created.id!=='string'||!created.id.startsWith('id:')||created.id.length<=3)return fail('FOLDER_CREATE_UNCONFIRMED');
+   const actual=await rpc(credential.token,'files/get_metadata',{path:child},fetchImpl);
+   if(tag(actual)!=='folder'||actual.id!==created.id||actual.name!==name||!permittedFolder(role,actual.path_lower)||lower(actual.path_lower)!==lower(child))return fail('FOLDER_CREATE_UNCONFIRMED');
+  }
   return {ok:true,path:created.path_lower,name:created.name};
  }catch(e){
-  return fail(['DROPBOX_SCOPE_MISSING','DROPBOX_ACCESS_DENIED','DROPBOX_AUTH_FAILED','DROPBOX_TOKEN_EXPIRED'].includes(e?.safeCode)?e.safeCode:'FOLDER_CREATE_UNCONFIRMED');
+  return fail(['DROPBOX_SCOPE_MISSING','DROPBOX_ACCESS_DENIED','DROPBOX_AUTH_FAILED','DROPBOX_TOKEN_EXPIRED','DROPBOX_RATE_LIMITED','DROPBOX_SERVICE_UNAVAILABLE','DROPBOX_TRANSPORT_FAILED','DROPBOX_FOLDER_NOT_FOUND','DROPBOX_PATH_NOT_FOLDER','DROPBOX_BAD_REQUEST'].includes(e?.safeCode)?e.safeCode:'FOLDER_CREATE_UNCONFIRMED');
  }
 }
 // Deletion is deliberately fail-closed: Dropbox has no atomic empty-folder delete.

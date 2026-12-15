@@ -196,3 +196,29 @@ test('Write can create an authorized child; Admin-only deletion check is read-on
  more=false;assert.deepEqual(await c.checkFolderDeletion({role:'admin',path:sub,fetchImpl}),{ok:true,empty:true,deletionEnabled:false});
  assert.equal(calls.some(u=>u.includes('delete')),false);
 });
+
+
+test('official untagged create_folder_v2 response requires exact tagged metadata readback without repeating create',async()=>{
+ const c=createMaterialDropboxCandidate(settings);
+ const path=sub+'/new',id='id:fixture-created-folder';
+ for(const mode of ['ok','wrong-id','file','wrong-path','wrong-name','missing-id','provider-error']){
+  const calls=[];
+  const fetchImpl=async(u,o)=>{
+   const body=JSON.parse(o.body);calls.push([u.split('/').at(-1),body.path]);
+   if(u.endsWith('/create_folder_v2')){
+    assert.equal(body.autorename,false);assert.equal(body.path,path);
+    return response({metadata:{id:mode==='missing-id'?undefined:id,name:'new',path_lower:path}});
+   }
+   assert.ok(u.endsWith('/get_metadata'));
+   if(body.path===sub)return response(folder(sub));
+   assert.equal(body.path,path);
+   if(mode==='provider-error')return {ok:false,status:429,json:async()=>({})};
+   return response({...folder(path),id:mode==='wrong-id'?'id:other':id,'.tag':mode==='file'?'file':'folder',path_lower:mode==='wrong-path'?'/example/outside':path,name:mode==='wrong-name'?'other':'new'});
+  };
+  const result=await c.createFolder({role:'write',path:sub,name:'new',fetchImpl});
+  assert.equal(result.ok,mode==='ok',mode);
+  assert.equal(calls.filter(x=>x[0]==='create_folder_v2').length,1);
+  if(mode!=='missing-id')assert.equal(calls.filter(x=>x[0]==='get_metadata').length,2);
+  if(mode==='provider-error')assert.equal(result.error,'DROPBOX_RATE_LIMITED');
+ }
+});
