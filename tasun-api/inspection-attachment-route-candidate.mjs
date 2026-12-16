@@ -1,7 +1,5 @@
-// Dormant construction attachment adapter. Call only from the dedicated
-// Worker route with fresh signed-session verification and server bindings.
-// Do not wire into the public router until guarded construction merge and
-// independent readback are complete. No live Dropbox or D1 config is added.
+// Construction attachment adapter. Dedicated Worker route, fresh signed session,
+// independent server-side configuration. Disabled unless explicitly enabled.
 import {handleMaterialAttachmentCandidate} from './material-attachment-route-candidate.mjs';
 import {createInspectionAttachmentBindings,inspectionAttachmentEnvironment} from './material-attachment-bindings-candidate.mjs';
 const prefix='/api/tasun/inspection/attachment/';
