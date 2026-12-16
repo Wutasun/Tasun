@@ -4,11 +4,10 @@
  const assert=require('node:assert/strict');
  const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
  const {createHash}=require('node:crypto');
- const {createRequire}=require('node:module');
  const {chromium}=require('playwright');
- const wranglerRequire=createRequire(require.resolve('wrangler'));
- const {Miniflare}=wranglerRequire('miniflare');
- const {build}=wranglerRequire('esbuild');
+ const {Miniflare}=require('miniflare');
+ const {build}=require('esbuild');
+ console.log('QA runtime: Miniflare '+require('miniflare/package.json').version);
  const origin='https://pr214-fixture.invalid',resourceKey='sxdh-material-inspection-control';
  const html=fs.readFileSync(path.resolve(__dirname,'..','捷運汐止東湖線-材料查驗管控表.html'),'utf8');
  function segment(start,end){const a=html.indexOf(start),b=html.indexOf(end,a+1);assert.ok(a>=0&&b>a,start);return html.slice(a,b);}
@@ -81,16 +80,16 @@
   try{
    const bundle=path.join(temp,'worker.mjs');
    await build({entryPoints:[path.resolve(__dirname,'../tasun-api/worker_tasun.js')],bundle:true,format:'esm',platform:'browser',target:'es2022',outfile:bundle});
-   mf=new Miniflare({workers:[{name:'pr214-fixture',modules:true,scriptPath:bundle,compatibilityDate:'2026-02-14',d1Databases:{DB:'pr214-ephemeral'},bindings:{
+   mf=new Miniflare({modules:true,scriptPath:bundle,compatibilityDate:'2026-02-14',d1Databases:{DB:'pr214-ephemeral'},bindings:{
     AUTH_SECRET:'synthetic-only-pr214-fixture-not-a-deployed-secret',CORS_ALLOW_ORIGINS:origin,
     TASUN_ALLOW_BROWSER_SESSION_BRIDGE:'0',TASUN_MATERIAL_ATTACHMENT_ENABLED:'1',TASUN_MATERIAL_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_MATERIAL_ATTACHMENT_ORIGIN:origin
-   }}]});
+   },cf:false});
    async function call(route,body,token){
     const res=await mf.dispatchFetch(origin+route,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});
     return {status:res.status,body:await res.json()};
    }
    await call('/api/tasun/login',{},null);
-   const db=await mf.getD1Database('DB','pr214-fixture'),password='synthetic-pr214-password',hash=createHash('sha256').update(password).digest('hex');
+   const db=await mf.getD1Database('DB'),password='synthetic-pr214-password',hash=createHash('sha256').update(password).digest('hex');
    const grants={users:{}},tokens={};
    for(const role of ['admin','write','read']){
     const name='fixture-'+role;
