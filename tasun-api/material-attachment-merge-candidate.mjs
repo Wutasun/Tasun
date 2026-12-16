@@ -71,6 +71,10 @@ export async function writeMaterialAttachmentCandidateBatch(args={}){
 export async function writeMaterialOrdinaryCandidateBatch(args={}){
  return writeCandidateBatch(args,true);
 }
+// Only the server's disabled attachment-policy branch may use this entry.
+export async function writeMaterialLegacyItemBatch(args={}){
+ return writeCandidateBatch({...args,itemNumbers:true},true,true);
+}
 function storedAttachmentRecord(raw){
  try{
   const data=JSON.parse(raw.data);
@@ -78,7 +82,7 @@ function storedAttachmentRecord(raw){
   return {...data,deleted:!!raw.deleted};
  }catch{deny('ATTACHMENT_SNAPSHOT_INVALID',503);}
 }
-async function writeCandidateBatch({db,snapshot,rows,authority}={},ordinary){
+async function writeCandidateBatch({db,snapshot,rows,authority,itemNumbers=false}={},ordinary,legacyAttachment=false){
  if(!db||typeof db.batch!=='function'||!(snapshot instanceof Map)||!Array.isArray(rows))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
  if(!authority||typeof authority.username!=='string'||!authority.username||authority.username!==authority.username.trim()||!['admin','write'].includes(authority.role)||!Number.isFinite(authority.expiresAt)||authority.expiresAt<=Date.now()||(!ordinary&&(typeof authority.matrixJson!=='string'||!authority.matrixJson))||(ordinary&&typeof authority.access!=='boolean'))deny('ATTACHMENT_FORBIDDEN',403);
  // The same D1 transaction checks the original page grant, unique active user,
@@ -104,7 +108,7 @@ async function writeCandidateBatch({db,snapshot,rows,authority}={},ordinary){
   if(snapshot.has(row.uid)&&(!old||old.resourceKey!==row.resourceKey||old.uid!==row.uid))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
   // Independent final payload check: ordinary writes cannot change attachment
   // content or restore a linked tombstone even if classification regresses.
-  if(ordinary&&attachmentChanged(storedAttachmentRecord(row),old?storedAttachmentRecord(old):undefined))deny('ATTACHMENT_FORBIDDEN',403);
+  if(ordinary&&!legacyAttachment&&attachmentChanged(storedAttachmentRecord(row),old?storedAttachmentRecord(old):undefined))deny('ATTACHMENT_FORBIDDEN',403);
   // Identical timestamps alone are insufficient: compare the original JSON and deletion state.
   const condition=old
    ? 'EXISTS (SELECT 1 FROM tasun_rows WHERE resourceKey=? AND uid=? AND data IS ? AND updatedAt IS ? AND rev IS ? AND deleted IS ? AND (? > updatedAt OR (? = updatedAt AND ? >= rev)))'
@@ -112,12 +116,21 @@ async function writeCandidateBatch({db,snapshot,rows,authority}={},ordinary){
   const params=old
    ? [row.resourceKey,row.uid,old.data??null,old.updatedAt??null,old.rev??null,old.deleted??null,row.updatedAt,row.updatedAt,row.rev]
    : [row.resourceKey,row.uid];
+  let itemCondition='1=1',itemParams=[];
+  if(itemNumbers&&!row.deleted){
+   const raw=String(storedAttachmentRecord(row)['項次']??'').trim(),number=Number(raw);
+   if(!/^[1-9]\d*$/.test(raw)||!Number.isSafeInteger(number))deny('ITEM_NUMBER_INVALID',400);
+   if(old&&!old.deleted&&authority.role!=='admin'&&Number(storedAttachmentRecord(old)['項次'])!==number)deny('ITEM_NUMBER_FORBIDDEN',403);
+   // The SQL check and write are one statement, including conflicts from other UIDs.
+   itemCondition=`NOT EXISTS (SELECT 1 FROM tasun_rows WHERE resourceKey=? AND uid<>? AND deleted=0 AND CAST(json_extract(data,'$."項次"') AS INTEGER)=?)`;
+   itemParams=[row.resourceKey,row.uid,number];
+  }
   statements.push(db.prepare(`
    INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted)
-   VALUES(CASE WHEN (${condition}) AND (${authorityCondition}) THEN ? ELSE NULL END,?,?,?,?,?)
+   VALUES(CASE WHEN (${condition}) AND (${authorityCondition}) AND (${itemCondition}) THEN ? ELSE NULL END,?,?,?,?,?)
    ON CONFLICT(resourceKey,uid) DO UPDATE SET
     data=excluded.data,updatedAt=excluded.updatedAt,rev=excluded.rev,deleted=excluded.deleted
-  `).bind(...params,...authorityParams,row.resourceKey,row.uid,row.data,row.updatedAt,row.rev,row.deleted));
+  `).bind(...params,...authorityParams,...itemParams,row.resourceKey,row.uid,row.data,row.updatedAt,row.rev,row.deleted));
  }
  if(!statements.length)return;
  let results;

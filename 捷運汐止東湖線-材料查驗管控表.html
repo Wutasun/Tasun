@@ -509,7 +509,7 @@
     var DELETED_KEY = "tasun_" + RESOURCE_KEY + "_deleted_rows_v1";
     var LAST_GOOD_KEY = "tasun_" + RESOURCE_KEY + "_last_good_rows_v1";
     var PERM_MATRIX_KEY = "tasunPermMatrix_v1";
-    var state = { rows:[], allRows:[], selectedUid:"", formMode:"add", formUid:"", formInitial:"", readMode:false, editPickMode:false, deletePickMode:false, deleteUids:[], db:null, syncing:false, cloudConfirmed:false, nextItemNo:0, serverNextItemNo:0, lastSyncAt:0, pollTimer:0, booted:false };
+    var state = { rows:[], allRows:[], selectedUid:"", formMode:"add", formUid:"", formInitial:"", readMode:false, editPickMode:false, deletePickMode:false, deleteUids:[], db:null, syncing:false, cloudConfirmed:false, nextItemNo:0, serverNextItemNo:0, materialItemReuseEnabled:false, lastSyncAt:0, pollTimer:0, booted:false };
     window.__TASUN_GLOBALS__ = Object.assign(window.__TASUN_GLOBALS__ || {}, {
       PAGE_KEY:PAGE_KEY, PAGE_FILE:PAGE_FILE, TABLE_ID:TABLE_ID, RESOURCE_KEY:RESOURCE_KEY, DB_NAME:DB_NAME,
       VERSION_JSON:"tasun-version.json", REBUILD_STAMP_FILE:"TASUN_REBUILD_STAMP", PAGE_BUILD_STAMP:BUILD_STAMP,
@@ -983,9 +983,9 @@
         var originalData=parse(state.formInitial||"{}",{});
         var itemNumberChanged=validItemNumberR1171(originalData["項次"])!==itemNo;
         if(itemNumberChanged){
-          var duplicate=state.rows.concat(deletedRows()).some(function(row){ return row && row.uid!==state.formUid && validItemNumberR1171(row["項次"])===itemNo; });
-          if(duplicate){ toast("此項次已被使用，包含已刪除資料保留的空號；請改用其他編號。"); var itemInput2=formFieldElR570("項次"); if(itemInput2) itemInput2.focus(); return false; }
-          if(retiredItemNumberR1171(itemNo,originalData["項次"],state.serverNextItemNo)){
+          var duplicate=(state.materialItemReuseEnabled?state.rows:state.rows.concat(deletedRows())).some(function(row){ return row && (!state.materialItemReuseEnabled||!row.deleted) && row.uid!==state.formUid && validItemNumberR1171(row["項次"])===itemNo; });
+          if(duplicate){ toast(state.materialItemReuseEnabled?"此項次已被其他有效資料使用，請改用空號。":"此項次已被使用或保留，請改用其他編號。"); var itemInput2=formFieldElR570("項次"); if(itemInput2) itemInput2.focus(); return false; }
+          if(!state.materialItemReuseEnabled&&retiredItemNumberR1171(itemNo,originalData["項次"],state.serverNextItemNo)){
             toast("不可重用已發放過的項次；請輸入 "+state.serverNextItemNo+" 或以上的未使用整數。");
             var retiredInput=formFieldElR570("項次"); if(retiredInput) retiredInput.focus(); return false;
           }
@@ -997,6 +997,10 @@
         rows=rows.map(function(r){ if(r.uid===state.formUid){ found=true; return normRow(Object.assign({}, r, data, { updatedAt:t, rev:t, deleted:false })); } return r; });
       }
       if(!found) rows.push(normRow(Object.assign({}, data, { uid:uuid(), updatedAt:t, rev:t, deleted:false })));
+      if(itemNumberChanged&&state.materialItemReuseEnabled&&state.candidateFormBase&&(!materialCandidateRequested()||data["附件"]===state.candidateFormBase.previousAttachment)){
+        var currentItem=rowByUid(state.formUid), nextItem=rows.find(function(r){return r.uid===state.formUid;});
+        return saveMaterialItemEditR1242(currentItem,nextItem,state.candidateFormBase);
+      }
       if(materialCandidateRequested()&&state.candidateFormBase&&data["附件"]!==state.candidateFormBase.previousAttachment){
         var base=state.candidateFormBase,current=rowByUid(base.uid),next=rows.find(function(r){return r.uid===base.uid;});
         if(!found||!current||current.updatedAt!==base.updatedAt||current.rev!==base.rev||(current["附件"]??"")!==base.previousAttachment||!next||!materialCandidateJournalPrepare(base,next)){
@@ -1008,6 +1012,42 @@
       closeOverlay("#formOverlay");
       mutationSync("form-save");
       toast("資料已儲存，並啟動雲端同步。");
+    }
+    async function saveMaterialItemEditR1242(current,next,base){
+      if(state.syncing||!isAdmin()||!current||!next||!base||current.uid!==base.uid||current.updatedAt!==base.updatedAt||current.rev!==base.rev){
+        toast("資料版本或同步狀態已變更，請重新開啟資料確認。");return false;
+      }
+      var actor=attachmentOwner(),uid=current.uid,requested=validItemNumberR1171(next["項次"]);
+      state.syncing=true;
+      var button=qs("#formSaveBtn");if(button)button.disabled=true;
+      try{
+        var result=await apiPost("/api/tasun/merge",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,payload:{rows:[next],itemNumberBase:{uid:uid,updatedAt:base.updatedAt,rev:base.rev,previousItemNumber:validItemNumberR1171(current["項次"])}},reason:"admin-item-edit"});
+        if(actor!==attachmentOwner())return false;
+        if(!result||result.ok!==true){
+          state.cloudConfirmed=false;setBadge("#cloudText","未確認","warn");
+          toast(result&&result.error==="ITEM_NUMBER_DUPLICATE"?"此項次已被其他有效資料使用，請改用空號。":"項次儲存未確認，請先重新讀取雲端資料，勿重複儲存。");return false;
+        }
+        var read=await apiPost("/api/tasun/read",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,reason:"admin-item-edit-readback"});
+        if(actor!==attachmentOwner())return false;
+        var matching=function(response){
+          if(!response||response.ok!==true||!Array.isArray(response.rows))return null;
+          var hits=response.rows.filter(function(r){return r&&r.uid===uid;});
+          var r=hits[0];
+          return hits.length===1&&!r.deleted&&validItemNumberR1171(r["項次"])===requested&&Number(r.updatedAt)>=Number(next.updatedAt)&&FIELDS.every(function(f){return f==="項次"||n(r[f])===n(next[f]);})?r:null;
+        };
+        var committed=matching(result),confirmed=matching(read);
+        if(!committed||!confirmed||committed.updatedAt!==confirmed.updatedAt||committed.rev!==confirmed.rev){state.cloudConfirmed=false;setBadge("#cloudText","未確認","warn");toast("項次寫入尚未確認，請先重新讀取雲端資料。");return false;}
+        applyMaterialAttachmentPolicy(read,actor);
+        rememberServerNextItemNumberR1171(read.nextItemNumber);
+        if(Number(read.nextItemNumber)>0)state.nextItemNo=Number(read.nextItemNumber);
+        state.materialItemReuseEnabled=read.materialItemReuseEnabled===true;
+        mergeIncoming(state.rows.concat(deletedRows()),read.rows);
+        // Only the changed row is independently confirmed; leave other pending work untouched.
+        state.cloudConfirmed=false;refreshOptions();renderRows(filteredRows(),"admin-item-edit");
+        if(state.formUid===uid&&state.candidateFormBase===base&&qs("#formOverlay.open"))closeOverlay("#formOverlay");
+        toast("項次已儲存並完成雲端讀回確認。");return true;
+      }catch(_e){state.cloudConfirmed=false;setBadge("#cloudText","未確認","warn");toast("項次儲存未確認，請先讀取雲端資料。");return false;}
+      finally{state.syncing=false;if(button)button.disabled=false;}
     }
     function openView(row){
       if(!row) return;
@@ -1172,7 +1212,7 @@
     }
     function materialCandidateDefinitiveRejection(j,result){
       if(!j||j.phase!=="sent"||!result||result.ok!==false||
-        !["ATTACHMENT_BASE_REQUIRED","ATTACHMENT_BASE_CONFLICT","ATTACHMENT_CONCURRENT_WRITE"].includes(result.error))return false;
+        !["ATTACHMENT_BASE_REQUIRED","ATTACHMENT_BASE_CONFLICT","ATTACHMENT_CONCURRENT_WRITE","ITEM_NUMBER_DUPLICATE","ITEM_NUMBER_BASE_CONFLICT"].includes(result.error))return false;
       if(JSON.stringify(materialCandidateJournalRead())!==JSON.stringify(j))return false;
       return materialCandidateJournalStore(Object.assign({},j,{phase:"rejected",rejection:result.error}));
     }
@@ -1226,6 +1266,7 @@
       if(js && js.ok && Array.isArray(js.rows)){
         applyMaterialAttachmentPolicy(js,candidateActor);
         rememberServerNextItemNumberR1171(js.nextItemNumber);
+        state.materialItemReuseEnabled=js.materialItemReuseEnabled===true;
         if(Number(js.nextItemNumber)>0) state.nextItemNo=Number(js.nextItemNumber);
         mergeIncoming(state.rows.concat(deletedRows()), js.rows);
         var candidate=materialCandidateRequested();
@@ -1281,6 +1322,7 @@
           toast("附件寫入結果尚未確認，請勿重複上傳。");return materialCandidateSyncUnconfirmed();
         }
         rememberServerNextItemNumberR1171(js.nextItemNumber);
+        state.materialItemReuseEnabled=js.materialItemReuseEnabled===true;
         if(Number(js.nextItemNumber)>0) state.nextItemNo=Number(js.nextItemNumber);
         if(Array.isArray(js.rows)) mergeIncoming(pending?state.rows.concat(deletedRows()):payloadRows, js.rows);
         if(candidate){
@@ -1292,7 +1334,7 @@
         state.cloudConfirmed=true; state.lastSyncAt=now(); renderRows(filteredRows(),"cloud-push"); setBadge("#cloudText","同步","ok"); return true;
       }
       if(candidate&&pending)materialCandidateDefinitiveRejection(pending,js);
-      if(js && /^ITEM_NUMBER_/.test(n(js.error))) toast(js.error==="ITEM_NUMBER_REPAIR_ADMIN_REQUIRED" ? "既有項次需要 admin 登入同步一次後，其他使用者才能繼續同步。" : (js.error==="ITEM_NUMBER_DUPLICATE" ? "項次重複或已保留，請改用未使用的新編號。" : (js.error==="ITEM_NUMBER_RETIRED" ? "不可重用已發放過的項次；請改用新的未發放編號。" : "項次格式或編號狀態不符，請檢查後再試。")));
+      if(js && /^ITEM_NUMBER_/.test(n(js.error))) toast(js.error==="ITEM_NUMBER_REPAIR_ADMIN_REQUIRED" ? "既有項次需要 admin 登入同步一次後，其他使用者才能繼續同步。" : (js.error==="ITEM_NUMBER_DUPLICATE" ? "項次已被其他有效資料使用或舊版仍保留空號，請改用其他編號。" : (js.error==="ITEM_NUMBER_RETIRED" ? "不可重用已發放過的項次；請改用新的未發放編號。" : "項次格式或編號狀態不符，請檢查後再試。")));
       state.cloudConfirmed=false; setBadge("#cloudText","未確認","warn"); materialCandidateUpdateRecoveryControl();return false;
     }
     async function mutationSync(reason){

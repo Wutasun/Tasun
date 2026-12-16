@@ -264,4 +264,27 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  await merge([{...edited,'抽查項目':'blocked',updatedAt:edited.updatedAt+1,rev:edited.rev+1}],write,503);
  assert.equal((await readRows(write)).find(r=>r.uid===uid)['抽查項目'],'bridge edit');
  assert.equal(calls.length,priorCalls);
+ // Actual Worker + SQL: reuse a historic number without changing the tombstone,
+ // reject competing live owners, keep allocation monotonic and reject stale base.
+ delete env.TASUN_MATERIAL_ATTACHMENT_WRITE_HOLD;
+ const history=sqlite.prepare('SELECT * FROM tasun_rows WHERE resourceKey=? AND uid=?').get(resourceKey,newUid);
+ const oldLive=(await readRows(admin)).find(r=>r.uid===uid);
+ const historicNumber=JSON.parse(history.data)['項次'];
+ const renumber={...oldLive,'項次':historicNumber,updatedAt:oldLive.updatedAt+1,rev:oldLive.rev+1};
+ const itemBase={uid,updatedAt:oldLive.updatedAt,rev:oldLive.rev,previousItemNumber:oldLive['項次']};
+ const itemMerge=(r,token,base,status=200)=>call('/api/tasun/merge',{resourceKey,payload:{rows:[r],itemNumberBase:base}},token,status);
+ assert.equal((await itemMerge(renumber,admin,itemBase)).materialItemReuseEnabled,true);
+ const moved=(await readRows(admin)).find(r=>r.uid===uid);
+ assert.equal(moved['項次'],historicNumber);assert.equal(moved['附件'],linkUrl);
+ assert.deepEqual(sqlite.prepare('SELECT * FROM tasun_rows WHERE resourceKey=? AND uid=?').get(resourceKey,newUid),history);
+ await itemMerge(renumber,admin,itemBase,409);
+ await merge([{...moved,'項次':999,updatedAt:moved.updatedAt+1,rev:moved.rev+1}],write);
+ assert.equal((await readRows(admin)).find(r=>r.uid===uid)['項次'],historicNumber);
+ const readOnly=(await readRows(read)).find(r=>r.uid===uid);
+ await merge([{...readOnly,'項次':999,updatedAt:readOnly.updatedAt+1,rev:readOnly.rev+1}],read,403);
+ const beforeOff=(await readRows(admin)).find(r=>r.uid===uid);
+ env.TASUN_MATERIAL_ATTACHMENT_ENABLED='0';
+ await itemMerge({...beforeOff,'項次':1,updatedAt:beforeOff.updatedAt+1,rev:beforeOff.rev+1},admin,{uid,updatedAt:beforeOff.updatedAt,rev:beforeOff.rev,previousItemNumber:beforeOff['項次']});
+ assert.equal((await readRows(admin)).find(r=>r.uid===uid)['項次'],1);
+ assert.deepEqual(sqlite.prepare('SELECT * FROM tasun_rows WHERE resourceKey=? AND uid=?').get(resourceKey,newUid),history);
 });

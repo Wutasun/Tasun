@@ -98,7 +98,7 @@ test('request number dropdown keeps existing suggestions and allows direct text 
 test('editing other fields does not reject an unchanged existing item number', () => {
   assert.match(page, /var originalData=parse\(state\.formInitial\|\|"\{\}",\{\}\);/);
   assert.match(page, /var itemNumberChanged=validItemNumberR1171\(originalData\["項次"\]\)!==itemNo;/);
-  assert.match(page, /if\(itemNumberChanged\)\{\s*var duplicate=state\.rows\.concat\(deletedRows\(\)\)\.some/);
+  assert.match(page, /if\(itemNumberChanged\)\{\s*var duplicate=\(state\.materialItemReuseEnabled\?state\.rows:state\.rows\.concat\(deletedRows\(\)\)\)\.some/);
 });
 
 test('Worker keeps existing item numbers authoritative for write users', async () => {
@@ -120,49 +120,35 @@ test('Worker assigns new write rows from persistent sequence and never reuses a 
   assert.equal(db.store.value, 13);
 });
 
-test('Worker permits only valid, unused admin edits and rejects reuse', async () => {
-  const db = mockDb([storedRow('row-a', 4), storedRow('deleted-row', 8, { deleted: true })], 8);
-  const helpers = workerHelpers(db);
-  await assert.rejects(
-    helpers.prepareMaterialRowsForMerge({ DB: db }, [{ uid: 'row-a', '項次': 8, updatedAt: 200, rev: 200 }], 'admin', 300),
-    error => error.code === 'ITEM_NUMBER_DUPLICATE'
-  );
-  await assert.rejects(
-    helpers.prepareMaterialRowsForMerge({ DB: db }, [{ uid: 'row-a', '項次': 6, updatedAt: 200, rev: 200 }], 'admin', 300),
-    error => error.code === 'ITEM_NUMBER_RETIRED'
-  );
-  const result = await helpers.prepareMaterialRowsForMerge({ DB: db }, [{ uid: 'row-a', '項次': 9, updatedAt: 200, rev: 200 }], 'admin', 300);
-  assert.equal(result.find(row => row.uid === 'row-a')['項次'], 9);
-  assert.equal(db.store.value, 9);
+test('Admin reuses a historical or unused gap but never another active number', async () => {
+  const db=mockDb([storedRow('row-a',4),storedRow('row-b',5),storedRow('deleted-row',1,{deleted:true})],8);
+  const helpers=workerHelpers(db);
+  for(const value of [1,6,9]){
+    const result=await helpers.prepareMaterialRowsForMerge({DB:db},[{uid:'row-a','項次':value,updatedAt:200,rev:200}],'admin',300);
+    assert.equal(result.find(r=>r.uid==='row-a')['項次'],value);
+    assert.equal(result.some(r=>r.uid==='deleted-row'),false);
+  }
+  assert.equal(db.store.value,9);
+  await assert.rejects(helpers.prepareMaterialRowsForMerge({DB:db},[{uid:'row-a','項次':5,updatedAt:200,rev:200}],'admin',300),{code:'ITEM_NUMBER_DUPLICATE'});
+  await assert.rejects(helpers.prepareMaterialRowsForMerge({DB:db},[{uid:'row-a','項次':0,updatedAt:200,rev:200}],'admin',300),{code:'ITEM_NUMBER_INVALID'});
 });
-
-test('Worker atomically rejects a concurrent admin claim to the same new number', async () => {
-  const db = mockDb([storedRow('row-a', 4), storedRow('row-b', 5)], 8);
-  const helpers = workerHelpers(db);
-  const claims = await Promise.allSettled([
-    helpers.prepareMaterialRowsForMerge({ DB: db }, [{ uid: 'row-a', '項次': 9, updatedAt: 200, rev: 200 }], 'admin', 300),
-    helpers.prepareMaterialRowsForMerge({ DB: db }, [{ uid: 'row-b', '項次': 9, updatedAt: 201, rev: 201 }], 'admin', 301),
-  ]);
-  assert.equal(claims.filter(result => result.status === 'fulfilled').length, 1);
-  const rejected = claims.find(result => result.status === 'rejected');
-  assert.equal(rejected.reason.code, 'ITEM_NUMBER_RETIRED');
-  assert.equal(db.store.value, 9);
+test('shared historical number does not renumber live rows or historical tombstones during later sync',async()=>{
+  const db=mockDb([storedRow('deleted-row',2,{deleted:true}),storedRow('active-row',2)],8);
+  const helpers=workerHelpers(db);
+  for(const role of ['write','admin']){
+    assert.equal((await helpers.prepareMaterialRowsForMerge({DB:db},[],role,300)).length,0);
+    assert.equal((await helpers.prepareMaterialRowsForMerge({DB:db},[{uid:'deleted-row','項次':7,deleted:true,updatedAt:200,rev:200}],role,300)).length,0);
+    assert.equal(db.store.value,8);
+  }
 });
-
-test('Worker repairs legacy duplicate numbers only during admin sync', async () => {
-  const db = mockDb([storedRow('deleted-row', 2, { deleted: true }), storedRow('active-row', 2)], 2);
-  const helpers = workerHelpers(db);
-  await assert.rejects(
-    helpers.prepareMaterialRowsForMerge({ DB: db }, [], 'write', 300),
-    error => error.code === 'ITEM_NUMBER_REPAIR_ADMIN_REQUIRED'
-  );
-  const result = await helpers.prepareMaterialRowsForMerge({ DB: db }, [], 'admin', 300);
-  assert.equal(result.length, 1);
-  assert.equal(result[0].uid, 'active-row');
-  assert.equal(result[0]['項次'], 3);
-  assert.equal(db.store.value, 3);
+test('new Admin and Write rows always use the monotonic sequence',async()=>{
+ const db=mockDb([storedRow('old',1,{deleted:true})],12);
+ const h=workerHelpers(db);
+ for(const [role,number] of [['admin',13],['write',14]]){
+  const result=await h.prepareMaterialRowsForMerge({DB:db},[{uid:'new-'+role,'項次':1,updatedAt:200,rev:200}],role,300);
+  assert.equal(result[0]['項次'],number);
+ }
 });
-
 test('material item field matches construction form visibility without changing server numbering',()=>{
  const source=page.match(/function formFieldsR1171\(\)\{[^\n]+\}/)[0];
  const ctx={FORM_FIELDS_ORDER_R572:['查驗類別','附件'],state:{formMode:'add'},isAdmin:()=>false};
@@ -197,7 +183,9 @@ test('admin edit prechecks the server-issued item floor without blocking unchang
   assert.equal(ctx.retiredItemNumberR1171(2, 4, 0), false);
   assert.equal((page.match(/rememberServerNextItemNumberR1171\(js\.nextItemNumber\)/g)||[]).length, 2);
   const save = extract('saveForm');
-  assert.ok(save.indexOf('if(retiredItemNumberR1171(') < save.indexOf('saveLocal('));
+  assert.ok(save.indexOf('if(!state.materialItemReuseEnabled&&retiredItemNumberR1171(') < save.indexOf('saveLocal('));
+  assert.match(save,/state\.materialItemReuseEnabled\?state\.rows:state\.rows\.concat/);
+  assert.match(save,/return saveMaterialItemEditR1242\(/);
   assert.match(save, /state\.formMode==="edit" && isAdmin\(\)/);
 });
 
@@ -217,4 +205,26 @@ test('assigned and existing item numbers remain in ascending numeric order witho
   assert.equal(rows[2]['項次'],'');
   assert.match(page,/function renderRows\(rows, source\)[\s\S]{0,350}\.sort\(function\(a,b\)\{ return Number\(a && a\["項次"\]/);
   assert.match(page,/state\.rows\.slice\(\)\.sort\(function\(a,b\)\{ return Number\(a && a\["項次"\]/);
+});
+
+test('standalone admin item edit sends one versioned row, confirms independently, and never caches a rejected attempt',async()=>{
+ const start=page.indexOf('    async function saveMaterialItemEditR1242('),end=page.indexOf('    function openView(',start);
+ const current={uid:'row',updatedAt:10,rev:10,'項次':4,'附件':'unchanged','抽查項目':'before'};
+ const next={...current,updatedAt:20,rev:20,'項次':1,'抽查項目':'edited'};
+ const base={uid:'row',updatedAt:10,rev:10,previousAttachment:'unchanged'};
+ const persisted={...next,updatedAt:21,rev:22};
+ for(const mode of ['ok','reject','mismatch']){
+  const calls=[],merges=[],messages=[],button={disabled:false};
+  const state={rows:[current],syncing:false,formUid:'row',candidateFormBase:base,cloudConfirmed:true};
+  const ctx={state,FIELDS:['項次','附件','抽查項目'],n:v=>String(v??''),isAdmin:()=>true,attachmentOwner:()=> 'admin',validItemNumberR1171:Number,qs:()=>button,
+   RESOURCE_KEY:'material',PAGE_KEY:'page',PAGE_FILE:'page.html',toast:s=>messages.push(s),setBadge(){},applyMaterialAttachmentPolicy(){},rememberServerNextItemNumberR1171(){},deletedRows:()=>[],mergeIncoming:(a,b)=>merges.push(b),refreshOptions(){},renderRows(){},filteredRows:()=>[],closeOverlay(){},
+   apiPost:async(path,body)=>{calls.push({path,body});if(path.endsWith('/merge'))return mode==='reject'?{ok:false,error:'ITEM_NUMBER_DUPLICATE'}:{ok:true,rows:[persisted]};return {ok:true,rows:[mode==='mismatch'?{...persisted,'抽查項目':'wrong'}:persisted]};}
+  };
+  vm.createContext(ctx);vm.runInContext(page.slice(start,end),ctx);
+  assert.equal(await ctx.saveMaterialItemEditR1242(current,next,base),mode==='ok');
+  assert.equal(calls[0].body.payload.rows.length,1);assert.equal(calls[0].body.payload.itemNumberBase.previousItemNumber,4);
+  assert.equal(calls.length,mode==='reject'?1:2);
+  assert.equal(merges.length,mode==='ok'?1:0);assert.equal(state.rows[0]['項次'],4);
+  assert.equal(button.disabled,false);assert.equal(state.syncing,false);
+ }
 });
