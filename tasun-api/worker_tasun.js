@@ -1042,6 +1042,11 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
 
   const items = Array.from(candidates.values());
   const byUid = new Map(items.map(item => [String(item.uid), item]));
+  // On the live API an existing item change must be tied to the actual row
+  // observed by this editor. An attachment edit already supplies its own base.
+  if(attachmentGuard&&explicitNumbers.size&&!(attachmentGuard.itemNumberBase||(env.TASUN_MATERIAL_ATTACHMENT_ENABLED==='1'&&attachmentGuard.base))){
+    const error=new Error('Item number edit requires a fresh row base.');error.code='ITEM_NUMBER_BASE_CONFLICT';error.status=409;throw error;
+  }
   const explicitOwners = new Map();
   for (const [uid, number] of explicitNumbers) {
     const other = explicitOwners.get(number);

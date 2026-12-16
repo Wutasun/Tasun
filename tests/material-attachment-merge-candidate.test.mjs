@@ -77,10 +77,12 @@ test('candidate row compare-and-write rejects concurrent insert, deletion and st
   assert.equal(h.read('2').data,'new');
  }finally{h.sqlite.close();}
 });
-test('candidate row compare-and-write is isolated behind disabled material flag and fails closed on missing snapshot',async()=>{
+test('material row compare-and-write remains enabled independently of attachment policy and fails closed on missing snapshot',async()=>{
  await assert.rejects(write({db:{},row:record('1','new')}),{code:'ATTACHMENT_SNAPSHOT_INVALID'});
  const w=readFileSync(new URL('../tasun-api/worker_tasun.js',import.meta.url),'utf8');
- assert.match(w,/const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1'/);
+ assert.match(w,/const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY \? \{\} : null/);
+ assert.match(w,/const attachmentEnabled = env\.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1'/);
+ assert.match(w,/if\(attachmentEnabled\) await writeMaterialOrdinaryCandidateBatch\(args\);\s*else await writeMaterialLegacyItemBatch\(args\)/);
  assert.match(w,/if \(attachmentGuard\) \{[\s\S]*?await writeMaterialAttachmentCandidateBatch/);
  assert.match(w,/guardedRows\.push\(/);
  assert.match(w,/attachmentGuard.snapshot = new Map/);
@@ -227,7 +229,7 @@ test('material live-number guard rejects racing claims and rolls back the whole 
    assert.equal(h.read('b').data,data(5));
    // Abort a batch with an earlier successful statement.
    const latest=new Map(['a','b','history'].map(uid=>[uid,h.read(uid)]));
-   await assert.rejects(invoke({db:h.db,snapshot:latest,rows:[record('b',data(6),3,3),record('c',data(1),3,3)],authority:a,itemNumbers:true}),{code:'ATTACHMENT_CONCURRENT_WRITE'});
+   await assert.rejects(invoke({db:h.db,snapshot:latest,rows:[record('b',data(6),3,3),record('c',JSON.stringify({'項次':1,'附件':''}),3,3)],authority:a,itemNumbers:true}),{code:'ATTACHMENT_CONCURRENT_WRITE'});
    assert.equal(h.read('b').data,data(5));assert.equal(h.read('c'),undefined);
    h.sqlite.exec("UPDATE tasun_auth SET role='write'");
    await assert.rejects(invoke({db:h.db,snapshot:latest,rows:[record('b',data(7),3,3)],authority:{...a,role:'write'},itemNumbers:true}),{code:'ITEM_NUMBER_FORBIDDEN'});

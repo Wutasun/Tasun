@@ -997,7 +997,7 @@
         rows=rows.map(function(r){ if(r.uid===state.formUid){ found=true; return normRow(Object.assign({}, r, data, { updatedAt:t, rev:t, deleted:false })); } return r; });
       }
       if(!found) rows.push(normRow(Object.assign({}, data, { uid:uuid(), updatedAt:t, rev:t, deleted:false })));
-      if(itemNumberChanged&&state.materialItemReuseEnabled&&state.candidateFormBase&&data["附件"]===state.candidateFormBase.previousAttachment){
+      if(itemNumberChanged&&state.materialItemReuseEnabled&&state.candidateFormBase&&(!materialCandidateRequested()||data["附件"]===state.candidateFormBase.previousAttachment)){
         var currentItem=rowByUid(state.formUid), nextItem=rows.find(function(r){return r.uid===state.formUid;});
         return saveMaterialItemEditR1242(currentItem,nextItem,state.candidateFormBase);
       }
@@ -1029,8 +1029,14 @@
         }
         var read=await apiPost("/api/tasun/read",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,reason:"admin-item-edit-readback"});
         if(actor!==attachmentOwner())return false;
-        var matching=function(response){return response&&response.ok===true&&Array.isArray(response.rows)&&response.rows.filter(function(r){return r&&r.uid===uid&&!r.deleted&&validItemNumberR1171(r["項次"])===requested&&r["附件"]===next["附件"]&&Number(r.updatedAt)>=Number(next.updatedAt);}).length===1;};
-        if(!matching(result)||!matching(read)){state.cloudConfirmed=false;setBadge("#cloudText","未確認","warn");toast("項次寫入尚未確認，請先重新讀取雲端資料。");return false;}
+        var matching=function(response){
+          if(!response||response.ok!==true||!Array.isArray(response.rows))return null;
+          var hits=response.rows.filter(function(r){return r&&r.uid===uid;});
+          var r=hits[0];
+          return hits.length===1&&!r.deleted&&validItemNumberR1171(r["項次"])===requested&&Number(r.updatedAt)>=Number(next.updatedAt)&&FIELDS.every(function(f){return f==="項次"||n(r[f])===n(next[f]);})?r:null;
+        };
+        var committed=matching(result),confirmed=matching(read);
+        if(!committed||!confirmed||committed.updatedAt!==confirmed.updatedAt||committed.rev!==confirmed.rev){state.cloudConfirmed=false;setBadge("#cloudText","未確認","warn");toast("項次寫入尚未確認，請先重新讀取雲端資料。");return false;}
         applyMaterialAttachmentPolicy(read,actor);
         rememberServerNextItemNumberR1171(read.nextItemNumber);
         if(Number(read.nextItemNumber)>0)state.nextItemNo=Number(read.nextItemNumber);
@@ -1038,7 +1044,7 @@
         mergeIncoming(state.rows.concat(deletedRows()),read.rows);
         // Only the changed row is independently confirmed; leave other pending work untouched.
         state.cloudConfirmed=false;refreshOptions();renderRows(filteredRows(),"admin-item-edit");
-        if(state.formUid===uid&&qs("#formOverlay.open"))closeOverlay("#formOverlay");
+        if(state.formUid===uid&&state.candidateFormBase===base&&qs("#formOverlay.open"))closeOverlay("#formOverlay");
         toast("項次已儲存並完成雲端讀回確認。");return true;
       }catch(_e){state.cloudConfirmed=false;setBadge("#cloudText","未確認","warn");toast("項次儲存未確認，請先讀取雲端資料。");return false;}
       finally{state.syncing=false;if(button)button.disabled=false;}

@@ -206,3 +206,25 @@ test('assigned and existing item numbers remain in ascending numeric order witho
   assert.match(page,/function renderRows\(rows, source\)[\s\S]{0,350}\.sort\(function\(a,b\)\{ return Number\(a && a\["項次"\]/);
   assert.match(page,/state\.rows\.slice\(\)\.sort\(function\(a,b\)\{ return Number\(a && a\["項次"\]/);
 });
+
+test('standalone admin item edit sends one versioned row, confirms independently, and never caches a rejected attempt',async()=>{
+ const start=page.indexOf('    async function saveMaterialItemEditR1242('),end=page.indexOf('    function openView(',start);
+ const current={uid:'row',updatedAt:10,rev:10,'項次':4,'附件':'unchanged','抽查項目':'before'};
+ const next={...current,updatedAt:20,rev:20,'項次':1,'抽查項目':'edited'};
+ const base={uid:'row',updatedAt:10,rev:10,previousAttachment:'unchanged'};
+ const persisted={...next,updatedAt:21,rev:22};
+ for(const mode of ['ok','reject','mismatch']){
+  const calls=[],merges=[],messages=[],button={disabled:false};
+  const state={rows:[current],syncing:false,formUid:'row',candidateFormBase:base,cloudConfirmed:true};
+  const ctx={state,FIELDS:['項次','附件','抽查項目'],n:v=>String(v??''),isAdmin:()=>true,attachmentOwner:()=> 'admin',validItemNumberR1171:Number,qs:()=>button,
+   RESOURCE_KEY:'material',PAGE_KEY:'page',PAGE_FILE:'page.html',toast:s=>messages.push(s),setBadge(){},applyMaterialAttachmentPolicy(){},rememberServerNextItemNumberR1171(){},deletedRows:()=>[],mergeIncoming:(a,b)=>merges.push(b),refreshOptions(){},renderRows(){},filteredRows:()=>[],closeOverlay(){},
+   apiPost:async(path,body)=>{calls.push({path,body});if(path.endsWith('/merge'))return mode==='reject'?{ok:false,error:'ITEM_NUMBER_DUPLICATE'}:{ok:true,rows:[persisted]};return {ok:true,rows:[mode==='mismatch'?{...persisted,'抽查項目':'wrong'}:persisted]};}
+  };
+  vm.createContext(ctx);vm.runInContext(page.slice(start,end),ctx);
+  assert.equal(await ctx.saveMaterialItemEditR1242(current,next,base),mode==='ok');
+  assert.equal(calls[0].body.payload.rows.length,1);assert.equal(calls[0].body.payload.itemNumberBase.previousItemNumber,4);
+  assert.equal(calls.length,mode==='reject'?1:2);
+  assert.equal(merges.length,mode==='ok'?1:0);assert.equal(state.rows[0]['項次'],4);
+  assert.equal(button.disabled,false);assert.equal(state.syncing,false);
+ }
+});
