@@ -176,3 +176,45 @@ test('material item field matches construction form visibility without changing 
  assert.match(page,/else delete data\["項次"\]/);
  assert.match(page,/state\.formMode=row \? "edit" : "add";[^\n]+\n\s*buildForm\(\)/);
 });
+
+test('admin edit prechecks the server-issued item floor without blocking unchanged existing numbers', () => {
+  const extract = name => {
+    const start = page.indexOf('    function ' + name + '(');
+    assert.ok(start >= 0, name);
+    const end = page.indexOf('\n    function ', start + 1);
+    return page.slice(start, end);
+  };
+  const ctx = { state: {serverNextItemNo: 0}, n: v => String(v ?? '').trim() };
+  vm.createContext(ctx);
+  vm.runInContext(['validItemNumberR1171','rememberServerNextItemNumberR1171','retiredItemNumberR1171'].map(extract).join('\n'), ctx);
+  ctx.rememberServerNextItemNumberR1171(10);
+  ctx.rememberServerNextItemNumberR1171(5);
+  ctx.rememberServerNextItemNumberR1171('invalid');
+  assert.equal(ctx.state.serverNextItemNo, 10);
+  assert.equal(ctx.retiredItemNumberR1171(4, 4, 10), false);
+  assert.equal(ctx.retiredItemNumberR1171(6, 4, 10), true);
+  assert.equal(ctx.retiredItemNumberR1171(10, 4, 10), false);
+  assert.equal(ctx.retiredItemNumberR1171(2, 4, 0), false);
+  assert.equal((page.match(/rememberServerNextItemNumberR1171\(js\.nextItemNumber\)/g)||[]).length, 2);
+  const save = extract('saveForm');
+  assert.ok(save.indexOf('if(retiredItemNumberR1171(') < save.indexOf('saveLocal('));
+  assert.match(save, /state\.formMode==="edit" && isAdmin\(\)/);
+});
+
+test('assigned and existing item numbers remain in ascending numeric order without renumbering valid items', () => {
+  const extract = name => {
+    const start = page.indexOf('    function ' + name + '(');
+    const end = page.indexOf('\n    function ', start + 1);
+    assert.ok(start >= 0 && end > start);
+    return page.slice(start, end);
+  };
+  const ctx = { n: v => String(v ?? '').trim(), dedupeRows: rows => rows.slice() };
+  vm.createContext(ctx);
+  vm.runInContext(['validItemNumberR1171','nextItemNumberR1171','renumber'].map(extract).join('\n'), ctx);
+  const rows = [{uid:'a','項次':10},{uid:'b','項次':2},{uid:'c','項次':''},{uid:'d','項次':9}];
+  const result = ctx.renumber(rows,[{uid:'deleted','項次':15}]);
+  assert.deepEqual(Array.from(result, r=>[r.uid,Number(r['項次'])]), [['b',2],['d',9],['a',10],['c',16]]);
+  assert.equal(rows[2]['項次'],'');
+  assert.match(page,/function renderRows\(rows, source\)[\s\S]{0,350}\.sort\(function\(a,b\)\{ return Number\(a && a\["項次"\]/);
+  assert.match(page,/state\.rows\.slice\(\)\.sort\(function\(a,b\)\{ return Number\(a && a\["項次"\]/);
+});
