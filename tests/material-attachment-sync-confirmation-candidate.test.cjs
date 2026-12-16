@@ -12,7 +12,9 @@ function fixture({enabled=true,merge,read,store=new Map(),owner='actor',approve=
   setBadge:(_id,label)=>badges.push(label),RESOURCE_KEY:'resource',PAGE_KEY:'page',PAGE_FILE:'page.html',
   apiPost:async (path,body)=>{calls.push(path);bodies.push(body);return path.endsWith('/merge')?merge:read;}
  });
- assert.ok(begin>=0&&end>begin);vm.runInContext(html.slice(begin,end),context);
+ const numberBegin=html.indexOf('    function validItemNumberR1171('),numberEnd=html.indexOf('    function nextItemNumberR1171(',numberBegin);
+ assert.ok(numberBegin>=0&&numberEnd>numberBegin&&begin>=0&&end>begin);
+ vm.runInContext(html.slice(numberBegin,numberEnd)+'\n'+html.slice(begin,end),context);
  return {context,state,calls,bodies,badges,row,store};
 }
 test('candidate failed merge cannot be reported as synced by a successful download',async()=>{
@@ -129,4 +131,13 @@ test('candidate readback also confirms tombstones rather than treating a missing
  assert.equal(c.materialCandidateAttachmentEchoMatches([r],[]),false);
  assert.equal(c.materialCandidateAttachmentEchoMatches([r],[{uid:'row-1',deleted:false}]),false);
  assert.equal(c.materialCandidateAttachmentEchoMatches([r],[r]),true);
+});
+
+test('read and merge capture the authoritative next item number without regressing the floor',async()=>{
+ const row={uid:'row-1','附件':'new-link',deleted:false};
+ const h=fixture({merge:{ok:true,rows:[row],nextItemNumber:12},read:{ok:true,rows:[row],nextItemNumber:10}});
+ assert.equal(await h.context.cloudPush('save'),true);
+ assert.equal(h.state.serverNextItemNo,12);
+ assert.equal(await h.context.cloudPull('readback'),true);
+ assert.equal(h.state.serverNextItemNo,12);
 });
