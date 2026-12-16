@@ -287,7 +287,7 @@ export default {
 
         const rows = dedupeHydratedRows((rs.results || []).map(hydrateRow));
         const nextItemNumber = resourceKey === MATERIAL_RESOURCE_KEY ? await materialNextItemNumber(env, rows) : undefined;
-        return json({ ok: true, resourceKey, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' } : {}) }, 200, cors);
+        return json({ ok: true, resourceKey, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1', materialItemReuseEnabled: true } : {}) }, 200, cors);
       }
 
       if (path === '/api/tasun/merge') {
@@ -305,7 +305,8 @@ export default {
         let count = 0;
         const now = Date.now();
         let incomingRows = normalizeIncomingRows(db, resourceKey, now);
-        const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' ? {} : null;
+        const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY ? {} : null;
+        const attachmentEnabled = env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1';
         const guardedRows = [];
         if (attachmentGuard) {
           const { createMaterialAttachmentBindings, createMaterialAttachmentAuthority } = await import('./material-attachment-bindings-candidate.mjs');
@@ -314,6 +315,7 @@ export default {
           // policy. Classify against the server row snapshot, never a client flag.
           const authorityBindings = createMaterialAttachmentAuthority(options);
           attachmentGuard.base = payload.attachmentBase;
+          attachmentGuard.itemNumberBase = payload.itemNumberBase;
           attachmentGuard.authorize = async () => !!authorityBindings && await authorityBindings.authorizeMaterial(me);
           attachmentGuard.captureWriteAuthority = async () => authorityBindings ? authorityBindings.captureWriteAuthority(me) : null;
           attachmentGuard.captureOrdinaryAuthority = async () => {
@@ -387,15 +389,17 @@ export default {
         }
 
         if (attachmentGuard) {
-          const { writeMaterialAttachmentCandidateBatch, writeMaterialOrdinaryCandidateBatch } = await import('./material-attachment-merge-candidate.mjs');
+          const { writeMaterialAttachmentCandidateBatch, writeMaterialOrdinaryCandidateBatch, writeMaterialLegacyItemBatch } = await import('./material-attachment-merge-candidate.mjs');
           if (attachmentGuard.requiresAttachmentAuthority) {
             const authority = await attachmentGuard.captureWriteAuthority();
             if (!authority) return json({ok:false,error:'ATTACHMENT_FORBIDDEN'},403,cors);
-            await writeMaterialAttachmentCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows, authority });
+            await writeMaterialAttachmentCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows, itemNumbers:true, authority });
           } else {
             const authority = await attachmentGuard.captureOrdinaryAuthority();
             if (!authority) return json({ok:false,error:'FORBIDDEN'},403,cors);
-            await writeMaterialOrdinaryCandidateBatch({ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows, authority });
+            const args={ db: env.DB, snapshot: attachmentGuard.snapshot, rows: guardedRows, itemNumbers:true, authority };
+            if(attachmentEnabled) await writeMaterialOrdinaryCandidateBatch(args);
+            else await writeMaterialLegacyItemBatch(args);
           }
           count = guardedRows.length;
         }
@@ -409,7 +413,7 @@ export default {
         `).bind(resourceKey).all();
         const rows = dedupeHydratedRows((rs.results || []).map(hydrateRow));
         const nextItemNumber = resourceKey === MATERIAL_RESOURCE_KEY ? await materialNextItemNumber(env, rows) : undefined;
-        return json({ ok: true, resourceKey, count, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1' } : {}) }, 200, cors);
+        return json({ ok: true, resourceKey, count, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1', materialItemReuseEnabled: true } : {}) }, 200, cors);
       }
 
       return json({ ok: false, error: 'NOT_FOUND', path }, 404, cors);
@@ -979,9 +983,17 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   `).bind(MATERIAL_RESOURCE_KEY).all();
   const storedRows = (rs.results || []).map(hydrateRow);
   const storedByUid = new Map(storedRows.map(row => [String(row.uid), row]));
-  if(attachmentGuard){
+  if(attachmentGuard && env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1'){
     const {validateMaterialAttachmentBase} = await import('./material-attachment-merge-candidate.mjs');
     validateMaterialAttachmentBase({incomingRows,storedByUid,base:attachmentGuard.base});
+  }
+  if(attachmentGuard?.itemNumberBase!==undefined){
+    const base=attachmentGuard.itemNumberBase, old=base&&storedByUid.get(base.uid);
+    if(role!=='admin'||!base||!old||old.deleted||incomingRows.length!==1||incomingRows[0].uid!==base.uid||
+       old.updatedAt!==base.updatedAt||old.rev!==base.rev||materialItemNumber(old['項次'])!==base.previousItemNumber||
+       !materialVersionWins(incomingRows[0],old)){
+      const error=new Error('Item number base changed.');error.code='ITEM_NUMBER_BASE_CONFLICT';error.status=409;throw error;
+    }
   }
   // Keep merge candidates separate from the D1 snapshot so number repairs can
   // still compare against the original stored value when deciding what to write.
@@ -1002,11 +1014,12 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
     candidate.deleted = !!candidate.deleted;
     candidates.set(uid, candidate);
     if (!wins) continue;
+    if(previous?.deleted){candidates.set(uid,{...previous});continue;}
     acceptedIncoming.add(uid);
 
     // Deleted rows retain their original number. For live rows only an admin may
     // request a number change; every other role receives the D1-authoritative value.
-    if (role === 'admin' && !candidate.deleted && Object.prototype.hasOwnProperty.call(source, '項次')) {
+    if (role === 'admin' && previous && !previous.deleted && !candidate.deleted && Object.prototype.hasOwnProperty.call(source, '項次')) {
       const requestedRaw = String(source['項次'] ?? '').trim();
       if (requestedRaw) {
         const requested = materialItemNumber(requestedRaw);
@@ -1017,7 +1030,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
           throw error;
         }
         const previousNumber = materialItemNumber(previous && previous['項次']);
-        if (!previous || requested !== previousNumber) explicitNumbers.set(uid, requested);
+        if (requested !== previousNumber) explicitNumbers.set(uid, requested);
       } else if (previous && materialItemNumber(previous['項次'])) {
         const error = new Error('項次 cannot be blank.');
         error.status = 400;
@@ -1041,9 +1054,9 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
     explicitOwners.set(number, uid);
   }
   for (const [uid, number] of explicitNumbers) {
-    const holder = items.find(item => String(item.uid) !== uid && materialItemNumber(item['項次']) === number && !explicitNumbers.has(String(item.uid)));
+    const holder = storedRows.find(item => !item.deleted && String(item.uid) !== uid && materialItemNumber(item['項次']) === number);
     if (holder) {
-      const error = new Error('項次 is already assigned to another row, including deleted rows.');
+      const error = new Error('項次 is already assigned to another active row.');
       error.status = 409;
       error.code = 'ITEM_NUMBER_DUPLICATE';
       throw error;
@@ -1055,32 +1068,25 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
   if (env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1') {
     const { validateMaterialAttachmentMerge } = await import('./material-attachment-merge-candidate.mjs');
     const requiresAttachmentAuthority = await validateMaterialAttachmentMerge({ enabled: true, candidates: items, storedByUid, authorize:attachmentGuard?.authorize, verify:attachmentGuard?.verify });
-    // Preserve exact D1 values, not reconstructed JSON, for atomic row comparison.
-    if (!attachmentGuard || (rs.results || []).some((raw, i) => String(raw.uid) !== String(storedRows[i].uid) || raw.resourceKey !== MATERIAL_RESOURCE_KEY || storedRows[i].resourceKey !== MATERIAL_RESOURCE_KEY)) {
+    if(!attachmentGuard){const error=new Error('ATTACHMENT_SNAPSHOT_INVALID');error.code='ATTACHMENT_SNAPSHOT_INVALID';error.status=503;throw error;}
+    attachmentGuard.requiresAttachmentAuthority = requiresAttachmentAuthority;
+  }
+  if(attachmentGuard){
+    // Item uniqueness is transactional even when attachment upload is disabled.
+    if ((rs.results || []).some((raw, i) => String(raw.uid) !== String(storedRows[i].uid) || raw.resourceKey !== MATERIAL_RESOURCE_KEY || storedRows[i].resourceKey !== MATERIAL_RESOURCE_KEY)) {
       const error = new Error('ATTACHMENT_SNAPSHOT_INVALID'); error.code = 'ATTACHMENT_SNAPSHOT_INVALID'; error.status = 503; throw error;
     }
     attachmentGuard.snapshot = new Map((rs.results || []).map(raw => [String(raw.uid), { ...raw }]));
-    attachmentGuard.requiresAttachmentAuthority = requiresAttachmentAuthority;
-    if (!requiresAttachmentAuthority && !await attachmentGuard.captureOrdinaryAuthority()) {
+    if (!attachmentGuard.requiresAttachmentAuthority && !await attachmentGuard.captureOrdinaryAuthority()) {
       const error = new Error('FORBIDDEN'); error.code = 'FORBIDDEN'; error.status = 403; throw error;
     }
   }
 
   const maxExisting = storedRows.reduce((max, item) => Math.max(max, materialItemNumber(item['項次'])), 0);
-  await ensureMaterialSequence(env, maxExisting, now);
-  const sequenceRow = await env.DB.prepare('SELECT json FROM tasun_store WHERE id=?').bind(MATERIAL_ITEM_SEQUENCE_KEY).first();
-  const knownHighWater = materialItemNumber(sequenceRow && sequenceRow.json);
-  for (const number of explicitNumbers.values()) {
-    if (knownHighWater && number <= knownHighWater) {
-      const error = new Error('項次 numbers already passed by the sequence cannot be reused.');
-      error.status = 409;
-      error.code = 'ITEM_NUMBER_RETIRED';
-      throw error;
-    }
-  }
-  for (const number of Array.from(new Set(explicitNumbers.values())).sort((a, b) => a - b)) {
-    await reserveExplicitMaterialItemNumber(env, number, now);
-  }
+  // Keep the sequence monotonic for NEW rows; Admin edits may claim active gaps.
+  // Actual uniqueness is checked in the same SQL transaction as the row write.
+  const floor=Array.from(explicitNumbers.values()).reduce((max,number)=>Math.max(max,number),maxExisting);
+  await ensureMaterialSequence(env, floor, now);
 
   const used = new Map();
   for (const [uid, number] of explicitNumbers) {
@@ -1101,10 +1107,14 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
     const previous = storedByUid.get(uid);
     const oldNumber = materialItemNumber(previous && previous['項次']);
     let number = materialItemNumber(item['項次']);
+    if (item.deleted && previous) {
+      // Historical tombstones never occupy a live number or get renumbered.
+      item['項次']=previous['項次'];
+      continue;
+    }
     if (previous && role !== 'admin') number = oldNumber;
-    if (!previous && role !== 'admin') number = 0;
-    if (item.deleted && previous) number = oldNumber;
-    const owner = number ? used.get(number) : null;
+    if (!previous) number = 0;
+    const owner = !item.deleted && number ? used.get(number) : null;
     if (!number || (owner && owner !== uid)) {
       if (previous && role !== 'admin' && oldNumber) {
         const error = new Error('Existing item numbers require one admin synchronization before other users can sync.');
@@ -1115,7 +1125,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
       number = await reserveMaterialItemNumber(env, now);
     }
     item['項次'] = number;
-    used.set(number, uid);
+    if(!item.deleted)used.set(number, uid);
   }
 
   const result = [];
@@ -1123,6 +1133,7 @@ async function prepareMaterialRowsForMerge(env, incomingRows, role, now = Date.n
     const uid = String(item.uid);
     const previous = storedByUid.get(uid);
     const source = incomingByUid.get(uid);
+    if(previous?.deleted)continue;
     const accepted = acceptedIncoming.has(uid);
     const sourceNumber = source ? materialItemNumber(source['項次']) : 0;
     const previousNumber = materialItemNumber(previous && previous['項次']);
