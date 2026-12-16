@@ -509,7 +509,7 @@
     var DELETED_KEY = "tasun_" + RESOURCE_KEY + "_deleted_rows_v1";
     var LAST_GOOD_KEY = "tasun_" + RESOURCE_KEY + "_last_good_rows_v1";
     var PERM_MATRIX_KEY = "tasunPermMatrix_v1";
-    var state = { rows:[], allRows:[], selectedUid:"", formMode:"add", formUid:"", formInitial:"", readMode:false, editPickMode:false, deletePickMode:false, deleteUids:[], db:null, syncing:false, cloudConfirmed:false, nextItemNo:0, lastSyncAt:0, pollTimer:0, booted:false };
+    var state = { rows:[], allRows:[], selectedUid:"", formMode:"add", formUid:"", formInitial:"", readMode:false, editPickMode:false, deletePickMode:false, deleteUids:[], db:null, syncing:false, cloudConfirmed:false, nextItemNo:0, serverNextItemNo:0, lastSyncAt:0, pollTimer:0, booted:false };
     window.__TASUN_GLOBALS__ = Object.assign(window.__TASUN_GLOBALS__ || {}, {
       PAGE_KEY:PAGE_KEY, PAGE_FILE:PAGE_FILE, TABLE_ID:TABLE_ID, RESOURCE_KEY:RESOURCE_KEY, DB_NAME:DB_NAME,
       VERSION_JSON:"tasun-version.json", REBUILD_STAMP_FILE:"TASUN_REBUILD_STAMP", PAGE_BUILD_STAMP:BUILD_STAMP,
@@ -665,6 +665,15 @@
       return out.sort(function(a,b){ return Number(a["項次"]||0)-Number(b["項次"]||0) || Number(a.updatedAt||a.deletedAt||0)-Number(b.updatedAt||b.deletedAt||0); });
     }
     function validItemNumberR1171(value){ var raw=n(value); if(!/^[1-9]\d*$/.test(raw)) return 0; var num=Number(raw); return Number.isSafeInteger(num) ? num : 0; }
+    // Keep the server's issued-number floor separate from optimistic local numbering.
+    function rememberServerNextItemNumberR1171(value){
+      var next=validItemNumberR1171(value);
+      if(next) state.serverNextItemNo=Math.max(state.serverNextItemNo||0,next);
+    }
+    function retiredItemNumberR1171(value,original,serverNext){
+      var number=validItemNumberR1171(value), old=validItemNumberR1171(original), floor=validItemNumberR1171(serverNext);
+      return !!(number && number!==old && floor && number<floor);
+    }
     function nextItemNumberR1171(rows){
       var max=0;
       (Array.isArray(rows)?rows:[]).forEach(function(r){ var num=validItemNumberR1171(r && r["項次"]); if(num>max) max=num; });
@@ -678,7 +687,7 @@
         var x=Object.assign({},r), num=validItemNumberR1171(x["項次"]);
         if(!num){ while(used[next]) next++; x["項次"]=next; used[next]=true; next++; }
         return x;
-      });
+      }).sort(function(a,b){ return Number(a["項次"]||0)-Number(b["項次"]||0); });
     }
     function seedRows(){
       var t=now();
@@ -976,6 +985,10 @@
         if(itemNumberChanged){
           var duplicate=state.rows.concat(deletedRows()).some(function(row){ return row && row.uid!==state.formUid && validItemNumberR1171(row["項次"])===itemNo; });
           if(duplicate){ toast("此項次已被使用，包含已刪除資料保留的空號；請改用其他編號。"); var itemInput2=formFieldElR570("項次"); if(itemInput2) itemInput2.focus(); return false; }
+          if(retiredItemNumberR1171(itemNo,originalData["項次"],state.serverNextItemNo)){
+            toast("不可重用已發放過的項次；請輸入 "+state.serverNextItemNo+" 或以上的未使用整數。");
+            var retiredInput=formFieldElR570("項次"); if(retiredInput) retiredInput.focus(); return false;
+          }
         }
       }else delete data["項次"];
       if(state.formMode==="add") data["項次"]=Math.max(Number(state.nextItemNo)||0,nextItemNumberR1171(rows.concat(deletedRows())));
@@ -1212,6 +1225,7 @@
       if(candidateActor!==attachmentOwner())return materialCandidateSyncUnconfirmed();
       if(js && js.ok && Array.isArray(js.rows)){
         applyMaterialAttachmentPolicy(js,candidateActor);
+        rememberServerNextItemNumberR1171(js.nextItemNumber);
         if(Number(js.nextItemNumber)>0) state.nextItemNo=Number(js.nextItemNumber);
         mergeIncoming(state.rows.concat(deletedRows()), js.rows);
         var candidate=materialCandidateRequested();
@@ -1266,6 +1280,7 @@
         if(candidate&&!materialCandidateAttachmentEchoMatches(state.candidateAttachmentReadback,js.rows)){
           toast("附件寫入結果尚未確認，請勿重複上傳。");return materialCandidateSyncUnconfirmed();
         }
+        rememberServerNextItemNumberR1171(js.nextItemNumber);
         if(Number(js.nextItemNumber)>0) state.nextItemNo=Number(js.nextItemNumber);
         if(Array.isArray(js.rows)) mergeIncoming(pending?state.rows.concat(deletedRows()):payloadRows, js.rows);
         if(candidate){

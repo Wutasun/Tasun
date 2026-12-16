@@ -13,8 +13,8 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  // even when this regression is run months later.
  const cutoff=Date.parse('2026-12-15T20:45:00+08:00');
  const realNow=Date.now, started=realNow();
- let loginTime;
- t.mock.method(Date,'now',()=>loginTime??(cutoff+60000+realNow()-started));
+ let loginTime, useIncidentClock=true;
+ t.mock.method(Date,'now',()=>useIncidentClock?(loginTime??(cutoff+60000+realNow()-started)):realNow());
  const sqlite=new DatabaseSync(':memory:');
  const originalFetch=globalThis.fetch;
  t.after(()=>{globalThis.fetch=originalFetch;sqlite.close();});
@@ -100,7 +100,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  const login=async username=>(await call('/api/tasun/login',{username,password})).token;
  const loginAt=async at=>{loginTime=at;try{return await login('admin-fixture');}finally{loginTime=undefined;}};
  const oldAdmin=await loginAt(cutoff-1), boundaryAdmin=await loginAt(cutoff), futureAdmin=await loginAt(cutoff+2*60*60*1000);
- const admin=await login('admin-fixture'),write=await login('write-fixture'),read=await login('read-fixture'),denied=await login('denied-fixture'),deniedAdmin=await login('admin-no-grant');
+ let admin=await login('admin-fixture'),write=await login('write-fixture'),read=await login('read-fixture'),denied=await login('denied-fixture'),deniedAdmin=await login('admin-no-grant');
  // Diagnostic route is independent, disabled by default, and never initializes
  // schema or writes D1. Existing signed Admin + explicit grant are required.
  const diag='/api/tasun/material/oauth-diagnostic';
@@ -169,6 +169,11 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  // Incident cutoff applies only to diagnostics; an otherwise valid old session
  // still follows existing ordinary authorization, unchanged.
  assert.equal((await call('/api/tasun/read',{resourceKey},oldAdmin)).rows[0].uid,uid);
+ // The real SQLite transaction clock is not mocked by Date.now. After the
+ // incident-relative diagnostic checks, obtain new synthetic sessions using
+ // the actual clock so the unchanged SQL expiry guard is exercised correctly.
+ useIncidentClock=false;
+ [admin,write,read,denied,deniedAdmin]=await Promise.all(['admin-fixture','write-fixture','read-fixture','denied-fixture','admin-no-grant'].map(login));
  assert.equal((await call(prefix+'capability',{uid},admin)).canCreateFolder,true);
  assert.equal((await call(prefix+'capability',{uid},write)).canCreateFolder,true);
  assert.equal((await call(prefix+'capability',{uid},write)).canCheckFolderDeletion,false);
