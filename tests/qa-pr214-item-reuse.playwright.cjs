@@ -80,7 +80,7 @@
   try{
    const bundle=path.join(temp,'worker.mjs');
    await build({entryPoints:[path.resolve(__dirname,'../tasun-api/worker_tasun.js')],bundle:true,format:'esm',platform:'browser',target:'es2022',outfile:bundle});
-   mf=new Miniflare({modules:true,scriptPath:bundle,compatibilityDate:'2026-02-14',d1Databases:{DB:'pr214-ephemeral'},bindings:{
+   mf=new Miniflare({rootPath:temp,modulesRoot:temp,modules:true,scriptPath:bundle,compatibilityDate:'2026-02-14',d1Databases:{DB:'pr214-ephemeral'},bindings:{
     AUTH_SECRET:'synthetic-only-pr214-fixture-not-a-deployed-secret',CORS_ALLOW_ORIGINS:origin,
     TASUN_ALLOW_BROWSER_SESSION_BRIDGE:'0',TASUN_MATERIAL_ATTACHMENT_ENABLED:'1',TASUN_MATERIAL_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_MATERIAL_ATTACHMENT_ORIGIN:origin
    },cf:false});
