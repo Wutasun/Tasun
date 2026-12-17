@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
           case "$GITHUB_REF" in
-            refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203|refs/heads/fix/material-dropbox-staging-integration-20261213|refs/heads/fix/material-dropbox-h-readonly-20261214|refs/heads/fix/inspection-h-readonly-20261217) ;;
+            refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203|refs/heads/fix/material-dropbox-staging-integration-20261213|refs/heads/fix/material-dropbox-h-readonly-20261214|refs/heads/fix/inspection-h-readonly-20261217|refs/heads/fix/inspection-qa-write-staging-20261217) ;;
             *) echo "::error::Selected branch is not authorized for Staging deployment."; exit 1 ;;
           esac
           if [[ "$CONFIRM_STAGING" != "true" ]]; then
@@ -129,8 +129,50 @@ jobs:
           command: deploy --config wrangler.staging.toml --keep-vars
           wranglerVersion: "4"
 
+      - name: Verify PR215 isolated QA adapter and exact live rollback
+        if: ${{ github.ref == 'refs/heads/fix/inspection-qa-write-staging-20261217' }}
+        shell: bash
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tasun-api/wrangler.staging.toml)" = "68b01663db65e504e959c3c12e079795c25ead1c"
+          node --test tests/inspection-qa-staging.test.mjs
+          python3 - <<'PY'
+          import os,json,urllib.request
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          base='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CF_ACCOUNT']+'/workers/scripts/tasun-worker-staging'
+          def get(path):
+              with opener.open(urllib.request.Request(base+path,headers={'Authorization':'Bearer '+os.environ['CF_TOKEN']}),timeout=20) as response:
+                  r=json.load(response)
+              assert r['success'] is True
+              return r['result']
+          vid='69aebaf3-4e09-47fb-9c12-4e83b135e33d'
+          active=get('/deployments')['deployments'][0]['versions']
+          assert len(active)==1 and active[0]['version_id']==vid and active[0]['percentage']==100
+          bindings=get('/versions/'+vid)['resources']['bindings']
+          expected={'TASUN_INSPECTION_ATTACHMENT_ENABLED':'0','TASUN_INSPECTION_OAUTH_DIAGNOSTIC_ENABLED':'0','TASUN_INSPECTION_ATTACHMENT_POLICY':'explicit-page-grant-v1','TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT':'/Tasun-C-QA/施工','TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT':'/Tasun-C-QA/施工','TASUN_INSPECTION_ATTACHMENT_ORIGIN':'https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev','TASUN_MATERIAL_ATTACHMENT_ENABLED':'1','TASUN_H_J_CREATE_ENABLED':'0','TASUN_H_READONLY_ADMIN_USER':'alex','TASUN_ALLOW_BROWSER_SESSION_BRIDGE':'0'}
+          for name,value in expected.items():
+              match=[x for x in bindings if x.get('name')==name]
+              assert len(match)==1 and match[0].get('type')=='plain_text' and match[0].get('text')==value, 'STOP: '+name
+          print('Exact Staging rollback and disabled QA configuration verified.')
+          PY
+
+      - name: Deploy isolated PR215 QA adapter (disabled)
+        if: ${{ github.ref == 'refs/heads/fix/inspection-qa-write-staging-20261217' }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: "tasun-api"
+          command: deploy --config wrangler.staging.toml --keep-vars
+          wranglerVersion: "4"
+
       - name: Deploy using the Staging configuration
-        if: ${{ github.ref != 'refs/heads/fix/inspection-h-readonly-20261217' }}
+        if: ${{ github.ref != 'refs/heads/fix/inspection-h-readonly-20261217' && github.ref != 'refs/heads/fix/inspection-qa-write-staging-20261217' }}
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

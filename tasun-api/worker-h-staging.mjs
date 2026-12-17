@@ -4,6 +4,7 @@ import legacy from './worker_tasun.js';
 import candidate from './h-candidate/worker_tasun.js';
 import {createMaterialQaBindings} from './material-dropbox-staging-bindings.mjs';
 import {handleInspectionOAuthDiagnostic} from './inspection-h-oauth-diagnostic.mjs';
+import {handleInspectionQa} from './inspection-qa-staging.mjs';
 export const H_SHA='e79ce6531f7a15d79057b09e3dafdc64738f1159';
 const host='tasun-worker-staging.wutasun.workers.dev';
 const origin='https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev';
@@ -114,6 +115,9 @@ export function makeHWorker({legacyWorker=legacy,candidateWorker=candidate,makeQ
   if(request.headers.get('Origin')!==origin)return legacyWorker.fetch(request,env,ctx);
   const mapped=hEnv(env);if(!mapped)return result('H_QA_CONFIG_UNCONFIRMED');
   const p=u.pathname;
+  if(p.startsWith('/api/tasun/inspection/attachment/')||(p==='/api/tasun/merge'&&env.TASUN_INSPECTION_ATTACHMENT_ENABLED==='1')){
+   return tagged(await handleInspectionQa({request,env,mapped,readOnlyD1}));
+  }
   if(p.startsWith(prefix)){
    const op=p.slice(prefix.length);
    if(request.method==='OPTIONS')return tagged(await candidateWorker.fetch(request,mapped,ctx));
