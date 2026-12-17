@@ -51,3 +51,23 @@ test('construction grant cannot be inferred from role, material grant, or confli
  const result=await handleInspectionAttachmentCandidate({request:admin.req(),path,env:admin.env,requireFreshSession:admin.requireFreshSession});
  assert.equal(result.status,200);assert.equal(result.body.canCheckFolderDeletion,true);
 });
+
+test('shared OAuth rejects cross-page overlapping or unknown roots before granting attachment capability',async()=>{
+ const h=fixture(),path='/api/tasun/inspection/attachment/capability';
+ const run=env=>handleInspectionAttachmentCandidate({request:h.req(),path,env,requireFreshSession:h.requireFreshSession});
+ for(const patch of [
+  {TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT:'/fixture/material',TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT:'/fixture/material'},
+  {TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT:'/FIXTURE/MATERIAL/child',TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT:'/FIXTURE/MATERIAL/child'},
+  {TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:'/fixture'},
+  {TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT:'/fixture/construction'},
+  {TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:undefined},
+  {TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT:'/fixture/material/../construction'}
+ ]){
+  const before=h.calls.length;
+  assert.equal((await run({...h.env,...patch})).status,503);
+  assert.equal(h.calls.length,before);
+ }
+ assert.ok(createMaterialAttachmentBindings({request:h.req(),env:h.env,requireFreshSession:h.requireFreshSession}));
+ const sibling='/fixture/material-extra';
+ assert.equal((await run({...h.env,TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT:sibling,TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT:sibling})).status,200);
+});

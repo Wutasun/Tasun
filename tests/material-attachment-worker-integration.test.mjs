@@ -34,7 +34,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
   }
  };
  const origin='https://fixture.invalid', api='https://worker.fixture.invalid';
- const root='/fixture/material', adminRoot='/fixture', uid='fixture-row', resourceKey='sxdh-material-inspection-control';
+ const root='/fixture/material/write', adminRoot='/fixture/material', uid='fixture-row', resourceKey='sxdh-material-inspection-control';
  const filename='fictional.pdf', linkUrl='https://www.dropbox.com/scl/fi/fixture/fictional.pdf?rlkey=synthetic';
  const env={DB,AUTH_SECRET:'synthetic-auth-test-only-not-a-deployment-secret',CORS_ALLOW_ORIGINS:origin,TASUN_ALLOW_BROWSER_SESSION_BRIDGE:'1',
  TASUN_MATERIAL_ATTACHMENT_ENABLED:'1',TASUN_MATERIAL_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_MATERIAL_ATTACHMENT_ORIGIN:origin,

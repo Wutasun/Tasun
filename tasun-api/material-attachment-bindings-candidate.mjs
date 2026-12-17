@@ -1,6 +1,6 @@
 // Dormant, environment-neutral candidate. No defaults for production policy,
 // origins, folder roots, file limits or credentials. Never enable by deployment alone.
-import {createMaterialDropboxCandidate} from './material-dropbox-candidate.mjs';
+import {createMaterialDropboxCandidate,disjointDropboxRoots} from './material-dropbox-candidate.mjs';
 import {createMaterialDropboxTokenProvider} from './material-dropbox-oauth-candidate.mjs';
 const materialScope=Object.freeze({resource:'sxdh-material-inspection-control',button:'xidong_material_inspection_control'});
 const inspectionScope=Object.freeze({resource:'sxdh-inspection-control',button:'xidong_inspection_control'});
@@ -98,5 +98,12 @@ export function createInspectionAttachmentAuthority(args={}){
  return createScopedAuthority({...args,env:inspectionAttachmentEnvironment(args.env)},inspectionScope);
 }
 export function createInspectionAttachmentBindings(args={}){
- return createScopedBindings({...args,env:inspectionAttachmentEnvironment(args.env)},inspectionScope);
+ const env=args.env||{};
+ // Both pages share the provider app. Reject missing, malformed, equal or
+ // ancestor/descendant roots across every role pair before granting a service.
+ // Do not change the ordinary row authority or the material service.
+ const construction=[env.TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT,env.TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT];
+ const material=[env.TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT,env.TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT];
+ if(!construction.every(c=>material.every(m=>disjointDropboxRoots(c,m))))return null;
+ return createScopedBindings({...args,env:inspectionAttachmentEnvironment(env)},inspectionScope);
 }
