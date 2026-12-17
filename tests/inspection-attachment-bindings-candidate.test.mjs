@@ -51,3 +51,32 @@ test('construction grant cannot be inferred from role, material grant, or confli
  const result=await handleInspectionAttachmentCandidate({request:admin.req(),path,env:admin.env,requireFreshSession:admin.requireFreshSession});
  assert.equal(result.status,200);assert.equal(result.body.canCheckFolderDeletion,true);
 });
+
+import {handleInspectionOAuthDiagnostic} from '../tasun-api/material-oauth-diagnostic-candidate.mjs';
+test('construction diagnostic is dormant, staging-only, separately granted and never uses material roots',async()=>{
+ const h=fixture('admin');
+ const env={...h.env,TASUN_INSPECTION_ATTACHMENT_ENABLED:'0',TASUN_INSPECTION_OAUTH_DIAGNOSTIC_ENABLED:'1'};
+ const endpoints=[],paths=[];
+ const req=(host='https://tasun-worker-staging.wutasun.workers.dev',body=undefined)=>new Request(host+'/api/tasun/inspection/oauth-diagnostic',{method:'POST',headers:{Origin:origin},body});
+ const fetchImpl=async(url,init)=>{
+  endpoints.push(url);assert.equal(init.method,'POST');assert.equal(init.redirect,'manual');
+  if(url==='https://api.dropboxapi.com/oauth2/token')return Response.json({access_token:'fixture-access',token_type:'bearer',expires_in:3600});
+  const p=JSON.parse(init.body);paths.push(p.path);
+  if(url==='https://api.dropboxapi.com/2/files/get_metadata')return Response.json({'.tag':'folder',path_lower:p.path});
+  assert.equal(url,'https://api.dropboxapi.com/2/files/list_folder');return Response.json({entries:[],has_more:false});
+ };
+ const requireSession=async()=>({ok:true,me:{...h.actor,exp:Date.now()+8*60*60*1000-1000}});
+ const run=(e=env,request=req(),session=requireSession)=>handleInspectionOAuthDiagnostic({request,env:e,requireSession:session,fetchImpl});
+ assert.equal((await run({...env,TASUN_INSPECTION_OAUTH_DIAGNOSTIC_ENABLED:'0'})).status,503);
+ assert.equal((await run({...env,TASUN_INSPECTION_ATTACHMENT_ENABLED:'1'})).status,503);
+ assert.equal((await run(env,req('https://tasun-worker.wutasun.workers.dev'))).status,503);
+ assert.equal((await run(env,req(undefined,'{}'))).status,400);
+ assert.equal((await run(env,req(),h.requireFreshSession)).body.error,'DIAGNOSTIC_FRESH_LOGIN_REQUIRED');
+ h.setGrants({[material]:true});assert.equal((await run()).status,403);
+ assert.equal(endpoints.length,0);
+ h.setGrants({[inspection]:true});
+ const result=await run();assert.equal(result.status,200);
+ assert.equal(result.body.sharingPolicy,'NOT_CHECKED');assert.equal(result.body.readOnly,true);
+ assert.equal(endpoints.length,3);assert.deepEqual(paths,['/fixture/construction','/fixture/construction']);
+ assert.ok(!JSON.stringify(result).includes('fixture'));
+});
