@@ -8,7 +8,9 @@ const button='xidong_material_inspection_control';
 const record=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const own=(x,k)=>record(x)&&Object.hasOwn(x,k);
 const secret=x=>typeof x==='string'&&x.length>0&&x.length<=16384&&x===x.trim()&&!/[\x00-\x1f\x7f]/.test(x);
-export function explicitMaterialPageGrant(matrix,username){
+export function explicitMaterialPageGrant(matrix,username){return explicitDiagnosticPageGrant(matrix,username,button);}
+export function explicitInspectionPageGrant(matrix,username){return explicitDiagnosticPageGrant(matrix,username,'xidong_inspection_control');}
+function explicitDiagnosticPageGrant(matrix,username,button){
  const users=matrix?.users;
  if(!own(users,username)||typeof username!=='string'||!username||username!==username.trim())return false;
  // Do not infer a legacy alias or resolve conflicting identities in this new gate.
@@ -68,4 +70,19 @@ export function createMaterialAttachmentBindings(args={}){
   service=createMaterialDropboxCandidate({roleRoots:{admin:env.TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT,write:env.TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT},allowedExtensions,maxBytes,getToken:createMaterialDropboxTokenProvider({enabled:true,key,appSecret,refresh})});
  }catch{return null;}
  return {...authority,createService:()=>service,maxRequestBytes,maxBinaryBytes:maxBytes};
+}
+
+// Diagnostic-only projection: no construction attachment service or write authority.
+export function inspectionAttachmentEnvironment(env={}){
+ return {
+  DB:env.DB,
+  TASUN_MATERIAL_ATTACHMENT_ENABLED:env.TASUN_INSPECTION_ATTACHMENT_ENABLED,
+  TASUN_MATERIAL_ATTACHMENT_POLICY:env.TASUN_INSPECTION_ATTACHMENT_POLICY,
+  TASUN_MATERIAL_ATTACHMENT_ORIGIN:env.TASUN_INSPECTION_ATTACHMENT_ORIGIN,
+  TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:env.TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT,
+  TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT:env.TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT,
+  TASUN_MATERIAL_DROPBOX_APP_KEY:env.TASUN_MATERIAL_DROPBOX_APP_KEY,
+  TASUN_MATERIAL_DROPBOX_APP_SECRET:env.TASUN_MATERIAL_DROPBOX_APP_SECRET,
+  TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:env.TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN
+ };
 }
