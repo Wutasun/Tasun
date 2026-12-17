@@ -64,6 +64,16 @@ export default {
         return json(result.body,result.status,headers);
       }
 
+      // Independently disabled construction diagnostic; no schema writes.
+      if (path === '/api/tasun/inspection/oauth-diagnostic') {
+        const {handleInspectionOAuthDiagnostic} = await import('./material-oauth-diagnostic-candidate.mjs');
+        const result = await handleInspectionOAuthDiagnostic({request,env,
+          requireSession:()=>requireSession(request,env,{allowAccessHeader:false,allowBrowserSessionBridge:false})});
+        const headers = new Headers(cors);
+        headers.set('Cache-Control','no-store');
+        return json(result.body,result.status,headers);
+      }
+
       // r86：正式同步端點先自動確認 D1 基本表存在，避免 GitHub Pages 前端正常但雲端 read/merge 失敗。
       await ensureSchema(env);
 

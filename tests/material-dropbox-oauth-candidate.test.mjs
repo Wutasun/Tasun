@@ -35,3 +35,49 @@ test('OAuth errors are classified without reflecting provider descriptions or cr
  const transport=create(config,{fetchImpl:async()=>{throw Error('fixture-secret fixture-refresh');}});
  assert.deepEqual(await transport(),{ok:false,error:'DROPBOX_OAUTH_TRANSPORT_FAILED'});
 });
+
+import {handleInspectionOAuthDiagnostic} from '../tasun-api/material-oauth-diagnostic-candidate.mjs';
+import worker from '../tasun-api/worker_tasun.js';
+test('production construction diagnostic is independently dormant and precedes schema writes',async()=>{
+ const url='https://tasun-worker.wutasun.workers.dev/api/tasun/inspection/oauth-diagnostic';
+ const r=await worker.fetch(new Request(url,{method:'POST'}),{DB:{prepare(){throw Error('unexpected DB');}}});
+ assert.equal(r.status,503);assert.equal(r.headers.get('Cache-Control'),'no-store');
+ assert.deepEqual(await r.json(),{ok:false,error:'DIAGNOSTIC_DISABLED'});
+});
+test('construction diagnostic checks fixed disjoint roots, designated fresh admin, exact grant and read-only transport',async()=>{
+ const origin='https://fixture.invalid',url='https://tasun-worker.wutasun.workers.dev/api/tasun/inspection/oauth-diagnostic';
+ const now=Date.now(),ttl=8*60*60*1000;
+ let actor={u:'fixture-admin',r:'admin',exp:now+ttl,source:'cookie'};
+ let grant={xidong_inspection_control:true},calls=[],sqlCalls=0;
+ const env={
+  DB:{prepare(sql){sqlCalls++;assert.equal(sql,'SELECT json FROM tasun_store WHERE id=?');return{bind(id){assert.equal(id,'auth-table:permMatrix');return{all:async()=>({results:[{json:JSON.stringify({users:{'fixture-admin':{'汐東文件管理表.html':grant}}})}]})};}};}},
+  TASUN_INSPECTION_OAUTH_DIAGNOSTIC_ENABLED:'1',TASUN_INSPECTION_OAUTH_DIAGNOSTIC_ADMIN:'fixture-admin',
+  TASUN_INSPECTION_ATTACHMENT_ENABLED:'0',TASUN_INSPECTION_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_INSPECTION_ATTACHMENT_ORIGIN:origin,
+  TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT:'/fixture/construction',TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT:'/fixture/construction/write',
+  TASUN_MATERIAL_ATTACHMENT_ENABLED:'1',TASUN_MATERIAL_OAUTH_DIAGNOSTIC_ENABLED:'0',
+  TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:'/fixture/material',TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT:'/fixture/material/write',
+  TASUN_MATERIAL_DROPBOX_APP_KEY:'fixture-key',TASUN_MATERIAL_DROPBOX_APP_SECRET:'fixture-secret',TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:'fixture-refresh'
+ };
+ const req=(u=url,opts={})=>new Request(u,{method:'POST',headers:{Origin:origin},...opts});
+ const run=(patch={},request=req())=>handleInspectionOAuthDiagnostic({request,env:{...env,...patch},requireSession:async()=>({ok:true,me:actor}),fetchImpl:async(u,init)=>{
+  calls.push(u);assert.equal(init.redirect,'manual');assert.equal(init.method,'POST');
+  if(u==='https://api.dropboxapi.com/oauth2/token')return Response.json({access_token:'fixture-access',token_type:'bearer',expires_in:3600});
+  const body=JSON.parse(init.body);assert.ok(['/fixture/construction','/fixture/construction/write'].includes(body.path));
+  if(u.endsWith('/files/get_metadata'))return Response.json({'.tag':'folder',path_lower:body.path,name:'fixture'});
+  assert.equal(u,'https://api.dropboxapi.com/2/files/list_folder');return Response.json({entries:[],has_more:false});
+ }});
+ for(const patch of [{TASUN_INSPECTION_OAUTH_DIAGNOSTIC_ENABLED:' 1'},{TASUN_INSPECTION_ATTACHMENT_ENABLED:'1'},{TASUN_INSPECTION_OAUTH_DIAGNOSTIC_ADMIN:undefined},{STAGING_PREVIEW_CORS_PROJECT_DOMAIN:'fixture.invalid'}])assert.equal((await run(patch)).status,503);
+ assert.equal((await run({},req('https://tasun-worker-staging.wutasun.workers.dev/api/tasun/inspection/oauth-diagnostic'))).status,503);
+ assert.equal((await run({},req(url+'?path=/other'))).status,400);
+ assert.equal((await run({},req(url,{body:'{}'}))).status,400);
+ assert.equal((await run({},req(url,{headers:{Origin:'https://wrong.invalid'}}))).status,403);
+ assert.equal(sqlCalls,0);
+ actor={...actor,u:'other-admin'};assert.equal((await run()).status,403);actor={...actor,u:'fixture-admin',exp:now+ttl-16*60000};assert.equal((await run()).body.error,'DIAGNOSTIC_FRESH_LOGIN_REQUIRED');
+ actor={...actor,exp:now+ttl,r:'write'};assert.equal((await run()).status,403);actor={...actor,r:'admin',source:'access'};assert.equal((await run()).status,403);actor={...actor,source:'cookie'};
+ grant={xidong_material_inspection_control:true};assert.equal((await run()).status,403);grant={xidong_inspection_control:true};
+ assert.equal((await run({TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:'/fixture'})).body.error,'DIAGNOSTIC_ROOT_CONFIGURATION_INVALID');
+ assert.equal(calls.length,0);
+ const result=await run();assert.deepEqual(result,{status:200,body:{ok:true,configuration:'PASS',tokenExchange:'PASS',directoryRead:'PASS',readOnly:true,sharingPolicy:'NOT_CHECKED'}});
+ assert.deepEqual(calls,['https://api.dropboxapi.com/oauth2/token','https://api.dropboxapi.com/2/files/get_metadata','https://api.dropboxapi.com/2/files/list_folder','https://api.dropboxapi.com/2/files/get_metadata','https://api.dropboxapi.com/2/files/list_folder']);
+ assert.equal(env.TASUN_MATERIAL_ATTACHMENT_ENABLED,'1');
+});
