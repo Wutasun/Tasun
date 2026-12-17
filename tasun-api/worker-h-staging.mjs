@@ -3,6 +3,7 @@
 import legacy from './worker_tasun.js';
 import candidate from './h-candidate/worker_tasun.js';
 import {createMaterialQaBindings} from './material-dropbox-staging-bindings.mjs';
+import {handleInspectionOAuthDiagnostic} from './inspection-h-oauth-diagnostic.mjs';
 export const H_SHA='e79ce6531f7a15d79057b09e3dafdc64738f1159';
 const host='tasun-worker-staging.wutasun.workers.dev';
 const origin='https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev';
@@ -85,6 +86,31 @@ export function makeHWorker({legacyWorker=legacy,candidateWorker=candidate,makeQ
  return {async fetch(request,env,ctx){
   const u=new URL(request.url);
   if(u.protocol!=='https:'||u.hostname!==host||u.port)return result('H_STAGING_TARGET_REQUIRED',403);
+  // Intercept this exact diagnostic path before the legacy fallback. Never send
+  // construction diagnostics to a different Worker or origin.
+  if(u.pathname==='/api/tasun/inspection/oauth-diagnostic'){
+   if(request.headers.get('Origin')!==origin||env.TASUN_INSPECTION_ATTACHMENT_ORIGIN!==origin)return result('FORBIDDEN',403);
+   const mapped=hEnv(env);
+   if(!mapped||mapped.TASUN_H_J_CREATE_ENABLED!=='0')return result('H_QA_CONFIG_UNCONFIRMED');
+   if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Methods':'POST,OPTIONS','Access-Control-Allow-Headers':'authorization,content-type','Cache-Control':'no-store'}});
+   const overlap=(a,b)=>typeof a==='string'&&typeof b==='string'&&(a.toLowerCase()===b.toLowerCase()||a.toLowerCase().startsWith(b.toLowerCase()+'/')||b.toLowerCase().startsWith(a.toLowerCase()+'/'));
+   if(overlap(mapped.TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT,root)||overlap(mapped.TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT,root))return result('INSPECTION_ROOT_OVERLAP',403);
+   try{
+    const diagnostic=await handleInspectionOAuthDiagnostic({request,env:mapped,requireSession:async()=>{
+     // Reuse the existing H signed-session verifier, with ONLY bearer/cookie.
+     const headers=new Headers({Origin:origin});
+     const bearer=request.headers.get('Authorization');if(bearer)headers.set('Authorization',bearer);
+     const cookie=(request.headers.get('Cookie')||'').split(';').map(s=>s.trim()).find(s=>s.startsWith('tasun_session_v4='));
+     if(cookie)headers.set('Cookie',cookie);
+     const response=await candidateWorker.fetch(new Request(u.origin+'/api/tasun/me',{headers}),mapped,ctx);
+     const me=await response.json();
+     if(!response.ok||me.ok!==true)return {ok:false};
+     if(me.user!==reviewedAdmin(mapped)||me.role!=='admin')return {ok:true,me:{u:me.user,r:'read',exp:me.exp}};
+     return {ok:true,me:{u:me.user,r:me.role,exp:me.exp}};
+    }});
+    return tagged(new Response(JSON.stringify(diagnostic.body),{status:diagnostic.status,headers:{'Content-Type':'application/json','Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true'}}));
+   }catch{return result('DIAGNOSTIC_UNAVAILABLE');}
+  }
   if(request.headers.get('Origin')!==origin)return legacyWorker.fetch(request,env,ctx);
   const mapped=hEnv(env);if(!mapped)return result('H_QA_CONFIG_UNCONFIRMED');
   const p=u.pathname;

@@ -140,6 +140,32 @@ test('H actual signed login and exact candidate capability/folder reads preserve
  assert.equal(provider.length,beforeK);
  assert.equal((await jCall('folders',{uid,path:jParent},admin,200,kEnv)).path,jParent);
  assert.equal((await jCall('folders',{uid,path:jParent},write,200,kEnv)).path,jParent);
+ // Inspection-only diagnostic on the actual signed H Worker. Existing material
+ // grants alone never authorize it, and no write endpoint can be reached.
+ const diag='/api/tasun/inspection/oauth-diagnostic';
+ const diagEnv={...kEnv,TASUN_INSPECTION_OAUTH_DIAGNOSTIC_ENABLED:'1',TASUN_INSPECTION_ATTACHMENT_ENABLED:'0',TASUN_INSPECTION_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_INSPECTION_ATTACHMENT_ORIGIN:origin,TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT:'/fixture-construction',TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT:'/fixture-construction'};
+ const diagnose=async(e=diagEnv,token=admin,o=origin,body=undefined)=>{
+  const headers={Origin:o,...(token?{Authorization:'Bearer '+token}:{})};
+  return h.fetch(new Request(host+diag,{method:'POST',headers,body}),e);
+ };
+ const beforeDiagnostic=provider.length;
+ assert.equal((await diagnose({...diagEnv,TASUN_INSPECTION_OAUTH_DIAGNOSTIC_ENABLED:'0'})).status,503);
+ assert.equal((await diagnose({...diagEnv,TASUN_INSPECTION_ATTACHMENT_ENABLED:'1'})).status,503);
+ assert.equal((await diagnose(diagEnv,otherAdmin)).status,403);
+ assert.equal((await diagnose(diagEnv,write)).status,403);
+ assert.equal((await diagnose(diagEnv,null)).status,401);
+ assert.equal((await diagnose(diagEnv,admin,'https://other.example')).status,403);
+ assert.equal((await diagnose(diagEnv,admin,origin,'{}')).status,400);
+ assert.equal((await diagnose()).status,403);
+ assert.equal(provider.length,beforeDiagnostic);
+ grants.users['fixture-admin']['汐東文件管理表.html'].xidong_inspection_control=true;
+ db.prepare('UPDATE tasun_store SET json=? WHERE id=?').run(JSON.stringify(grants),'auth-table:permMatrix');
+ const diagnostic=await diagnose();assert.equal(diagnostic.status,200);
+ const diagnosticBody=await diagnostic.json();assert.equal(diagnosticBody.directoryRead,'PASS');assert.equal(diagnosticBody.sharingPolicy,'NOT_CHECKED');
+ assert.deepEqual(provider.slice(beforeDiagnostic),['/oauth2/token','/2/files/get_metadata','/2/files/list_folder']);
+ assert.ok(!JSON.stringify(diagnosticBody).includes('fixture-construction'));
+ delete grants.users['fixture-admin']['汐東文件管理表.html'].xidong_inspection_control;
+ db.prepare('UPDATE tasun_store SET json=? WHERE id=?').run(JSON.stringify(grants),'auth-table:permMatrix');
  const beforeJ=provider.length;
  for(const [body,token] of [[adminBody,write],[writeBody,admin],[{...adminBody,path:root},admin],[{...adminBody,path:'/outside'},admin],[{...adminBody,path:jParent+'/nested'},admin],[{...adminBody,name:'arbitrary'},admin],[{...adminBody,name:'../x'},admin]])assert.equal((await jCall('create-folder',body,token,403)).error,'J_TEST_FOLDER_ONLY');
  assert.equal((await jCall('create-folder',adminBody,otherAdmin,403)).error,'H_QA_ACTOR_DENIED');

@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
           case "$GITHUB_REF" in
-            refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203|refs/heads/fix/material-dropbox-staging-integration-20261213|refs/heads/fix/material-dropbox-h-readonly-20261214) ;;
+            refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203|refs/heads/fix/material-dropbox-staging-integration-20261213|refs/heads/fix/material-dropbox-h-readonly-20261214|refs/heads/fix/inspection-h-readonly-20261217) ;;
             *) echo "::error::Selected branch is not authorized for Staging deployment."; exit 1 ;;
           esac
           if [[ "$CONFIRM_STAGING" != "true" ]]; then
@@ -63,7 +63,7 @@ jobs:
           fi
 
       - name: Verify reviewed QA scope and enforce runtime D1 gate
-        if: ${{ github.ref == 'refs/heads/fix/material-dropbox-staging-integration-20261213' || github.ref == 'refs/heads/fix/material-dropbox-h-readonly-20261214' }}
+        if: ${{ github.ref == 'refs/heads/fix/material-dropbox-staging-integration-20261213' || github.ref == 'refs/heads/fix/material-dropbox-h-readonly-20261214' || github.ref == 'refs/heads/fix/inspection-h-readonly-20261217' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -88,7 +88,7 @@ jobs:
           node --test tests/material-dropbox-staging-bindings.test.mjs tests/material-attachment-route-candidate.test.mjs tests/material-attachment-merge-candidate.test.mjs
 
       - name: Verify exact H candidate and read-only adapter
-        if: ${{ github.ref == 'refs/heads/fix/material-dropbox-h-readonly-20261214' }}
+        if: ${{ github.ref == 'refs/heads/fix/material-dropbox-h-readonly-20261214' || github.ref == 'refs/heads/fix/inspection-h-readonly-20261217' }}
         run: |
           grep -Fxq 'main = "worker-h-staging.mjs"' tasun-api/wrangler.staging.toml
           python3 - <<'PY'
@@ -103,7 +103,34 @@ jobs:
           PY
           node --test tests/material-h-staging-readonly.test.mjs
 
+      - name: Verify exact live rollback baseline and unchanged H configuration
+        if: ${{ github.ref == 'refs/heads/fix/inspection-h-readonly-20261217' }}
+        shell: bash
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tasun-api/wrangler.staging.toml)" = "68b01663db65e504e959c3c12e079795c25ead1c"
+          test -n "$CF_TOKEN"
+          test -n "$CF_ACCOUNT"
+          curl --fail --silent --show-error --max-time 20 \
+            -H "Authorization: Bearer $CF_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/workers/scripts/tasun-worker-staging/deployments" |
+            python3 -c 'import json,sys; r=json.load(sys.stdin); v=r["result"]["deployments"][0]["versions"]; assert r["success"] and len(v)==1 and v[0]["percentage"]==100 and v[0]["version_id"]=="e2450ec9-ef5e-49b9-83d1-2d5255268470"; print("Exact active H version and rollback baseline verified.")'
+
+      - name: Deploy construction diagnostic on the preserved H configuration
+        if: ${{ github.ref == 'refs/heads/fix/inspection-h-readonly-20261217' }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: "tasun-api"
+          command: deploy --config wrangler.staging.toml --keep-vars
+          wranglerVersion: "4"
+
       - name: Deploy using the Staging configuration
+        if: ${{ github.ref != 'refs/heads/fix/inspection-h-readonly-20261217' }}
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
