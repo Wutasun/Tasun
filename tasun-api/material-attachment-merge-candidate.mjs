@@ -82,7 +82,19 @@ function storedAttachmentRecord(raw){
   return {...data,deleted:!!raw.deleted};
  }catch{deny('ATTACHMENT_SNAPSHOT_INVALID',503);}
 }
-async function writeCandidateBatch({db,snapshot,rows,authority,itemNumbers=false}={},ordinary,legacyAttachment=false){
+// Construction uses the same compare-and-write transaction, but a fixed,
+// server-selected resource and its own explicit grant. Never accept a client scope.
+export async function writeInspectionAttachmentCandidateBatch(args={}){
+ const {explicitInspectionPageGrant}=await import('./material-attachment-bindings-candidate.mjs');
+ let granted=false;
+ try{granted=explicitInspectionPageGrant(JSON.parse(args.authority.matrixJson),args.authority.username);}catch{}
+ if(!granted)deny('ATTACHMENT_FORBIDDEN',403);
+ return writeCandidateBatch(args,false,false,'sxdh-inspection-control');
+}
+export async function writeInspectionOrdinaryCandidateBatch(args={}){
+ return writeCandidateBatch(args,true,false,'sxdh-inspection-control');
+}
+async function writeCandidateBatch({db,snapshot,rows,authority,itemNumbers=false}={},ordinary,legacyAttachment=false,resource='sxdh-material-inspection-control'){
  if(!db||typeof db.batch!=='function'||!(snapshot instanceof Map)||!Array.isArray(rows))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
  if(!authority||typeof authority.username!=='string'||!authority.username||authority.username!==authority.username.trim()||!['admin','write'].includes(authority.role)||!Number.isFinite(authority.expiresAt)||authority.expiresAt<=Date.now()||(!ordinary&&(typeof authority.matrixJson!=='string'||!authority.matrixJson))||(ordinary&&typeof authority.access!=='boolean'))deny('ATTACHMENT_FORBIDDEN',403);
  // The same D1 transaction checks the original page grant, unique active user,
@@ -102,7 +114,7 @@ async function writeCandidateBatch({db,snapshot,rows,authority,itemNumbers=false
  const authorityCondition=conditions.join(' AND ');
  const statements=[],seen=new Set();
  for(const row of rows){
-  if(!row||row.resourceKey!=='sxdh-material-inspection-control'||typeof row.uid!=='string'||!row.uid||seen.has(row.uid)||typeof row.data!=='string'||!Number.isFinite(row.updatedAt)||!Number.isFinite(row.rev)||![0,1].includes(row.deleted))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
+  if(!row||row.resourceKey!==resource||typeof row.uid!=='string'||!row.uid||seen.has(row.uid)||typeof row.data!=='string'||!Number.isFinite(row.updatedAt)||!Number.isFinite(row.rev)||![0,1].includes(row.deleted))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
   seen.add(row.uid);
   const old=snapshot.get(row.uid);
   if(snapshot.has(row.uid)&&(!old||old.resourceKey!==row.resourceKey||old.uid!==row.uid))deny('ATTACHMENT_SNAPSHOT_INVALID',503);
