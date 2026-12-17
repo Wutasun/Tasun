@@ -73,6 +73,43 @@ jobs:
               'origin': ('TASUN_INSPECTION_ATTACHMENT_ORIGIN', 'https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev'),
               'material_enabled': ('TASUN_MATERIAL_ATTACHMENT_ENABLED', '1'),
           }
+          def flag_shape(found):
+              # Only classify the known non-secret flag. Never print raw values,
+              # unknown binding types, arbitrary characters, or other bindings.
+              if len(found) != 1:
+                  return {'shape': 'MISSING_OR_DUPLICATE'}
+              b = found[0]
+              kind = b.get('type')
+              if kind == 'json':
+                  x = b.get('json')
+                  if type(x) is int and x in (0, 1):
+                      return {'shape': 'JSON_INTEGER_' + str(x)}
+                  if type(x) is bool:
+                      return {'shape': 'JSON_BOOLEAN'}
+                  if isinstance(x, str) and x in ('0', '1'):
+                      return {'shape': 'JSON_STRING_' + x}
+                  return {'shape': 'JSON_OTHER_OR_UNAVAILABLE'}
+              if kind != 'plain_text':
+                  return {'shape': 'NOT_PLAIN_TEXT_OR_JSON'}
+              x = b.get('text')
+              if not isinstance(x, str):
+                  return {'shape': 'PLAIN_TEXT_VALUE_UNAVAILABLE'}
+              if x in ('0', '1'):
+                  return {'shape': 'EXACT_ASCII_' + x}
+              if not x:
+                  return {'shape': 'EMPTY'}
+              if x.strip() in ('0', '1'):
+                  return {'shape': 'SURROUNDING_WHITESPACE_' + x.strip()}
+              import unicodedata
+              y = unicodedata.normalize('NFKC', x).strip()
+              if y in ('0', '1'):
+                  return {'shape': 'UNICODE_NORMALIZATION_' + y}
+              y = ''.join(c for c in x if unicodedata.category(c) != 'Cf').strip()
+              if y in ('0', '1'):
+                  return {'shape': 'INVISIBLE_FORMAT_CHARACTER_' + y}
+              if x.strip() in ('"0"', '"1"', "'0'", "'1'"):
+                  return {'shape': 'QUOTED_DIGIT'}
+              return {'shape': 'OTHER_TEXT'}
           def audit(vid, label):
               obj = get('/versions/' + vid)
               if not isinstance(obj, dict) or obj.get('id') != vid:
@@ -87,10 +124,31 @@ jobs:
                   checks[key] = {'exists_once': len(found) == 1, 'exact_match': len(found) == 1 and found[0].get('type') == 'plain_text' and found[0].get('text') == value}
                   if key == 'diagnostic_enabled':
                       checks[key]['disabled_exact'] = len(found) == 1 and found[0].get('type') == 'plain_text' and found[0].get('text') == '0'
+                      checks[key].update(flag_shape(found))
               print(json.dumps({'label': label, 'version': vid, 'checks': checks}, ensure_ascii=True))
           print(json.dumps({'active_versions': [{'id': v['version_id'], 'percentage': v.get('percentage') if isinstance(v.get('percentage'), (int,float)) else None} for v in active]}))
-          audit(target, 'historical_7369e3af')
+          seen = set()
           for v in active:
-              audit(v['version_id'], 'active_now')
-          print('READ_ONLY_AUDIT_COMPLETE')
+              vid = v['version_id']
+              audit(vid, 'active_now')
+              seen.add(vid)
+          if target not in seen:
+              audit(target, 'historical_7369e3af')
+              seen.add(target)
+          # Include only a bounded set of recent versions, ordered by API creation
+          # time when available, to distinguish an attempted correction from a
+          # later safe shutdown. No code downloads or other API operations.
+          recent = [x for x in listing['items'] if isinstance(x, dict) and valid_id(x.get('id'))]
+          recent.sort(key=lambda x: x.get('metadata', {}).get('created_on', '') if isinstance(x.get('metadata'), dict) else '', reverse=True)
+          count = 0
+          for x in recent:
+              vid = x['id']
+              if vid in seen:
+                  continue
+              audit(vid, 'recent_history')
+              seen.add(vid)
+              count += 1
+              if count >= 4:
+                  break
+          print('READ_ONLY_FLAG_CLASSIFICATION_COMPLETE')
           PY
