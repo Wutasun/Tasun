@@ -15,7 +15,7 @@ const own=(x,k)=>Object.hasOwn(x,k);
 const fail=(status,error)=>new Response(JSON.stringify({ok:false,error}),{status,headers:{'Content-Type':'application/json','Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true','Cache-Control':'no-store'}});
 const sameKeys=(v,keys)=>record(v)&&Object.keys(v).length===keys.length&&keys.every(k=>own(v,k));
 function qaData(d){return record(d)&&d.uid===QA_UID&&d.pk===QA_UID&&d['抽查紀錄表編號']===marker&&d['抽查項目']===subject&&typeof d['附件']==='string'&&!d.deleted&&!d.pendingDelete&&!d.deletedAt;}
-export function qaWriteD1(db,readOnlyD1){
+export function qaWriteD1(db,readOnlyD1,{prior,matrixJson}={}){
  const ro=readOnlyD1(db),writes=new WeakMap();
  return {
   prepare(sql){
@@ -29,9 +29,15 @@ export function qaWriteD1(db,readOnlyD1){
     // Add an atomic uniqueness check for the synthetic row's item number.
     const guard='THEN ? ELSE NULL END,?,?,?,?,?)';
     if(q.split(guard).length!==2)throw Error('QA_D1_DENIED');
-    const guarded=q.replace(guard,"AND NOT EXISTS (SELECT 1 FROM tasun_rows WHERE resourceKey=? AND uid<>? AND deleted=0 AND CAST(json_extract(data,'$.\"項次\"') AS INTEGER)=?) "+guard);
+    if(typeof matrixJson!=='string'||!matrixJson)throw Error('QA_D1_DENIED');
+    // Check the exact pre-request row and permission snapshot at commit time.
+    const rowGuard=prior
+     ? "EXISTS (SELECT 1 FROM tasun_rows WHERE resourceKey=? AND uid=? AND data IS ? AND updatedAt IS ? AND rev IS ? AND deleted=0) AND NOT EXISTS (SELECT 1 FROM tasun_rows WHERE uid=? AND resourceKey<>?)"
+     : "NOT EXISTS (SELECT 1 FROM tasun_rows WHERE uid=?)";
+    const rowParams=prior?[resource,QA_UID,prior.data,prior.updatedAt,prior.rev,QA_UID,resource]:[QA_UID];
+    const guarded=q.replace(guard,"AND ("+rowGuard+") AND EXISTS (SELECT 1 FROM tasun_store WHERE id='auth-table:permMatrix' AND json IS ?) AND NOT EXISTS (SELECT 1 FROM tasun_rows WHERE resourceKey=? AND uid<>? AND deleted=0 AND CAST(json_extract(data,'$.\"項次\"') AS INTEGER)=?) "+guard);
     const statement={};
-    writes.set(statement,db.prepare(guarded).bind(...args.slice(0,-6),resource,QA_UID,Number(d['項次']),...args.slice(-6)));
+    writes.set(statement,db.prepare(guarded).bind(...args.slice(0,-6),...rowParams,matrixJson,resource,QA_UID,Number(d['項次']),...args.slice(-6)));
     return statement;
    }};
   },
@@ -108,7 +114,7 @@ export async function handleInspectionQa({request,env,mapped,readOnlyD1,worker=c
    if(op==='verify'&&(!sameKeys(b,['uid','folder','name','url'])||typeof b.url!=='string'||!b.url))return fail(403,'QA_BODY_DENIED');
   }
   const next=new Request(request.url,{method:'POST',headers,body:JSON.stringify(body)});
-  const response=await worker.fetch(next,isMerge?{...safe,DB:qaWriteD1(env.DB,readOnlyD1)}:safe);
+  const response=await worker.fetch(next,isMerge?{...safe,DB:qaWriteD1(env.DB,readOnlyD1,{prior:old,matrixJson:matrix.results[0].json})}:safe);
   if(!isMerge)return response;
   const out=await response.json();
   // Return only the synthetic row, not the other construction records.

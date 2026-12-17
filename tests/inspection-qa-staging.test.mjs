@@ -36,11 +36,25 @@ test('seed only normal merge with server fixed fields, filter unrelated rows',as
 });
 test('D1 boundary rejects DDL, wrong UID and mixed write batch',async()=>{
  const db={prepare(sql){return {bind(...args){return {sql,args}}}},batch:async s=>s};
- const guarded=qaWriteD1(db,readOnlyD1);
+ const guarded=qaWriteD1(db,readOnlyD1,{matrixJson:'{}'});
  assert.throws(()=>guarded.prepare('DELETE FROM tasun_rows'));
  const sql='INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(CASE WHEN (1=1) THEN ? ELSE NULL END,?,?,?,?,?) ON CONFLICT(resourceKey,uid) DO UPDATE SET deleted=excluded.deleted';
  assert.throws(()=>guarded.prepare(sql).bind('sxdh-inspection-control','other',JSON.stringify(row),1,1,0));
  const stmt=guarded.prepare(sql).bind('sxdh-inspection-control',QA_UID,JSON.stringify(row),1,1,0);
  await assert.rejects(()=>guarded.batch([stmt,stmt]));
- const [raw]=await guarded.batch([stmt]);assert.match(raw.sql,/NOT EXISTS/);assert.deepEqual(raw.args.slice(-6),['sxdh-inspection-control',QA_UID,JSON.stringify(row),1,1,0]);
+ const [raw]=await guarded.batch([stmt]);assert.match(raw.sql,/NOT EXISTS \(SELECT 1 FROM tasun_rows WHERE uid=\?\)/);assert.match(raw.sql,/auth-table:permMatrix/);assert.deepEqual(raw.args.slice(-6),['sxdh-inspection-control',QA_UID,JSON.stringify(row),1,1,0]);
+});
+
+test('existing test row uses exact prior snapshot at D1 commit',async()=>{
+ const db={prepare(sql){return {bind(...args){return {sql,args}}}},batch:async s=>s};
+ const prior={data:JSON.stringify(row),updatedAt:123,rev:124};
+ const guarded=qaWriteD1(db,readOnlyD1,{prior,matrixJson:'matrix-snapshot'});
+ const sql='INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(CASE WHEN (1=1) THEN ? ELSE NULL END,?,?,?,?,?) ON CONFLICT(resourceKey,uid) DO UPDATE SET deleted=excluded.deleted';
+ const stmt=guarded.prepare(sql).bind('sxdh-inspection-control',QA_UID,JSON.stringify(row),125,125,0);
+ const [raw]=await guarded.batch([stmt]);
+ assert.match(raw.sql,/data IS \? AND updatedAt IS \? AND rev IS \?/);
+ assert.ok(raw.args.includes('matrix-snapshot'));
+ assert.ok(raw.args.includes(prior.data));
+ assert.ok(raw.args.includes(123));
+ assert.ok(raw.args.includes(124));
 });
