@@ -52,22 +52,6 @@ jobs:
           "$RUNNER_TEMP/tasun-e-browser/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/tasun-e-browser/node_modules" node tests/e-direct-open-login-loop.playwright.cjs
 
-      - name: Require exact Plan B CI and disabled Worker
-        if: ${{ github.ref == 'refs/heads/fix/inspection-ui-qa-staging-20261218' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA" --jq '[.workflow_runs[] | select(.name=="PR215 Plan B isolated UI adapter checks" and .conclusion=="success" and .event=="push")] | length' | grep -Eq '^[1-9][0-9]*$'
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA" --jq '[.workflow_runs[] | select(.name=="Deploy Tasun Worker to Staging" and .conclusion=="success" and .event=="workflow_dispatch")] | length' | grep -Eq '^[1-9][0-9]*$'
-          headers="$(mktemp)"
-          body="$(mktemp)"
-          status="$(curl --silent --show-error --max-time 20 -D "$headers" -o "$body" -w '%{http_code}' -H 'Origin: https://tasun-inspection-ui-qa.tasun-g3-pr104-preview.pages.dev' -H 'Content-Type: application/json' -d '{}' 'https://tasun-worker-staging.wutasun.workers.dev/api/tasun/inspection/attachment/capability')"
-          test "$status" = "503"
-          grep -iq '^x-tasun-inspection-ui-qa: plan-b-20261218' "$headers"
-          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["error"]=="INSPECTION_QA_DISABLED"' "$body"
-
       - name: Verify deployment scope
         shell: bash
         run: |
@@ -164,6 +148,19 @@ jobs:
               raise SystemExit("Staging Pages project or production branch verification failed")
           print("Verified dedicated Staging Pages project and non-production preview branch.")
           PY
+
+      - name: Plan B controlled Pages gate - exact CI and live disabled Worker
+        if: ${{ github.ref == 'refs/heads/fix/inspection-ui-qa-staging-20261218' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA" --jq '[.workflow_runs[] | select(.name=="PR215 Plan B isolated UI adapter checks" and .conclusion=="success" and .event=="push")] | length' | grep -Eq '^[1-9][0-9]*$'
+          git fetch --no-tags --depth=1 origin a8e9a54abb02b07454c5e4a11e7125688d3fa944
+          python3 tasun-api/verify-inspection-ui-pages-gate.py
 
       - name: Deploy only the Staging preview branch
         shell: bash
