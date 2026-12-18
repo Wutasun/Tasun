@@ -14,7 +14,7 @@ function validPath(s){
    s.slice(1).split('/').every(p=>p && p!=='.' && p!=='..' && p===p.trim() && p===p.normalize('NFC'));
 }
 function within(path,root){return lower(path)===lower(root)||lower(path).startsWith(lower(root)+'/');}
-// Validate cross-page root isolation before a construction diagnostic.
+// Shared provider credentials require disjoint page roots, including both role scopes.
 export function disjointDropboxRoots(first,second){
  return validPath(first)&&validPath(second)&&!within(first,second)&&!within(second,first);
 }

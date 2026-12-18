@@ -38,11 +38,11 @@ test('only administrators see and submit the item number editor', () => {
   assert.match(script, /if\(isAdmin\(\) && state\.formMode==="edit"\)\{ var itemNumber=qs\("#f項次"\)/);
   assert.match(script, /if\(state\.formMode==="edit" && isAdmin\(\) && Object\.prototype\.hasOwnProperty\.call\(data,"項次"\)\)/);
   assert.match(script, /state\.formMode=row \? "edit" : "add"; state\.formUid=row \? row\.uid : "";\s*buildForm\(\)/);
-  assert.match(worker, /resourceKey === INSPECTION_RESOURCE_KEY[\s\S]{0,140}prepareInspectionRowsForMerge\(env, incomingRows, me\.r, now\)/);
+  assert.match(worker, /resourceKey === INSPECTION_RESOURCE_KEY[\s\S]{0,4000}prepareInspectionRowsForMerge\(env, incomingRows, me\.r, now, inspectionGuard\)/);
 });
 
 test('Worker preserves existing numbers for write users, allocates new numbers, and permits unique admin edits', async () => {
-  const helper = worker.match(/async function prepareInspectionRowsForMerge\(env, incomingRows, role, now = Date\.now\(\)\) \{[\s\S]*?\n\}/)?.[0];
+  const helper = worker.match(/async function prepareInspectionRowsForMerge\(env, incomingRows, role, now = Date\.now\(\), inspectionGuard=null\) \{[\s\S]*?\n\}/)?.[0];
   assert.ok(helper, 'inspection merge guard exists');
   const prepare = new Function('INSPECTION_RESOURCE_KEY', 'hydrateRow', 'materialVersionWins', 'norm', `return ${helper};`)(
     'sxdh-inspection-control',

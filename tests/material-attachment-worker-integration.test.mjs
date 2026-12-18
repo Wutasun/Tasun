@@ -34,7 +34,7 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
   }
  };
  const origin='https://fixture.invalid', api='https://worker.fixture.invalid';
- const root='/fixture/material', adminRoot='/fixture', uid='fixture-row', resourceKey='sxdh-material-inspection-control';
+ const root='/fixture/material/write', adminRoot='/fixture/material', uid='fixture-row', resourceKey='sxdh-material-inspection-control';
  const filename='fictional.pdf', linkUrl='https://www.dropbox.com/scl/fi/fixture/fictional.pdf?rlkey=synthetic';
  const env={DB,AUTH_SECRET:'synthetic-auth-test-only-not-a-deployment-secret',CORS_ALLOW_ORIGINS:origin,TASUN_ALLOW_BROWSER_SESSION_BRIDGE:'1',
  TASUN_MATERIAL_ATTACHMENT_ENABLED:'1',TASUN_MATERIAL_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_MATERIAL_ATTACHMENT_ORIGIN:origin,
@@ -287,4 +287,108 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  await itemMerge({...beforeOff,'項次':1,updatedAt:beforeOff.updatedAt+1,rev:beforeOff.rev+1},admin,{uid,updatedAt:beforeOff.updatedAt,rev:beforeOff.rev,previousItemNumber:beforeOff['項次']});
  assert.equal((await readRows(admin)).find(r=>r.uid===uid)['項次'],1);
  assert.deepEqual(sqlite.prepare('SELECT * FROM tasun_rows WHERE resourceKey=? AND uid=?').get(resourceKey,newUid),history);
+ // Construction scope: isolated row, existing grant and signed session only.
+ const inspectionKey='sxdh-inspection-control',inspectionUid='construction-only',inspectionPrefix='/api/tasun/inspection/attachment/';
+ const inspectionRead=async token=>call('/api/tasun/read',{resourceKey:inspectionKey},token);
+ const inspectionMerge=(rows,token,status=200,attachmentBase)=>call('/api/tasun/merge',{resourceKey:inspectionKey,payload:{rows,...(attachmentBase?{attachmentBase}:{})}},token,status);
+ const constructionLegacy='https://www.dropbox.com/scl/fi/synthetic/construction.pdf';
+ sqlite.prepare('INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(?,?,?,?,?,0)').run(inspectionKey,inspectionUid,JSON.stringify({uid:inspectionUid,'項次':1,'附件':constructionLegacy,'抽查項目':'construction'}),100,100);
+ assert.equal((await inspectionRead(admin)).inspectionAttachmentEnabled,false);
+ await call(inspectionPrefix+'capability',{uid:inspectionUid},admin,503);
+ Object.assign(env,{TASUN_INSPECTION_ATTACHMENT_ENABLED:'1',TASUN_INSPECTION_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_INSPECTION_ATTACHMENT_ORIGIN:origin,TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT:'/fixture/construction',TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT:'/fixture/construction',TASUN_INSPECTION_ATTACHMENT_MAX_BYTES:'65536',TASUN_INSPECTION_ATTACHMENT_MAX_REQUEST_BYTES:'100000',TASUN_INSPECTION_ATTACHMENT_EXTENSIONS:'pdf',TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:'fixture-refresh'});
+ for(const name of ['admin-fixture','write-fixture','read-fixture'])grants.users[name]['汐東文件管理表.html'].xidong_inspection_control=true;
+ sqlite.prepare('UPDATE tasun_store SET json=? WHERE id=?').run(JSON.stringify(grants),'auth-table:permMatrix');
+ assert.equal((await inspectionRead(admin)).inspectionAttachmentEnabled,true);
+ await call(inspectionPrefix+'capability',{uid:inspectionUid},admin);
+ await call(inspectionPrefix+'capability',{uid:inspectionUid},write);
+ await call(inspectionPrefix+'capability',{uid:inspectionUid},read,403);
+ await call(inspectionPrefix+'capability',{uid:inspectionUid},denied,403);
+ await call(inspectionPrefix+'capability',{uid},admin,403);
+ const original=(await inspectionRead(admin)).rows[0];
+ const changed={...original,'附件':'',updatedAt:101,rev:101};
+ const constructionBase={uid:inspectionUid,updatedAt:100,rev:100,previousAttachment:constructionLegacy,nextAttachment:''};
+ await inspectionMerge([changed],admin,409);
+ await inspectionMerge([changed],denied,403,constructionBase);
+ await inspectionMerge([changed],read,403,constructionBase);
+ await inspectionMerge([changed],admin,200,constructionBase);
+ assert.equal((await inspectionRead(admin)).rows[0]['附件'],'');
+ await inspectionMerge([changed],admin,409,constructionBase);
+ const constructionCurrent=(await inspectionRead(admin)).rows[0];
+ await inspectionMerge([{...constructionCurrent,'抽查項目':'ordinary construction edit',updatedAt:constructionCurrent.updatedAt+1,rev:constructionCurrent.rev+1}],denied);
+ const ordinaryConstruction=(await inspectionRead(admin)).rows[0];assert.equal(ordinaryConstruction['抽查項目'],'ordinary construction edit');
+ assert.equal((await readRows(admin)).find(r=>r.uid===uid)['附件'],linkUrl);
+ env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD='1';
+ await call(inspectionPrefix+'capability',{uid:inspectionUid},admin,503);
+ await inspectionMerge([{...ordinaryConstruction,'抽查項目':'blocked',updatedAt:ordinaryConstruction.updatedAt+1,rev:ordinaryConstruction.rev+1}],admin,503);
+ assert.equal((await inspectionRead(admin)).rows[0]['抽查項目'],'ordinary construction edit');
+ assert.equal((await inspectionRead(admin)).inspectionAttachmentWriteHold,true);
+ assert.equal(calls.length,priorCalls);
+
+ // Positive construction upload, independent readback, and cross-root denial.
+ // Keep the existing material row untouched; all provider calls are synthetic.
+ delete env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD;
+ const constructionRoot='/fixture/construction',child=constructionRoot+'/qa';
+ const constructionName='inspection-fixture.pdf';
+ const constructionFile={'.tag':'file',id:'id:construction-file',path_lower:child+'/'+constructionName,name:constructionName,size:2};
+ const constructionUrl='https://www.dropbox.com/scl/fi/construction-fixture/inspection-fixture.pdf?rlkey=synthetic';
+ const constructionLink={...constructionFile,url:constructionUrl,link_permissions:{effective_audience:{'.tag':'no_one'},resolved_visibility:{'.tag':'no_one'}}};
+ const providerCalls=[];let madeChild=false,uploadedConstruction=false,sharedConstruction=false;
+ globalThis.fetch=async(input,init)=>{
+  const u=new URL(input);providerCalls.push(u.pathname);assert.equal(init.redirect,'manual');
+  if(u.href==='https://api.dropboxapi.com/oauth2/token'){
+   const params=new URLSearchParams(init.body);assert.equal(params.get('refresh_token'),'fixture-refresh');
+   return Response.json({access_token:'fixture-access',token_type:'bearer',expires_in:3600});
+  }
+  assert.equal(init.headers.Authorization,'Bearer fixture-access');
+  if(u.href==='https://content.dropboxapi.com/2/files/upload'){
+   assert.deepEqual(JSON.parse(init.headers['Dropbox-API-Arg']),{path:constructionFile.path_lower,mode:'add',autorename:false,mute:true,strict_conflict:true});
+   if(uploadedConstruction)return Response.json({error:{'.tag':'path',path:{'.tag':'conflict'}}},{status:409});
+   assert.deepEqual([...init.body],[67,68]);uploadedConstruction=true;return Response.json(constructionFile);
+  }
+  assert.equal(u.origin,'https://api.dropboxapi.com');
+  const body=JSON.parse(init.body);
+  switch(u.pathname){
+   case '/2/files/get_metadata':
+    if(body.path===constructionRoot||body.path===child&&madeChild)return Response.json(folder(body.path));
+    assert.equal(body.path,constructionFile.path_lower);assert.ok(uploadedConstruction);return Response.json(constructionFile);
+   case '/2/files/list_folder':
+    assert.ok([constructionRoot,child].includes(body.path));
+    return Response.json({entries:body.path===constructionRoot&&madeChild?[folder(child)]:[],has_more:false});
+   case '/2/files/create_folder_v2':
+    assert.equal(body.path,child);assert.equal(body.autorename,false);assert.equal(madeChild,false);madeChild=true;return Response.json({metadata:folder(child)});
+   case '/2/sharing/create_shared_link_with_settings':
+    assert.equal(body.path,constructionFile.id);assert.equal(body.settings.audience['.tag'],'no_one');assert.ok(uploadedConstruction);sharedConstruction=true;return Response.json(constructionLink);
+   case '/2/sharing/get_shared_link_metadata':
+    if(body.url===linkUrl)return Response.json(link); // existing material link, deliberately outside construction root
+    assert.equal(body.url,constructionUrl);assert.ok(sharedConstruction);return Response.json(constructionLink);
+   default:throw Error('Unexpected construction provider endpoint');
+  }
+ };
+ const initialProviderCount=providerCalls.length;
+ for(const token of [admin,write]){
+  const outside=await call(inspectionPrefix+'folders',{uid:inspectionUid,path:root},token,400);assert.equal(outside.error,'FOLDER_FORBIDDEN');
+  const crossUpload=await call(inspectionPrefix+'upload',{uid:inspectionUid,folder:root,name:constructionName,base64:'Q0Q='},token,400);assert.equal(crossUpload.error,'FOLDER_FORBIDDEN');
+ }
+ assert.equal(providerCalls.length,initialProviderCount);
+ assert.equal((await call(inspectionPrefix+'folders',{uid:inspectionUid},write)).root,constructionRoot);
+ assert.equal((await call(inspectionPrefix+'create-folder',{uid:inspectionUid,path:constructionRoot,name:'qa'},write)).path,child);
+ assert.deepEqual((await call(inspectionPrefix+'folders',{uid:inspectionUid},admin)).folders,[{path:child,name:'qa'}]);
+ const constructionUpload={uid:inspectionUid,folder:child,name:constructionName,base64:'Q0Q='};
+ const up=await call(inspectionPrefix+'upload',constructionUpload,write);assert.equal(up.url,constructionUrl);assert.equal(up.audience,'no_one');
+ const duplicate=await call(inspectionPrefix+'upload',constructionUpload,write,400);assert.equal(duplicate.error,'UPLOAD_NAME_CONFLICT');
+ assert.equal(providerCalls.filter(x=>x==='/2/sharing/create_shared_link_with_settings').length,1);
+ assert.equal((await call(inspectionPrefix+'verify',{uid:inspectionUid,folder:child,name:constructionName,url:constructionUrl},write)).url,constructionUrl);
+ const beforeConstruction=(await inspectionRead(write)).rows.find(r=>r.uid===inspectionUid);
+ const nextConstruction={...beforeConstruction,'附件':constructionUrl,updatedAt:beforeConstruction.updatedAt+1,rev:beforeConstruction.rev+1};
+ const nextBase={uid:inspectionUid,updatedAt:beforeConstruction.updatedAt,rev:beforeConstruction.rev,previousAttachment:'',nextAttachment:constructionUrl};
+ await inspectionMerge([nextConstruction],write,200,nextBase);
+ const afterConstruction=(await inspectionRead(admin)).rows.find(r=>r.uid===inspectionUid);
+ assert.equal(afterConstruction['附件'],constructionUrl);
+ assert.equal((await inspectionRead(read)).rows.find(r=>r.uid===inspectionUid)['附件'],constructionUrl);
+ await inspectionMerge([nextConstruction],write,409,nextBase);
+ const crossLink={...afterConstruction,'附件':linkUrl,updatedAt:afterConstruction.updatedAt+1,rev:afterConstruction.rev+1};
+ await inspectionMerge([crossLink],admin,400,{uid:inspectionUid,updatedAt:afterConstruction.updatedAt,rev:afterConstruction.rev,previousAttachment:constructionUrl,nextAttachment:linkUrl});
+ assert.equal((await inspectionRead(admin)).rows.find(r=>r.uid===inspectionUid)['附件'],constructionUrl);
+ assert.equal((await readRows(admin)).find(r=>r.uid===uid)['附件'],linkUrl);
+
 });
