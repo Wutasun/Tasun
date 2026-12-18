@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: tasun-staging-worker-deploy
@@ -36,7 +37,7 @@ jobs:
             exit 1
           fi
           case "$GITHUB_REF" in
-            refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203|refs/heads/fix/material-dropbox-staging-integration-20261213|refs/heads/fix/material-dropbox-h-readonly-20261214|refs/heads/fix/inspection-h-readonly-20261217|refs/heads/fix/inspection-qa-write-staging-20261217) ;;
+            refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203|refs/heads/fix/material-dropbox-staging-integration-20261213|refs/heads/fix/material-dropbox-h-readonly-20261214|refs/heads/fix/inspection-h-readonly-20261217|refs/heads/fix/inspection-qa-write-staging-20261217|refs/heads/fix/inspection-ui-qa-staging-20261218) ;;
             *) echo "::error::Selected branch is not authorized for Staging deployment."; exit 1 ;;
           esac
           if [[ "$CONFIRM_STAGING" != "true" ]]; then
@@ -173,8 +174,70 @@ jobs:
           command: deploy --config wrangler.staging.toml --keep-vars
           wranglerVersion: "4"
 
+      - name: Verify Plan B CI, live disabled baseline and preserve existing bindings
+        if: ${{ github.ref == 'refs/heads/fix/inspection-ui-qa-staging-20261218' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tasun-api/wrangler.staging.toml)" = "68b01663db65e504e959c3c12e079795c25ead1c"
+          test "$(git hash-object tasun-api/inspection-ui-candidate/inspection-page.snapshot)" = "1c13cf308c475bdb35ca87f66a5375bd66a2c3c8"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA" --jq '[.workflow_runs[] | select(.name=="PR215 Plan B isolated UI adapter checks" and .conclusion=="success" and .event=="push")] | length' | grep -Eq '^[1-9][0-9]*$'
+          python3 - <<'PY'
+          import os,json,tomllib,urllib.request,uuid
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          base='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CF_ACCOUNT']+'/workers/scripts/tasun-worker-staging'
+          def get(path):
+              with opener.open(urllib.request.Request(base+path,headers={'Authorization':'Bearer '+os.environ['CF_TOKEN']}),timeout=20) as response:
+                  r=json.load(response)
+              assert r['success'] is True
+              return r['result']
+          active=get('/deployments')['deployments'][0]['versions']
+          assert len(active)==1 and active[0]['percentage']==100
+          vid=active[0]['version_id']
+          uuid.UUID(vid)
+          bindings=get('/versions/'+vid)['resources']['bindings']
+          expected={'TASUN_INSPECTION_ATTACHMENT_ENABLED':'0','TASUN_INSPECTION_OAUTH_DIAGNOSTIC_ENABLED':'0','TASUN_INSPECTION_ATTACHMENT_POLICY':'explicit-page-grant-v1','TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT':'/Tasun-C-QA/施工','TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT':'/Tasun-C-QA/施工','TASUN_INSPECTION_ATTACHMENT_ORIGIN':'https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev','TASUN_MATERIAL_ATTACHMENT_ENABLED':'1','TASUN_H_J_CREATE_ENABLED':'0','TASUN_H_READONLY_ADMIN_USER':'alex','TASUN_ALLOW_BROWSER_SESSION_BRIDGE':'0'}
+          expected.update(tomllib.loads(open('tasun-api/wrangler.staging.toml').read())['vars'])
+          for name,value in expected.items():
+              match=[x for x in bindings if x.get('name')==name]
+              assert len(match)==1 and match[0].get('type')=='plain_text' and match[0].get('text')==value, 'STOP: '+name
+          assert get('/deployments')['deployments'][0]['versions']==active
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as summary:
+              summary.write('Plan B live rollback version: '+vid+'\n')
+          print('Live rollback and disabled QA configuration verified; no secret values emitted.')
+          PY
+
+      - name: Deploy Plan B Worker with construction disabled
+        if: ${{ github.ref == 'refs/heads/fix/inspection-ui-qa-staging-20261218' }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: "tasun-api"
+          command: deploy --config wrangler.staging.toml --keep-vars
+          wranglerVersion: "4"
+
+      - name: Verify Plan B disabled runtime marker
+        if: ${{ github.ref == 'refs/heads/fix/inspection-ui-qa-staging-20261218' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          headers="$(mktemp)"
+          body="$(mktemp)"
+          status="$(curl --silent --show-error --max-time 20 -D "$headers" -o "$body" -w '%{http_code}' -H 'Origin: https://tasun-inspection-ui-qa.tasun-g3-pr104-preview.pages.dev' -H 'Content-Type: application/json' -d '{}' 'https://tasun-worker-staging.wutasun.workers.dev/api/tasun/inspection/attachment/capability')"
+          test "$status" = "503"
+          grep -iq '^x-tasun-inspection-ui-qa: plan-b-20261218' "$headers"
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["error"]=="INSPECTION_QA_DISABLED"' "$body"
+          echo 'Verified Plan B runtime with attachment disabled.'
+
       - name: Deploy using the Staging configuration
-        if: ${{ github.ref != 'refs/heads/fix/inspection-h-readonly-20261217' && github.ref != 'refs/heads/fix/inspection-qa-write-staging-20261217' }}
+        if: ${{ github.ref != 'refs/heads/fix/inspection-h-readonly-20261217' && github.ref != 'refs/heads/fix/inspection-qa-write-staging-20261217' && github.ref != 'refs/heads/fix/inspection-ui-qa-staging-20261218' }}
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

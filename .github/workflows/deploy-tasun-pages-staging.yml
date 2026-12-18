@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: tasun-staging-pages-preview
@@ -20,7 +21,7 @@ concurrency:
 
 jobs:
   deploy-staging-preview:
-    if: ${{ (github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || ((github.ref == 'refs/heads/fix/material-dropbox-staging-integration-20261213' || github.ref == 'refs/heads/fix/material-dropbox-h-readonly-20261214') && github.event_name == 'workflow_dispatch' && inputs.confirm_staging) }}
+    if: ${{ (github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || ((github.ref == 'refs/heads/fix/material-dropbox-staging-integration-20261213' || github.ref == 'refs/heads/fix/material-dropbox-h-readonly-20261214') && github.event_name == 'workflow_dispatch' && inputs.confirm_staging) || (github.ref == 'refs/heads/fix/inspection-ui-qa-staging-20261218' && github.event_name == 'workflow_dispatch' && inputs.confirm_staging) }}
     # Pin the browser-compatible runner used by the successful PR Chromium gate.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -28,7 +29,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_PREVIEW_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       PAGES_PROJECT: tasun-g3-pr104-preview
-      PREVIEW_BRANCH: ${{ (github.ref == 'refs/heads/fix/material-dropbox-staging-integration-20261213' || github.ref == 'refs/heads/fix/material-dropbox-h-readonly-20261214') && 'tasun-material-login-qa' || 'tasun-auth-roster-preview' }}
+      PREVIEW_BRANCH: ${{ (github.ref == 'refs/heads/fix/inspection-ui-qa-staging-20261218' && 'tasun-inspection-ui-qa') || (github.ref == 'refs/heads/fix/material-dropbox-staging-integration-20261213' || github.ref == 'refs/heads/fix/material-dropbox-h-readonly-20261214') && 'tasun-material-login-qa' || 'tasun-auth-roster-preview' }}
       PRODUCTION_WORKER_HOST: tasun-worker.wutasun.workers.dev
       STAGING_WORKER_HOST: tasun-worker-staging.wutasun.workers.dev
     steps:
@@ -41,6 +42,7 @@ jobs:
           node-version: '22'
 
       - name: Run existing regression checks
+        if: ${{ github.ref != 'refs/heads/fix/inspection-ui-qa-staging-20261218' }}
         run: node --test tests/*.test.*
 
       - name: Run Chromium login gate for material QA preview
@@ -49,6 +51,21 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/tasun-e-browser" --no-save --no-package-lock playwright@1.56.1
           "$RUNNER_TEMP/tasun-e-browser/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/tasun-e-browser/node_modules" node tests/e-direct-open-login-loop.playwright.cjs
+
+      - name: Require exact Plan B CI and disabled Worker
+        if: ${{ github.ref == 'refs/heads/fix/inspection-ui-qa-staging-20261218' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA" --jq '[.workflow_runs[] | select(.name=="PR215 Plan B isolated UI adapter checks" and .conclusion=="success" and .event=="push")] | length' | grep -Eq '^[1-9][0-9]*$'
+          headers="$(mktemp)"
+          body="$(mktemp)"
+          status="$(curl --silent --show-error --max-time 20 -D "$headers" -o "$body" -w '%{http_code}' -H 'Origin: https://tasun-inspection-ui-qa.tasun-g3-pr104-preview.pages.dev' -H 'Content-Type: application/json' -d '{}' 'https://tasun-worker-staging.wutasun.workers.dev/api/tasun/inspection/attachment/capability')"
+          test "$status" = "503"
+          grep -iq '^x-tasun-inspection-ui-qa: plan-b-20261218' "$headers"
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["error"]=="INSPECTION_QA_DISABLED"' "$body"
 
       - name: Verify deployment scope
         shell: bash
@@ -63,6 +80,11 @@ jobs:
               test "${{ inputs.confirm_staging }}" = "true"
               test "$PREVIEW_BRANCH" = "tasun-material-login-qa"
               # This branch performs login-only Pages deployment, not Worker deployment.
+              ;;
+            refs/heads/fix/inspection-ui-qa-staging-20261218)
+              test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+              test "${{ inputs.confirm_staging }}" = "true"
+              test "$PREVIEW_BRANCH" = "tasun-inspection-ui-qa"
               ;;
             *) exit 1 ;;
           esac
@@ -84,8 +106,12 @@ jobs:
             cp tasun-api/h-candidate/material-page.snapshot "dist/捷運汐止東湖線-材料查驗管控表.html"
             cp tasun-api/h-candidate/index.snapshot dist/index.html
           fi
+          if [[ "$GITHUB_REF" == "refs/heads/fix/inspection-ui-qa-staging-20261218" ]]; then
+            python3 tasun-api/prepare-inspection-ui-preview.py dist
+          fi
           python3 - <<'PY'
           from pathlib import Path
+          import os
           production = 'tasun-worker.wutasun.workers.dev'
           staging = 'tasun-worker-staging.wutasun.workers.dev'
           changed = 0
@@ -103,7 +129,7 @@ jobs:
                   changed += 1
               if production in text:
                   remaining.append(str(path))
-          if changed == 0:
+          if changed == 0 and os.environ.get('GITHUB_REF') != 'refs/heads/fix/inspection-ui-qa-staging-20261218':
               raise SystemExit('No production Worker references found to redirect in the Staging copy')
           if remaining:
               raise SystemExit('Production Worker references remain in Staging copy: ' + ', '.join(remaining))
@@ -120,7 +146,7 @@ jobs:
           set -euo pipefail
           test "$PAGES_PROJECT" = "tasun-g3-pr104-preview"
           case "$PREVIEW_BRANCH" in
-            tasun-auth-roster-preview|tasun-material-login-qa) ;;
+            tasun-auth-roster-preview|tasun-material-login-qa|tasun-inspection-ui-qa) ;;
             *) exit 1 ;;
           esac
           python3 - <<'PY'
