@@ -93,6 +93,39 @@ test('definitively rejected attachment recovers only affected local row after ex
  assert.equal(h.state.rows[0]['附件'],'other-link');assert.equal(h.state.rows[1],other);
  assert.equal(h.context.inspectionCandidateJournalRead(),null);assert.equal(h.state.cloudConfirmed,false);
 });
+test('definitive pre-write attachment verification rejection survives reopening and recovers only the affected row',async()=>{
+ const remote={uid:'row-1','附件':'old-link',updatedAt:1,rev:1,deleted:false},other={uid:'other','附件':'preserve',updatedAt:4,rev:4};
+ const h=fixture({merge:{ok:false,error:'ATTACHMENT_UNVERIFIED'},read:{ok:true,rows:[remote]}});
+ h.state.rows=[changedRow,other];
+ assert.equal(h.context.inspectionCandidateJournalPrepare(oldBase,changedRow),true);
+ assert.equal(await h.context.cloudPush('form-save'),false);
+ assert.equal(h.context.inspectionCandidateJournalRead().phase,'rejected');
+ assert.equal(h.context.inspectionCandidateJournalRead().rejection,'ATTACHMENT_UNVERIFIED');
+ const reopened=fixture({store:h.store,read:{ok:true,rows:[remote]}});
+ reopened.state.rows=[changedRow,other];
+ assert.equal(reopened.context.inspectionCandidateJournalRead().phase,'rejected');
+ assert.equal(await reopened.context.cloudPush('online'),false);
+ assert.equal(await reopened.context.inspectionCandidateRecoverAttachment(),true);
+ assert.deepEqual(h.calls,['/api/tasun/merge']);
+ assert.deepEqual(reopened.calls,['/api/tasun/read']);
+ assert.equal(reopened.state.rows[0],remote);assert.equal(reopened.state.rows[1],other);
+ assert.equal(reopened.context.inspectionCandidateJournalRead(),null);
+ assert.equal(reopened.state.cloudConfirmed,false);
+});
+test('timeout or unknown merge failure retains sent marker and never resends or discards',async()=>{
+ for(const error of ['The operation was aborted','INTERNAL','ATTACHMENT_WRITE_UNCONFIRMED']){
+  const h=fixture({merge:{ok:false,error},read:{ok:true,rows:[{uid:'row-1','附件':'old-link',updatedAt:1,rev:1,deleted:false}]}});
+  h.state.rows=[changedRow];assert.equal(h.context.inspectionCandidateJournalPrepare(oldBase,changedRow),true);
+  assert.equal(await h.context.cloudPush('form-save'),false);
+  assert.equal(h.context.inspectionCandidateJournalRead().phase,'sent');
+  assert.equal(await h.context.inspectionCandidateRecoverAttachment(),false);
+  assert.equal(await h.context.cloudPush('online'),false);
+  assert.equal(h.context.inspectionCandidateJournalRead().phase,'sent');
+  assert.deepEqual(h.calls,['/api/tasun/merge','/api/tasun/read']);
+  assert.equal(h.state.rows[0],changedRow);
+ }
+});
+
 test('recovery preserves journal if confirmation declined, server row absent, local edit changed or cache write fails',async()=>{
  const remote={...changedRow,'附件':'other-link',updatedAt:3,rev:3};
  for(const mode of ['decline','missing','local','cache']){
