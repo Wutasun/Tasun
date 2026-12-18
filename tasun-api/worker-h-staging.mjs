@@ -4,7 +4,7 @@ import legacy from './worker_tasun.js';
 import candidate from './h-candidate/worker_tasun.js';
 import {createMaterialQaBindings} from './material-dropbox-staging-bindings.mjs';
 import {handleInspectionOAuthDiagnostic} from './inspection-h-oauth-diagnostic.mjs';
-import {handleInspectionQa} from './inspection-qa-staging.mjs';
+import {handleInspectionQa as handleInspectionUiQa, UI_QA_ORIGIN} from './inspection-ui-qa-staging.mjs';
 export const H_SHA='e79ce6531f7a15d79057b09e3dafdc64738f1159';
 const host='tasun-worker-staging.wutasun.workers.dev';
 const origin='https://tasun-material-login-qa.tasun-g3-pr104-preview.pages.dev';
@@ -112,11 +112,21 @@ export function makeHWorker({legacyWorker=legacy,candidateWorker=candidate,makeQ
     return tagged(new Response(JSON.stringify(diagnostic.body),{status:diagnostic.status,headers:{'Content-Type':'application/json','Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true'}}));
    }catch{return result('DIAGNOSTIC_UNAVAILABLE');}
   }
+  // Exact B preview never falls through to legacy writes or other resources.
+  if(request.headers.get('Origin')===UI_QA_ORIGIN){
+   const mapped=hEnv(env), p=u.pathname;
+   if(!mapped)return result('H_QA_CONFIG_UNCONFIRMED');
+   if(p.startsWith('/api/tasun/inspection/attachment/')||p==='/api/tasun/merge'||p==='/api/tasun/read'){
+    return tagged(await handleInspectionUiQa({request,env,mapped,readOnlyD1}));
+   }
+   if(normalReads.has(p)&&p!=='/api/tasun/read')return tagged(await candidateWorker.fetch(request,mapped,ctx));
+   return new Response(JSON.stringify({ok:false,error:'QA_UI_SCOPE_DENIED'}),{status:403,headers:{'Content-Type':'application/json','Access-Control-Allow-Origin':UI_QA_ORIGIN,'Access-Control-Allow-Credentials':'true','Cache-Control':'no-store'}});
+  }
   if(request.headers.get('Origin')!==origin)return legacyWorker.fetch(request,env,ctx);
   const mapped=hEnv(env);if(!mapped)return result('H_QA_CONFIG_UNCONFIRMED');
   const p=u.pathname;
   if(p.startsWith('/api/tasun/inspection/attachment/')||(p==='/api/tasun/merge'&&env.TASUN_INSPECTION_ATTACHMENT_ENABLED==='1')){
-   return tagged(await handleInspectionQa({request,env,mapped,readOnlyD1}));
+   return result('INSPECTION_PLAN_A_CLOSED',503);
   }
   if(p.startsWith(prefix)){
    const op=p.slice(prefix.length);
