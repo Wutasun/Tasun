@@ -18,12 +18,17 @@ const exactRoot=x=>typeof x==='string'&&x.toLowerCase()===QA_ROOT.toLowerCase();
 export function normalizeUiMerge(b,old){
  if(!sameKeys(b,['resourceKey','pageKey','pageFile','payload','reason'])||b.resourceKey!==resource||b.pageKey!==resource||b.pageFile!==pageFile)return null;
  const p=b.payload;
+ if(!record(p))return null;
  const attachment=own(p,'attachmentBase');
  if(!sameKeys(p,attachment?['rows','db','deletedRows','tombstones','attachmentBase']:['rows','db','deletedRows','tombstones'])||!Array.isArray(p.rows)||!Array.isArray(p.db)||!Array.isArray(p.deletedRows)||!Array.isArray(p.tombstones)||p.deletedRows.length||p.tombstones.length||p.db.length>1||JSON.stringify(p.rows)!==JSON.stringify(p.db))return null;
  if(!p.db.length)return !attachment?{noop:true}:null;
  const row=p.db[0];
  if(!old||!qaData(row)||Number(row['項次'])!==Number(JSON.parse(old.data)['項次']))return null;
  const previous=JSON.parse(old.data);
+ // Reject any business-field changes apart from attachment; UI adds empty fields.
+ const meta=new Set(['uid','pk','resourceKey','pageKey','pageFile','createdAt','updatedAt','rev','deleted','附件','項次']);
+ if(Object.keys(row).some(k=>!meta.has(k)&&String(row[k]??'')!==String(previous[k]??'')))return null;
+ if(Object.keys(previous).some(k=>!meta.has(k)&&String(row[k]??'')!==String(previous[k]??'')))return null;
  if(!attachment)return row['附件']===previous['附件']&&Number(row.rev)===Number(old.rev)&&Number(row.updatedAt)===Number(old.updatedAt)?{noop:true}:null;
  if(b.reason!=='form-save'||!Number.isSafeInteger(row.updatedAt)||!Number.isSafeInteger(row.rev)||row.rev!==row.updatedAt||row.rev<=Number(old.rev)||row.updatedAt<=Number(old.updatedAt)||Math.abs(row.updatedAt-Date.now())>300000)return null;
  return {body:{resourceKey:resource,payload:{db:[{uid:QA_UID,'附件':row['附件']}],attachmentBase:p.attachmentBase}},clientAt:row.updatedAt};

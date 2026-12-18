@@ -70,6 +70,9 @@ test('real page merge envelope projects only the synthetic attachment',()=>{
  assert.equal(normalizeUiMerge({...b,payload:{...b.payload,tombstones:[row]}},old),null);
  assert.equal(normalizeUiMerge({...b,pageKey:'other'},old),null);
  assert.equal(normalizeUiMerge(b,null),null);
+ assert.equal(normalizeUiMerge({...b,payload:null},old),null);
+ const edited={...next,'檢查位置':'not the approved edit'};
+ assert.equal(normalizeUiMerge({...b,payload:{...b.payload,rows:[edited],db:[edited]}},old),null);
  const prior={...row,updatedAt:1,rev:1};
  const noop={...b,reason:'online',payload:{rows:[prior],db:[prior],deletedRows:[],tombstones:[]}};
  assert.deepEqual(normalizeUiMerge(noop,old),{noop:true});

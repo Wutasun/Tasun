@@ -117,7 +117,10 @@ export function makeHWorker({legacyWorker=legacy,candidateWorker=candidate,makeQ
    const mapped=hEnv(env), p=u.pathname;
    if(!mapped)return result('H_QA_CONFIG_UNCONFIRMED');
    if(p.startsWith('/api/tasun/inspection/attachment/')||p==='/api/tasun/merge'||p==='/api/tasun/read'){
-    return tagged(await handleInspectionUiQa({request,env,mapped,readOnlyD1}));
+    const response=tagged(await handleInspectionUiQa({request,env,mapped,readOnlyD1}));
+    const headers=new Headers(response.headers);
+    headers.set('X-Tasun-Inspection-UI-QA','plan-b-20261218');
+    return new Response(response.body,{status:response.status,headers});
    }
    if(normalReads.has(p)&&p!=='/api/tasun/read')return tagged(await candidateWorker.fetch(request,mapped,ctx));
    return new Response(JSON.stringify({ok:false,error:'QA_UI_SCOPE_DENIED'}),{status:403,headers:{'Content-Type':'application/json','Access-Control-Allow-Origin':UI_QA_ORIGIN,'Access-Control-Allow-Credentials':'true','Cache-Control':'no-store'}});
