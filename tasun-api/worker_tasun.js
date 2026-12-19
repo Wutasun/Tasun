@@ -480,7 +480,16 @@ export default {
               snapshot.set(row.uid,row);
             }
           }
-          const fresh=await requireSession(request,env,{allowAccessHeader:true}),f=fresh?.me;
+          // The ordinary route already authenticated the original request before
+          // consuming its JSON body. A body-only legacy bridge cannot be parsed
+          // twice; recheck its live account instead, without extending its expiry.
+          // This compatibility path never grants attachment API authorization.
+          let fresh;
+          if(me.source==='browser-session-bridge-r146'||me.source==='browser-session-bridge-r146-fallback'){
+            const user=await getUser(env,me.u),auth=await getAuth(env,me.u);
+            fresh=isAuthorizedLoginAccount(user,auth)?{ok:true,me:{...me,r:normalizeRole(auth.role||'read')}}:{ok:false};
+          }else fresh=await requireSession(request,env,{allowAccessHeader:true});
+          const f=fresh?.me;
           if(!fresh.ok||!f||f.u!==me.u||f.r!==me.r||f.source!==me.source||!['admin','write'].includes(f.r)||!Number.isFinite(me.exp)||!Number.isFinite(f.exp)||Math.min(me.exp,f.exp)<=Date.now())return json({ok:false,error:'FORBIDDEN'},403,cors);
           const authority={username:f.u,role:f.r,expiresAt:Math.min(me.exp,f.exp),access:f.source==='access'};
           const result=await writeOfficialOrdinaryCandidateBatch({db:env.DB,snapshot,rows:guardedRows,authority});
