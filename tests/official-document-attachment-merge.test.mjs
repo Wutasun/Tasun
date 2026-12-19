@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {buildOfficialAttachmentWrite,assertOfficialOrdinaryAttachmentUnchanged,writeOfficialOrdinaryCandidateBatch,saveOfficialDocumentAttachmentCandidate} from '../tasun-api/official-document-attachment-merge-candidate.mjs';
+const doc=()=>({uid:'row-1',項次:2,文號:'QA-001',文號__url:'old-start',文件處理歷程:[{階段UID:'s1',階段類型:'起始文件',文號:'QA-001',文號__url:'old-start',rev:3,updatedAt:3},{階段UID:'s2',階段類型:'監造回覆',文號:'QA-002',rev:4,updatedAt:4,監造回覆明細清單:[{回覆明細UID:'r1',文號:'QA-002',文號__url:'old-one',rev:4,updatedAt:4},{回覆明細UID:'r2',文號:'QA-002',文號__url:'old-two',rev:4,updatedAt:4}]}]});
+const raw=(data=doc())=>({resourceKey:'official-documents',uid:data.uid,data:JSON.stringify(data),rev:7,updatedAt:9,deleted:0});
+const target={rowUid:'row-1',stageUid:'s2',stageType:'監造回覆',replyUid:'r2',docNo:'QA-002',field:'文號'};
+const base={target,rev:7,updatedAt:9,previousAttachment:'old-two'};
+const payload={base,nextAttachment:'https://www.dropbox.com/scl/fi/mock/qa.pdf?rlkey=mock',nextRev:11,nextUpdatedAt:12};
+const authority=()=>({username:'qa',role:'write',expiresAt:Date.now()+60000,page:'detail',matrixJson:JSON.stringify({users:{qa:{'汐東文件管理表.html':{official_doc_detail:true},'汐東收發文明細表.html':{page_access:true,official_doc_detail_edit:true}}}})});
+function mockDB({error,unconfirmed=false}={}){
+ const queries=[],batches=[];
+ return {queries,batches,prepare(sql){return {bind(...args){const q={sql,args};queries.push(q);return q;}};},async batch(q){batches.push(q);if(error)throw error;return q.map(()=>({success:true,meta:{changes:unconfirmed?0:1}}));}};
+}
+test('server constructs only the specified reply link and ancestor version; preserves other data',()=>{
+ const before=raw(),next=buildOfficialAttachmentWrite(before,payload),d=JSON.parse(next.data),old=doc();
+ old.文件處理歷程[1].rev=11;old.文件處理歷程[1].updatedAt=12;
+ Object.assign(old.文件處理歷程[1].監造回覆明細清單[1],{文號__url:payload.nextAttachment,文號_url:payload.nextAttachment,文號URL:payload.nextAttachment,rev:11,updatedAt:12});
+ assert.deepEqual(d,old);assert.equal(next.rev,11);assert.equal(next.updatedAt,12);assert.equal(before.data,JSON.stringify(doc()));
+ for(const p of [{base:{...base,rev:6}},{nextRev:7},{nextUpdatedAt:9},{nextAttachment:''}])assert.throws(()=>buildOfficialAttachmentWrite(before,{...payload,...p}));
+});
+test('ordinary sync keeps links and allows reordering and non-link edits; rejects replacement, clearing, injection, revival and cross-reply moves',()=>{
+ const old=doc(),normal=doc();normal.主旨='edited';normal.文件處理歷程.reverse();
+ assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged(old,normal));
+ const deleted={...doc(),deleted:true};
+ assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged(old,deleted));
+ assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(deleted,old));
+ for(const change of [
+  d=>d.文號__url='',
+  d=>d.文號URL='new',
+  d=>d.文號='different',
+  d=>d.文件處理歷程[1].監造回覆明細清單[1].文號__url='new',
+  d=>d.文件處理歷程[1].監造回覆明細清單.reverse().forEach((r,i)=>r.回覆明細UID='r'+(i+1)),
+  d=>d.stageHistory=JSON.stringify([{階段UID:'legacy',文號:'new',文號__url:'new'}])
+ ]){const d=doc();change(d);assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(old,d));}
+ assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(null,old));
+});
+test('ordinary batch rejects link change before any transaction and checks original JSON for allowed edit',async()=>{
+ const before=raw(),db=mockDB(),snapshot=new Map([[before.uid,before]]),auth={...authority(),access:false};
+ const bad=doc();bad.文號__url='new';
+ await assert.rejects(writeOfficialOrdinaryCandidateBatch({db,snapshot,rows:[{...raw(bad),rev:8,updatedAt:10}],authority:auth}),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+ assert.equal(db.batches.length,0);
+ const good=doc();good.主旨='edited';await writeOfficialOrdinaryCandidateBatch({db,snapshot,rows:[{...raw(good),rev:8,updatedAt:10}],authority:auth});
+ assert.equal(db.batches.length,1);assert.match(db.queries[0].sql,/data IS \?/);assert.ok(db.queries[0].args.includes(before.data));
+});
+test('single save verifies restricted link, rechecks authority and row, never retries failed or uncertain transaction',async()=>{
+ const before=raw(),auth=authority();
+ function bindings({verified=true,changed=false}={}){let calls=0;return {async authorize(){calls++;return {raw:changed&&calls===2?{...before,rev:8}:before,authority:auth};},service:{async verifyDirectoryLink(){return {ok:verified,url:payload.nextAttachment,audience:'no_one',folder:'/qa-docs/write'};}}};}
+ const args={me:{r:'write'},page:'detail',...payload,folder:'/qa-docs/write',name:'qa.pdf'};
+ const db=mockDB(),out=await saveOfficialDocumentAttachmentCandidate({...args,db,bindings:bindings()});
+ assert.equal(out.ok,true);assert.equal(db.batches.length,1);assert.equal(db.batches[0].length,1);assert.ok(db.queries[0].args.includes(auth.matrixJson));
+ for(const opts of [{verified:false},{changed:true}]){const d=mockDB();await assert.rejects(saveOfficialDocumentAttachmentCandidate({...args,db:d,bindings:bindings(opts)}));assert.equal(d.batches.length,0);}
+ for(const d of [mockDB({error:new Error('NOT NULL constraint failed: tasun_rows.resourceKey')}),mockDB({unconfirmed:true})]){await assert.rejects(saveOfficialDocumentAttachmentCandidate({...args,db:d,bindings:bindings()}));assert.equal(d.batches.length,1);}
+});
