@@ -2783,8 +2783,8 @@ html.tasun-r764-table-layout-ready #detailSection>.tableWrap{visibility:visible!
     <div class="modalHead"><h2 id="r715DocNoTitle">新增文號</h2><button class="btn ghost" id="btnR715DocNoClose" type="button">關閉</button></div>
     <div class="r715ModalGrid">
       <div class="field"><label class="label" for="r715DocNoName">文號名稱</label><input id="r715DocNoName" type="text" autocomplete="off" /></div>
-      <div class="field"><label class="label" for="r715DocNoUrl">文件超連結</label><div class="r715ModalUrlLine"><input id="r715DocNoUrl" type="text" inputmode="url" autocomplete="off" /><button class="btn ghost" id="btnR715DocNoDrive" type="button">開啟網路硬碟</button><button class="btn" id="btnR715DocNoApply" type="button">套用</button></div></div>
-      <div class="r715ModalHint">套用後寫入目前文號與超連結；正式儲存後，明細表文號可直接開啟檔案。</div>
+      <div class="field"><label class="label" for="r715DocNoUrl">文件超連結</label><div class="r715ModalUrlLine"><input id="r715DocNoUrl" type="text" inputmode="url" autocomplete="off" /><button class="btn ghost" id="btnR715DocNoDrive" type="button">文件上傳</button><button class="btn" id="btnR715DocNoApply" type="button">套用</button></div></div>
+      <div class="r715ModalHint" id="rOfficialDocumentAttachmentHint">套用後寫入目前文號；正式儲存後可執行文件上傳。</div><div id="rOfficialDocumentAttachmentHost" style="grid-column:1/-1;min-width:0;"></div>
     </div>
   </div>
 </div>
@@ -11241,10 +11241,87 @@ function r715CreateCombo(input,field,opts){const combo=document.createElement("d
  btn.addEventListener("click",ev=>{ev.preventDefault();ev.stopPropagation();const opening=!panel.classList.contains("show");r715CloseDropdowns(panel);if(opening){render(opts.supervisorVersion===true);panel.classList.add("show");panel.setAttribute("aria-hidden","false");window.__TASUN_R715_DROPDOWN_OPEN_COUNT__=1;r715AlignPanel(panel,combo);}else{panel.classList.remove("show");panel.setAttribute("aria-hidden","true");window.__TASUN_R715_DROPDOWN_OPEN_COUNT__=0;}});input.addEventListener("input",()=>{if(panel.classList.contains("show")){render();r715AlignPanel(panel,combo);}});combo.appendChild(input);combo.appendChild(btn);combo.appendChild(panel);return combo;}
 function r715OpenDrive(){try{window.open(R715_NETWORK_DRIVE_URL,"tasun_r715_network_drive","noopener,noreferrer");}catch(_e){}}
 function r715ShowModal(id){const modal=document.getElementById(id);if(modal){modal.classList.add("show");modal.setAttribute("aria-hidden","false");}}
-function r715HideModal(id){const modal=document.getElementById(id);if(modal){modal.classList.remove("show");modal.setAttribute("aria-hidden","true");}r715LinkContext=null;}
-function r715OpenDocNoModal(input){r715LinkContext={mode:"docno",input:input};document.getElementById("r715DocNoName").value=r706Text(input.value);document.getElementById("r715DocNoUrl").value=r706Text(input.dataset.url);r715ShowModal("r715DocNoModal");setTimeout(()=>document.getElementById("r715DocNoName")?.focus(),0);}
+function r715HideModal(id){if(id==="r715DocNoModal")rOfficialDocumentAttachmentClose();const modal=document.getElementById(id);if(modal){modal.classList.remove("show");modal.setAttribute("aria-hidden","true");}r715LinkContext=null;}
+// R715 document-only attachment adapter. Existing incoming-file and other link dialogs are unchanged.
+let rOfficialDocumentAttachmentController=null,rOfficialDocumentAttachmentEpoch=0;
+function rOfficialDocumentAttachmentLocate(input){
+ if(!input||!input.isConnected)return null;
+ const form=input.closest("form"),section=input.closest(".r742EditStageSection"),card=input.closest(".r908ReplyEntryCard");
+ if(!form||!["editForm","r706StageForm"].includes(form.id))return null;
+ const field=input.dataset.r908Field||input.dataset.r742Field||input.name;
+ if(field!=="文號")return null;
+ const rowUid=form.id==="r706StageForm"?r706StageParentUid:editingUid;
+ const matches=(Array.isArray(rows)?rows:[]).filter(row=>row&&!row.deleted&&row.uid===rowUid);
+ if(matches.length!==1)return null;
+ const history=matches[0]["文件處理歷程"];
+ if(!Array.isArray(history))return null;
+ let stageUid=form.id==="r706StageForm"?r706StageEditingUid:section?.dataset.r742StageUid;
+ if(!stageUid&&form.id==="editForm"&&!section){
+  const starts=history.filter(stage=>stage&&!stage.deleted&&stage["階段類型"]==="起始文件");
+  if(starts.length===1)stageUid=starts[0]["階段UID"];
+ }
+ const stageMatches=history.filter(stage=>stage&&!stage.deleted&&stage["階段UID"]===stageUid);
+ if(stageMatches.length!==1)return null;
+ const stageType=stageMatches[0]["階段類型"],replyUid=card?.dataset.r908Uid||"";
+ if(stageType==="監造回覆"&&(!replyUid||card?.dataset.r908Deleted==="1"))return null;
+ return {rowUid,stageUid,stageType,replyUid};
+}
+function rOfficialDocumentAttachmentClean(locator){
+ const input=r715LinkContext?.input,form=input?.closest("form");
+ if(!form||!locator||window.__TASUN_AUTH_BLOCKED__||!canWrite())return false;
+ if(r862SyncCurrentlyPending())return false;
+ if(form.id==="editForm")return !r757EditFormChanged();
+ return form.id==="r706StageForm"&&!r706StageDirty;
+}
+function rOfficialDocumentAttachmentProject({locator,base,proof,row}){
+ if(!rOfficialDocumentAttachmentClean(locator))return false;
+ const matches=rows.map((item,index)=>({item,index})).filter(x=>x.item?.uid===locator.rowUid&&!x.item.deleted);
+ if(matches.length!==1)return false;
+ const old=matches[0].item;
+ if(!((old.rev===base.rev&&old.updatedAt===base.updatedAt)||(old.rev===proof.rev&&old.updatedAt===proof.updatedAt)))return false;
+ const next=rows.slice();next[matches[0].index]={...row,resourceKey:RESOURCE_KEY};
+ // Only the independently read target is replaced; no merge or new write.
+ const canonical=persistRowsToLocal(next,false);
+ if(!Array.isArray(canonical))return false;
+ let stored;try{stored=JSON.parse(sessionStorage.getItem(LOCAL_KEY)||"null");}catch(_e){return false;}
+ const exact=list=>Array.isArray(list)&&list.filter(x=>x?.uid===row.uid&&x.rev===proof.rev&&x.updatedAt===proof.updatedAt&&!x.deleted).length===1;
+ if(!exact(canonical)||!exact(stored))return false;
+ rows=canonical;return true;
+}
+async function rOfficialDocumentAttachmentOpen(input){
+ const epoch=++rOfficialDocumentAttachmentEpoch;
+ const url=document.getElementById("r715DocNoUrl"),drive=document.getElementById("btnR715DocNoDrive"),hint=document.getElementById("rOfficialDocumentAttachmentHint");
+ if(url)url.readOnly=true;if(drive)drive.disabled=true;if(hint)hint.textContent="正在確認文件附件功能狀態…";
+ try{
+  const {createOfficialDocumentModalController}=await import("./official-document-attachment-modal.mjs");
+  if(epoch!==rOfficialDocumentAttachmentEpoch||r715LinkContext?.input!==input||!document.getElementById("r715DocNoModal")?.classList.contains("show"))return;
+  if(!rOfficialDocumentAttachmentController)rOfficialDocumentAttachmentController=createOfficialDocumentModalController({
+   page:"detail",getSession:readSession,getApiBase,getBearer,
+   readCloud:async()=>{const result=await r880OptionPlainPost("/api/tasun/read",cloudPayloadR508({resourceKey:RESOURCE_KEY}));return result.data;},
+   locate:rOfficialDocumentAttachmentLocate,isClean:rOfficialDocumentAttachmentClean,project:rOfficialDocumentAttachmentProject,
+   onComplete:({locator,row})=>{
+    const form=r715LinkContext?.input?.closest("form"),kind=form?.id;
+    r715HideModal("r715DocNoModal");
+    if(kind==="r706StageForm"){
+     const stage=(rows.find(x=>x.uid===locator.rowUid)?.["文件處理歷程"]||[]).find(x=>x["階段UID"]===locator.stageUid);
+     if(stage)r706OpenStageEditor(stage);
+    }else if(kind==="editForm"){openEditByRowR619(row);}
+    renderAll();
+   },legacyDrive:r715OpenDrive,notify:toast
+  });
+  rOfficialDocumentAttachmentController.open(input);
+ }catch(_e){if(epoch===rOfficialDocumentAttachmentEpoch&&hint)hint.textContent="文件附件程式尚未就緒，原超連結保留。";}
+}
+function rOfficialDocumentAttachmentClose(){rOfficialDocumentAttachmentEpoch++;rOfficialDocumentAttachmentController?.close();}
+function rOfficialDocumentAttachmentStart(){return rOfficialDocumentAttachmentController?.start();}
+function rOfficialDocumentAttachmentCanApply(url){
+ if(rOfficialDocumentAttachmentController)return rOfficialDocumentAttachmentController.canApply(url);
+ return url===r706Text(r715LinkContext?.input?.dataset?.url||"");
+}
+
+function r715OpenDocNoModal(input){r715LinkContext={mode:"docno",input:input};document.getElementById("r715DocNoName").value=r706Text(input.value);document.getElementById("r715DocNoUrl").value=r706Text(input.dataset.url);r715ShowModal("r715DocNoModal");rOfficialDocumentAttachmentOpen(input);setTimeout(()=>document.getElementById("r715DocNoName")?.focus(),0);}
 function r715OpenFileModal(input){const form=input.closest("form"),nameField=form&&form.querySelector('[name="'+CSS.escape("文件名稱\n(來文)")+'"]');r715LinkContext={mode:"file",numberInput:input,nameInput:nameField};document.getElementById("r715FileNo").value=r706Text(input.value);document.getElementById("r715FileName").value=r706Text(nameField&&nameField.value);document.getElementById("r715FileUrl").value=r706Text(input.dataset.url||(nameField&&nameField.dataset.url));r715ShowModal("r715FileModal");setTimeout(()=>document.getElementById("r715FileNo")?.focus(),0);}
-function r715BindModals(){if(window.__TASUN_R715_MODAL_BOUND__)return;const doc=document.getElementById("r715DocNoModal"),file=document.getElementById("r715FileModal");if(!doc||!file){console.warn("[Tasun R715] required modal DOM missing");return;}window.__TASUN_R715_MODAL_BOUND__=true;document.getElementById("btnR715DocNoClose").addEventListener("click",()=>r715HideModal("r715DocNoModal"));document.getElementById("btnR715FileClose").addEventListener("click",()=>r715HideModal("r715FileModal"));document.getElementById("btnR715DocNoDrive").addEventListener("click",r715OpenDrive);document.getElementById("btnR715FileDrive").addEventListener("click",r715OpenDrive);document.getElementById("btnR715DocNoApply").addEventListener("click",()=>{if(!r715LinkContext||r715LinkContext.mode!=="docno")return;const name=r706Text(document.getElementById("r715DocNoName").value),url=r706Text(document.getElementById("r715DocNoUrl").value);if(!name){toast("請填寫文號名稱。");return;}const input=r715LinkContext.input;input.value=name;input.dataset.url=url;r706SaveOption("文號",name);input.dispatchEvent(new Event("input",{bubbles:true}));input.dispatchEvent(new Event("change",{bubbles:true}));r715HideModal("r715DocNoModal");});document.getElementById("btnR715FileApply").addEventListener("click",()=>{if(!r715LinkContext||r715LinkContext.mode!=="file")return;const no=r706Text(document.getElementById("r715FileNo").value),name=r706Text(document.getElementById("r715FileName").value),url=r706Text(document.getElementById("r715FileUrl").value);if(!no||!name){toast("請填寫文號編號及文號名稱。");return;}const numberInput=r715LinkContext.numberInput,nameInput=r715LinkContext.nameInput;numberInput.value=no;numberInput.dataset.url=url;r706SaveOption("文件編號\n(來文)",no);numberInput.dispatchEvent(new Event("input",{bubbles:true}));if(nameInput){nameInput.value=name;nameInput.dataset.url=url;r706SaveOption("文件名稱\n(來文)",name);nameInput.dispatchEvent(new Event("input",{bubbles:true}));}r715HideModal("r715FileModal");});[doc,file].forEach(modal=>modal.addEventListener("pointerdown",ev=>{if(ev.target===modal)r715HideModal(modal.id);}));}
+function r715BindModals(){if(window.__TASUN_R715_MODAL_BOUND__)return;const doc=document.getElementById("r715DocNoModal"),file=document.getElementById("r715FileModal");if(!doc||!file){console.warn("[Tasun R715] required modal DOM missing");return;}window.__TASUN_R715_MODAL_BOUND__=true;document.getElementById("btnR715DocNoClose").addEventListener("click",()=>r715HideModal("r715DocNoModal"));document.getElementById("btnR715FileClose").addEventListener("click",()=>r715HideModal("r715FileModal"));document.getElementById("btnR715DocNoDrive").addEventListener("click",rOfficialDocumentAttachmentStart);document.getElementById("btnR715FileDrive").addEventListener("click",r715OpenDrive);document.getElementById("btnR715DocNoApply").addEventListener("click",()=>{if(!r715LinkContext||r715LinkContext.mode!=="docno")return;const name=r706Text(document.getElementById("r715DocNoName").value),url=r706Text(document.getElementById("r715DocNoUrl").value);if(!name){toast("請填寫文號名稱。");return;}if(!rOfficialDocumentAttachmentCanApply(url))return;const input=r715LinkContext.input;input.value=name;input.dataset.url=url;r706SaveOption("文號",name);input.dispatchEvent(new Event("input",{bubbles:true}));input.dispatchEvent(new Event("change",{bubbles:true}));r715HideModal("r715DocNoModal");});document.getElementById("btnR715FileApply").addEventListener("click",()=>{if(!r715LinkContext||r715LinkContext.mode!=="file")return;const no=r706Text(document.getElementById("r715FileNo").value),name=r706Text(document.getElementById("r715FileName").value),url=r706Text(document.getElementById("r715FileUrl").value);if(!no||!name){toast("請填寫文號編號及文號名稱。");return;}const numberInput=r715LinkContext.numberInput,nameInput=r715LinkContext.nameInput;numberInput.value=no;numberInput.dataset.url=url;r706SaveOption("文件編號\n(來文)",no);numberInput.dispatchEvent(new Event("input",{bubbles:true}));if(nameInput){nameInput.value=name;nameInput.dataset.url=url;r706SaveOption("文件名稱\n(來文)",name);nameInput.dispatchEvent(new Event("input",{bubbles:true}));}r715HideModal("r715FileModal");});[doc,file].forEach(modal=>modal.addEventListener("pointerdown",ev=>{if(ev.target===modal)r715HideModal(modal.id);}));}
 function r715RegisterSelfHeal(){try{const core=window.TasunSelfHealV5||window.__TASUN_SELF_HEAL_CORE__;if(!core||typeof core.register!=="function"||window.__TASUN_R715_SELFHEAL__)return true;window.__TASUN_R715_SELFHEAL__=true;const add=(name,check,repair)=>core.register(PAGE_KEY+":"+name,{check:check,repair:repair||(()=>{buildRegisterForm();return true;}),verify:check,coolDownMs:1700,maxRetry:3,abortController:typeof AbortController!=="undefined"?new AbortController():null});
 add("officialDocsR715ParentDocNoSourceStartAndSupervisor1",()=>typeof r715ParentOptions==="function"&&r715ParentOptions().every(x=>x&&x.value));
 add("officialDocsR715EditableDropdownExactFieldUnique",()=>typeof r706Options==="function"&&!!R715_OPTION_STORE_KEY);
