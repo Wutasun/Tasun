@@ -40,3 +40,17 @@ test('disabled and overlapping roots fail closed; no provider network calls need
  assert.equal((await f.call('delete-folder')).status,404);
  assert.equal((await f.call('capability',undefined,{body:'{'})).status,400);
 });
+
+test('readback requires independent persisted version, exact target and link',async()=>{
+ const f=fixture();
+ const read=await f.call('readback',{page:'detail',base});
+ assert.deepEqual(read,{status:200,body:{ok:true,uid:'row-1',target:base.target,rev:7,updatedAt:9,attachment:''}});
+ assert.equal((await f.call('readback',{page:'detail',base:{...base,previousAttachment:'wrong'}})).status,403);
+ assert.equal((await f.call('readback',{page:'detail',base:{...base,updatedAt:10}})).status,403);
+ assert.equal((await f.call('save',{page:'detail',base})).status,400);
+});
+test('verified bearer session without source property is accepted, unsigned bridge is not',async()=>{
+ const f=fixture();delete f.me.source;
+ assert.equal((await f.call()).status,200);
+ assert.equal((await fixture({source:'browser-session-bridge-r146'}).call()).status,403);
+});
