@@ -15,7 +15,7 @@ export function explicitOfficialDocumentGrant(matrix,user,page){
  const actor=users[user],scope=scopes[page];
  return grant(actor,scope.pages,'page_access')&&grant(actor,scope.pages,scope.key)&&grant(actor,['汐東文件管理表.html','xidong-doc-manager','汐東收發文管理'],scope.entry);
 }
-const signed=m=>m&&typeof m.u==='string'&&m.u&&['admin','write'].includes(m.r)&&m.source==='cookie'&&Number.isFinite(m.exp)&&m.exp>Date.now();
+const signed=m=>m&&typeof m.u==='string'&&m.u&&['admin','write'].includes(m.r)&&(m.source===undefined||m.source==='cookie')&&Number.isFinite(m.exp)&&m.exp>Date.now();
 const limit=v=>typeof v==='string'&&/^[1-9][0-9]*$/.test(v)&&Number.isSafeInteger(Number(v))?Number(v):0;
 export function createOfficialDocumentAttachmentBindings({request,env,requireFreshSession}={}){
  if(env?.TASUN_OFFICIAL_ATTACHMENT_ENABLED!=='1'||env.TASUN_OFFICIAL_ATTACHMENT_POLICY!=='explicit-page-grant-v1'||env.TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD==='1'||!env.DB||typeof requireFreshSession!=='function')return null;
