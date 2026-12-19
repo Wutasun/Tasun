@@ -63,7 +63,8 @@ export function createOfficialDocumentModalController({page,getSession,getApiBas
      if(!stillCurrent())return false;
      const proof=result?.proof,verifiedRow=proof?.row;
      if(!verifiedRow||verifiedRow.uid!==target.rowUid||verifiedRow.rev!==proof.rev||verifiedRow.updatedAt!==proof.updatedAt||resolveOfficialDocumentAttachment(verifiedRow,target).previousAttachment!==proof.attachment)return false;
-     return project({locator,base,proof,row:verifiedRow});
+     const verifyProjection=candidate=>{try{return candidate.uid===target.rowUid&&candidate.rev===proof.rev&&candidate.updatedAt===proof.updatedAt&&resolveOfficialDocumentAttachment(candidate,target).previousAttachment===proof.attachment;}catch{return false;}};
+     return project({locator,base,proof,row:verifiedRow,verifyProjection});
     },
     onComplete:result=>{if(live(c)){notify('單筆文件已儲存並完成獨立雲端讀回。');onComplete({locator,row:result.proof.row});}},
     onClose:()=>{c.wizard=null;}
