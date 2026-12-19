@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {explicitOfficialDocumentGrant,createOfficialDocumentAttachmentBindings} from '../tasun-api/official-document-attachment-bindings-candidate.mjs';
+import {handleOfficialDocumentAttachmentCandidate as handle} from '../tasun-api/official-document-attachment-route-candidate.mjs';
+const origin='https://qa.example.test',prefix='/api/tasun/official-documents/attachment/';
+const actor={'汐東文件管理表.html':{official_doc_detail:true,official_doc_register:true},'汐東收發文明細表.html':{page_access:true,official_doc_detail_edit:true},'汐東收發文登錄表.html':{page_access:true,official_doc_register_save:true}};
+const matrix=()=>({users:{qa:structuredClone(actor)}});
+const base={target:{rowUid:'row-1',stageUid:'s1',stageType:'起始文件',field:'文號',docNo:'QA-001',replyUid:''},rev:7,updatedAt:9,previousAttachment:''};
+const row={resourceKey:'official-documents',uid:'row-1',rev:7,updatedAt:9,deleted:0,data:JSON.stringify({文號:'QA-001',文件處理歷程:[{階段UID:'s1',階段類型:'起始文件',文號:'QA-001'}]})};
+function fixture({grants=matrix(),stored=row,role='write',source='cookie',fresh=true,overrides={}}={}){
+ const queries=[];
+ const env={TASUN_OFFICIAL_ATTACHMENT_ENABLED:'1',TASUN_OFFICIAL_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_OFFICIAL_ATTACHMENT_ORIGIN:origin,TASUN_OFFICIAL_ATTACHMENT_ADMIN_ROOT:'/qa-docs',TASUN_OFFICIAL_ATTACHMENT_WRITE_ROOT:'/qa-docs/write',TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:'/qa-material',TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT:'/qa-material/write',TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT:'/qa-inspection',TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT:'/qa-inspection/write',TASUN_OFFICIAL_ATTACHMENT_MAX_BYTES:'1048576',TASUN_OFFICIAL_ATTACHMENT_MAX_REQUEST_BYTES:'2097152',TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS:'pdf',TASUN_MATERIAL_DROPBOX_APP_KEY:'mock-key',TASUN_MATERIAL_DROPBOX_APP_SECRET:'mock-secret',TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:'mock-refresh',DB:{prepare(sql){return{bind(...args){queries.push(args);return{async all(){return{results:sql.includes('tasun_store')?[{json:JSON.stringify(grants)}]:stored?[stored]:[]};}};}};}},...overrides};
+ const me={u:'qa',r:role,source,exp:Date.now()+60000};
+ const requireFreshSession=async()=>fresh?{ok:true,me}:{ok:false};
+ const request=(payload={page:'detail',base},opts={})=>new Request(origin+prefix+'capability',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(payload),...opts});
+ return {env,queries,me,requireFreshSession,request,call:(op='capability',payload,opts)=>handle({request:request(payload,opts),path:prefix+op,env,requireFreshSession})};
+}
+test('explicit existing grants for both pages, rejects conflicts and aliases of account',()=>{
+ assert.equal(explicitOfficialDocumentGrant(matrix(),'qa','detail'),true);
+ assert.equal(explicitOfficialDocumentGrant(matrix(),'qa','register'),true);
+ const a=matrix();a.users.qa['official-doc-detail']={page_access:false};assert.equal(explicitOfficialDocumentGrant(a,'qa','detail'),false);
+ const b=matrix();b.users.QA={};assert.equal(explicitOfficialDocumentGrant(b,'qa','detail'),false);
+ const c=matrix();delete c.users.qa['汐東文件管理表.html'].official_doc_register;assert.equal(explicitOfficialDocumentGrant(c,'qa','register'),false);
+});
+test('capability succeeds only for matching persisted target and explicit page',async()=>{
+ const f=fixture();const result=await f.call();assert.equal(result.status,200);assert.equal(result.body.canCheckFolderDeletion,false);assert.deepEqual(f.queries,[['auth-table:permMatrix'],['official-documents','row-1']]);
+ assert.equal((await f.call('capability',{page:'register',base})).status,200);
+ assert.equal((await f.call('capability',{page:'detail',base:{...base,rev:6}})).status,403);
+ assert.equal((await f.call('capability',{page:'detail',base:{...base,target:{...base.target,stageUid:'bad'}}})).status,403);
+});
+test('reject Read, non-cookie session, missing session, missing grant, foreign row and Write deletion',async()=>{
+ for(const options of [{role:'read'},{source:'access'},{source:'browser-bridge'},{grants:{users:{qa:{}}}},{stored:{...row,resourceKey:'sxdh-material-inspection-control'}},{stored:null}])assert.equal((await fixture(options).call()).status,403);
+ assert.equal((await fixture({fresh:false}).call()).status,401);
+ assert.equal((await fixture().call('delete-folder-check')).status,403);
+});
+test('disabled and overlapping roots fail closed; no provider network calls needed',async()=>{
+ for(const overrides of [{TASUN_OFFICIAL_ATTACHMENT_ENABLED:'0'},{TASUN_OFFICIAL_ATTACHMENT_POLICY:'bad'},{TASUN_OFFICIAL_ATTACHMENT_ADMIN_ROOT:'/qa-material'},{TASUN_OFFICIAL_ATTACHMENT_WRITE_ROOT:'/qa-inspection/write'},{TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD:'1'}])assert.equal((await fixture({overrides}).call()).status,503);
+ const f=fixture();assert.equal((await f.call('capability',undefined,{headers:{Origin:'https://evil.example.test'}})).status,403);
+ assert.equal((await f.call('capability',undefined,{method:'GET',body:undefined})).status,405);
+ assert.equal((await f.call('delete-folder')).status,404);
+ assert.equal((await f.call('capability',undefined,{body:'{'})).status,400);
+});
