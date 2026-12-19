@@ -50,9 +50,10 @@ export async function handleOfficialDocumentAttachmentCandidate({request,path,en
   // Each operation rechecks the exact persisted row, stage, reply, link and version.
   // No request-controlled resource, role, roots, provider or user are forwarded.
   if(!record(body.base)||!record(body.base.target)||!['detail','register'].includes(body.page))return fail(400,'BAD_INPUT');
-  if(!await bindings.authorize(me,body.page,body.base))return fail(403,'ATTACHMENT_FORBIDDEN');
+  const authorized=await bindings.authorize(me,body.page,body.base);
+  if(!authorized)return fail(403,'ATTACHMENT_FORBIDDEN');
   if(op==='capability')return {status:200,body:{ok:true,enabled:true,user:me.u,target:body.base.target,rev:body.base.rev,updatedAt:body.base.updatedAt,canCreateFolder:true,canCheckFolderDeletion:me.r==='admin',maxBytes:bindings.maxBytes}};
-  if(op==='readback')return {status:200,body:{ok:true,uid:body.base.target.rowUid,target:body.base.target,rev:body.base.rev,updatedAt:body.base.updatedAt,attachment:body.base.previousAttachment}};
+  if(op==='readback')return {status:200,body:{ok:true,uid:authorized.row.uid,target:body.base.target,rev:authorized.row.rev,updatedAt:authorized.row.updatedAt,attachment:body.base.previousAttachment,row:authorized.row}};
   if(op==='save'){
    if(typeof body.folder!=='string'||!body.folder||typeof body.name!=='string'||!body.name||typeof body.nextAttachment!=='string')return fail(400,'BAD_INPUT');
    const result=await saveOfficialDocumentAttachmentCandidate({db:env.DB,bindings,me,page:body.page,base:body.base,nextAttachment:body.nextAttachment,nextRev:body.nextRev,nextUpdatedAt:body.nextUpdatedAt,folder:body.folder,name:body.name});
