@@ -30,3 +30,15 @@ test('modal controller requires exact persisted target and never starts upload f
  assert.match(s,/data\.officialDocumentAttachmentEnabled!==true/);
  assert.match(s,/resolveOfficialDocumentAttachment\(candidate,target\)\.previousAttachment===proof\.attachment/);
 });
+
+test('saved registration entry reuses exact cloud row and original saved seed',()=>{
+ const s=read('汐東收發文登錄表.html');
+ assert.match(s,/id="btnOfficialSavedDocumentUpload" type="button">文件上傳/);
+ assert.match(s,/r950ShowRegisterSaveComplete\(resolved,savedSeed\)/);
+ const fn=s.slice(s.indexOf('async function rOfficialSavedDocumentUpload('),s.indexOf('function r950BindRegisterSaveComplete('));
+ assert.match(fn,/remote\[0\]\.rev!==local\[0\]\.rev/);
+ assert.match(fn,/resolveOfficialDocumentAttachment\(row,target\)/);
+ assert.match(fn,/controls\.length!==1/);
+ assert.match(fn,/r715OpenDocNoModal\(controls\[0\]\)/);
+ assert.doesNotMatch(fn,/saveRegister\(|cloudMerge\(/);
+});
