@@ -1221,7 +1221,19 @@ async function prepareInspectionRowsForMerge(env, incomingRows, role, now = Date
     }
     inspectionGuard.snapshot=new Map((rs.results||[]).map(raw=>[String(raw.uid),{...raw}]));
   }
-  const usedNumbers = new Map();
+  // Historical numbers remain reserved, but tombstones must not shadow the
+  // current live owner of an already issued number during an ordinary sync.
+  const reservedNumbers = new Map(), activeNumbers = new Map();
+  const claimNumber = (map, number, uid) => {
+    if (!map.has(number)) map.set(number, new Set());
+    map.get(number).add(uid);
+  };
+  const hasOtherOwner = (map, number, uid) =>
+    [...(map.get(number) || [])].some(owner => owner !== uid);
+  const rejectDuplicate = () => {
+    const error = new Error('項次 is already assigned to another row.');
+    error.status = 409; error.code = 'ITEM_NUMBER_DUPLICATE'; throw error;
+  };
   const itemNumber = value => {
     const n = Number(String(value == null ? '' : value).trim());
     return Number.isSafeInteger(n) && n > 0 ? n : 0;
@@ -1231,7 +1243,8 @@ async function prepareInspectionRowsForMerge(env, incomingRows, role, now = Date
     const number = itemNumber(row['項次']);
     if (number) {
       maxNumber = Math.max(maxNumber, number);
-      if (!usedNumbers.has(number)) usedNumbers.set(number, String(row.uid));
+      claimNumber(reservedNumbers, number, String(row.uid));
+      if (!row.deleted) claimNumber(activeNumbers, number, String(row.uid));
     }
   }
   const result = [];
@@ -1253,19 +1266,9 @@ async function prepareInspectionRowsForMerge(env, incomingRows, role, now = Date
         const error = new Error('項次 must be a positive whole number.');
         error.status = 400; error.code = 'ITEM_NUMBER_INVALID'; throw error;
       }
-      const owner = usedNumbers.get(requested);
-      if (owner && owner !== uid) {
-        const error = new Error('項次 is already assigned to another row.');
-        error.status = 409; error.code = 'ITEM_NUMBER_DUPLICATE'; throw error;
-      }
       item['項次'] = requested;
     } else if (!previous) {
       if (role === 'admin' && requested) {
-        const owner = usedNumbers.get(requested);
-        if (owner) {
-          const error = new Error('項次 is already assigned to another row.');
-          error.status = 409; error.code = 'ITEM_NUMBER_DUPLICATE'; throw error;
-        }
         item['項次'] = requested;
       } else {
         item['項次'] = ++maxNumber;
@@ -1276,14 +1279,20 @@ async function prepareInspectionRowsForMerge(env, incomingRows, role, now = Date
       const error = new Error('項次 must be a positive whole number.');
       error.status = 400; error.code = 'ITEM_NUMBER_INVALID'; throw error;
     }
-    if (!previous || finalNumber !== previousNumber) {
-      const owner = usedNumbers.get(finalNumber);
-      if (owner && owner !== uid) {
-        const error = new Error('項次 is already assigned to another row.');
-        error.status = 409; error.code = 'ITEM_NUMBER_DUPLICATE'; throw error;
-      }
+    const unchangedLive = previous && !previous.deleted && !item.deleted && finalNumber === previousNumber;
+    const retainedTombstone = previous && item.deleted && finalNumber === previousNumber;
+    if (unchangedLive) {
+      // A different active UID is a real conflict, even for an unchanged number.
+      if (hasOtherOwner(activeNumbers, finalNumber, uid)) rejectDuplicate();
+    } else if (!retainedTombstone) {
+      // New assignments, changes and restorations must not reuse a number
+      // reserved by another UID, even if that other UID is a tombstone.
+      if (hasOtherOwner(reservedNumbers, finalNumber, uid)) rejectDuplicate();
     }
-    usedNumbers.set(finalNumber, uid);
+    claimNumber(reservedNumbers, finalNumber, uid);
+    // Keep earlier live claims reserved for the whole batch. A deletion does
+    // not transfer ownership or free its historical number for another UID.
+    if (!item.deleted) claimNumber(activeNumbers, finalNumber, uid);
     maxNumber = Math.max(maxNumber, finalNumber);
     if (previous) {
       const uidTime = /^(?:ic|excel)-([0-9a-z]+)-/i.exec(uid);

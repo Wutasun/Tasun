@@ -391,4 +391,51 @@ test('candidate Worker integrates signed login, role roots, restricted upload, g
  assert.equal((await inspectionRead(admin)).rows.find(r=>r.uid===inspectionUid)['附件'],constructionUrl);
  assert.equal((await readRows(admin)).find(r=>r.uid===uid)['附件'],linkUrl);
 
+ // F-1: real Worker and isolated SQLite; historical duplicates must not
+ // shadow the live UID in either payload order.
+ const insertHistory=(id,number,stamp)=>sqlite.prepare('INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(?,?,?,?,?,1)').run(inspectionKey,id,JSON.stringify({uid:id,'項次':number,'附件':'','抽查項目':'historical fixture '+id}),stamp,stamp);
+ insertHistory('aaa-history-shared',1,200);
+ insertHistory('zzz-history-shared',1,201);
+ insertHistory('history-reserved',7,202);
+ const historySnapshot=()=>sqlite.prepare('SELECT uid,data,updatedAt,rev,deleted FROM tasun_rows WHERE resourceKey=? AND deleted=1 ORDER BY uid').all(inspectionKey).map(r=>({uid:r.uid,number:JSON.parse(r.data)['項次'],attachment:JSON.parse(r.data)['附件'],updatedAt:r.updatedAt,rev:r.rev,deleted:r.deleted}));
+ const historyBefore=historySnapshot();
+ const readConstruction=async()=> (await inspectionRead(admin)).rows;
+ const newRow={uid:'new-construction-f1','項次':8,'附件':'','抽查項目':'new fixture',updatedAt:Date.now()+100,rev:Date.now()+100,deleted:false};
+ const batch=await readConstruction();
+ const tombs=batch.filter(r=>r.deleted),active=batch.filter(r=>!r.deleted);
+ assert.equal(tombs.length,3);
+ await inspectionMerge([...tombs,...active,newRow],admin);
+ let verified=await readConstruction();
+ assert.equal(verified.find(r=>r.uid===inspectionUid)['項次'],1);
+ assert.equal(verified.find(r=>r.uid===inspectionUid)['附件'],constructionUrl);
+ assert.equal(verified.find(r=>r.uid===newRow.uid)['項次'],8);
+ assert.deepEqual(historySnapshot(),historyBefore);
+ await inspectionMerge([...verified.filter(r=>!r.deleted),...verified.filter(r=>r.deleted)],admin);
+ assert.deepEqual(historySnapshot(),historyBefore);
+
+ // Actual collisions and historical reservations remain rejected atomically.
+ const snapshot=async()=>JSON.stringify((await readConstruction()).sort((a,b)=>a.uid.localeCompare(b.uid)));
+ const beforeReject=await snapshot();
+ const fresh=verified.find(r=>r.uid===newRow.uid),nextTime=Date.now()+1000;
+ for(const number of [1,7]){
+  const rejected=await inspectionMerge([{...fresh,'項次':number,updatedAt:nextTime,rev:nextTime}],admin,409);
+  assert.equal(rejected.error,'ITEM_NUMBER_DUPLICATE');
+ }
+ const historicalNew={...newRow,uid:'new-historical-f1','項次':7,updatedAt:nextTime,rev:nextTime};
+ assert.equal((await inspectionMerge([historicalNew],admin,409)).error,'ITEM_NUMBER_DUPLICATE');
+ const duplicateA={...newRow,uid:'duplicate-a-f1','項次':9,updatedAt:nextTime,rev:nextTime};
+ const duplicateB={...duplicateA,uid:'duplicate-b-f1','抽查項目':'other fixture'};
+ assert.equal((await inspectionMerge([duplicateA,duplicateB],admin,409)).error,'ITEM_NUMBER_DUPLICATE');
+ assert.equal(await snapshot(),beforeReject);
+ // Existing Write item numbers remain authoritative; Read cannot merge.
+ await inspectionMerge([{...fresh,'項次':99,updatedAt:nextTime,rev:nextTime}],read,403);
+ await inspectionMerge([{...fresh,'項次':99,updatedAt:nextTime,rev:nextTime}],write);
+ await inspectionMerge([{...newRow,uid:'new-write-f1','抽查項目':'write fixture','項次':1,updatedAt:nextTime+100,rev:nextTime+100}],write);
+ verified=await readConstruction();
+ assert.equal(verified.find(r=>r.uid===newRow.uid)['項次'],8);
+ assert.equal(verified.find(r=>r.uid==='new-write-f1')['項次'],9);
+ assert.equal(verified.find(r=>r.uid===inspectionUid)['附件'],constructionUrl);
+ assert.deepEqual(historySnapshot(),historyBefore);
+ assert.equal((await readRows(admin)).find(r=>r.uid===uid)['附件'],linkUrl);
+
 });
