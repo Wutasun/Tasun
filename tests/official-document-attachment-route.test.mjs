@@ -44,7 +44,7 @@ test('disabled and overlapping roots fail closed; no provider network calls need
 test('readback requires independent persisted version, exact target and link',async()=>{
  const f=fixture();
  const read=await f.call('readback',{page:'detail',base});
- assert.deepEqual(read,{status:200,body:{ok:true,uid:'row-1',target:base.target,rev:7,updatedAt:9,attachment:''}});
+ assert.deepEqual(read,{status:200,body:{ok:true,uid:'row-1',target:base.target,rev:7,updatedAt:9,attachment:'',row:{...JSON.parse(row.data),uid:'row-1',rev:7,updatedAt:9,deleted:false}}});
  assert.equal((await f.call('readback',{page:'detail',base:{...base,previousAttachment:'wrong'}})).status,403);
  assert.equal((await f.call('readback',{page:'detail',base:{...base,updatedAt:10}})).status,403);
  assert.equal((await f.call('save',{page:'detail',base})).status,400);
