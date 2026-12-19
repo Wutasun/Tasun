@@ -1,7 +1,7 @@
 // Adapter shared by the two existing R715 document-number dialogs.
 import {createOfficialAttachmentTransport} from './official-document-attachment-flow.mjs';
 import {mountOfficialDocumentAttachmentWizard} from './official-document-attachment-wizard.mjs';
-import {resolveOfficialDocumentAttachment} from './tasun-api/official-document-attachment-target-candidate.mjs';
+import {resolveOfficialDocumentAttachment} from './official-document-attachment-target.mjs';
 export function createOfficialDocumentModalController({page,getSession,getApiBase,getBearer,readCloud,locate,isClean,project,onComplete,legacyDrive,notify}={}){
  let active=null;
  const el=id=>document.getElementById(id);

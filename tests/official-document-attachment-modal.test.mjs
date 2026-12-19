@@ -42,3 +42,11 @@ test('saved registration entry reuses exact cloud row and original saved seed',(
  assert.match(fn,/r715OpenDocNoModal\(controls\[0\]\)/);
  assert.doesNotMatch(fn,/saveRegister\(|cloudMerge\(/);
 });
+
+// Both Pages build workflows exclude tasun-api from the public site.
+test('public attachment module graph does not depend on excluded Worker source',()=>{
+ const paths=['official-document-attachment-target.mjs','official-document-attachment-modal.mjs','official-document-attachment-wizard.mjs','official-document-attachment-flow.mjs'];
+ for(const path of paths){const source=read(path);assert.doesNotMatch(source,/['"]\.\/tasun-api\//);}
+ const register=read('汐東收發文登錄表.html');assert.ok(register.includes('import("./official-document-attachment-target.mjs")'));
+ assert.match(read('tasun-api/official-document-attachment-target-candidate.mjs'),/from '\.\.\/official-document-attachment-target\.mjs'/);
+});
