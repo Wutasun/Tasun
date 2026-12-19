@@ -61,7 +61,8 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
  function clear(j){if(!same(read(),j))fail('ATTACHMENT_JOURNAL_CHANGED');storage.removeItem(key);if(read()!==null)fail('ATTACHMENT_JOURNAL_UNAVAILABLE');}
  const lock=fn=>locks.request(key,{mode:'exclusive'},fn);
  const context=()=>({page,base});
- function original(j){return j?.owner===owner&&j.page===page&&j.formId===formId&&same(j.base,base);}
+ function matching(j){return j?.owner===owner&&j.page===page&&sameTarget(j.base.target,base.target);}
+ function original(j){return matching(j)&&j.formId===formId&&same(j.base,base);}
  async function perform(fn,{allowPending=false}={}){
   check();if(busy)fail('ATTACHMENT_BUSY');busy=true;
   try{return await lock(async()=>{check();if(!allowPending&&read())fail('ATTACHMENT_PENDING');const seq=epoch;const result=await fn(()=>{check();if(seq!==epoch)fail('ATTACHMENT_CONTEXT_CHANGED');});return result;});}
@@ -77,7 +78,7 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
   if(root&&lower(root)!==lower(r.root))fail('ATTACHMENT_FOLDER_UNVERIFIED');
   root=r.root;folder=r.path;folders=copy(r.folders);return {root,folder,folders:copy(folders)};
  }
- function state(){return {busy,authorized:!!cap,canCreateFolder:cap?.canCreateFolder===true,canCheckFolderDeletion:cap?.canCheckFolderDeletion===true,folder,root,folders:copy(folders),file:file?{name:file.name,size:file.size}:null,pending:read()?.phase??null};}
+ function state(){const j=read();return {busy,ownsPending:matching(j),originalPending:original(j),authorized:!!cap,canCreateFolder:cap?.canCreateFolder===true,canCheckFolderDeletion:cap?.canCheckFolderDeletion===true,folder,root,folders:copy(folders),file:file?{name:file.name,size:file.size}:null,pending:read()?.phase??null};}
  return {
   state,
   authorize:()=>perform(after=>refreshCapability(after)),
@@ -97,7 +98,7 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
    if(!same(read(),j)||!restricted(r)||r.folder.toLowerCase()!==folder.toLowerCase())fail('ATTACHMENT_UPLOAD_UNCONFIRMED');
    write({...j,phase:'uploaded',nextAttachment:r.url});return {ok:true};
   }),
-  status:()=>perform(async after=>{const j=read();if(!j||!original(j)||j.phase!=='upload-pending')fail('ATTACHMENT_PENDING');const r=await request('status',{...context(),folder:j.folder,name:j.name});after();return {fileState:r.fileState};},{allowPending:true}),
+  status:()=>perform(async after=>{const j=read();if(!matching(j)||j.phase!=='upload-pending')fail('ATTACHMENT_PENDING');const r=await request('status',{...context(),folder:j.folder,name:j.name});after();return {fileState:r.fileState};},{allowPending:true}),
   confirm:()=>perform(async after=>{
    const j=read();if(!original(j)||j.phase!=='uploaded')fail('ATTACHMENT_PENDING');
    const r=await request('verify',{...context(),folder:j.folder,name:j.name,url:j.nextAttachment});after();
@@ -118,9 +119,21 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
    return {ok:true,proof:copy(verified),journal:copy(sent)};
   },{allowPending:true}),
   recoverReadback:()=>perform(async after=>{
-   const j=read();if(!j||j.phase!=='sent'||j.page!==page||!sameTarget(j.base.target,base.target))fail('ATTACHMENT_PENDING');
+   const j=read();if(!matching(j)||j.phase!=='sent')fail('ATTACHMENT_PENDING');
    const r=await request('readback',{page,base:{target:j.base.target,rev:j.nextRev,updatedAt:j.nextUpdatedAt,previousAttachment:j.nextAttachment}});
    after();if(!same(read(),j)||!exact(r,j))fail('ATTACHMENT_WRITE_UNCONFIRMED');return {ok:true,proof:copy(r),journal:copy(j)};
+  },{allowPending:true}),
+  // Explicitly abandon an unsent operation or a definitively rejected save.
+  // Unknown uploads and possibly committed writes must remain pending.
+  recoverAbandoned:()=>perform(async after=>{
+   const j=read();if(!matching(j)||!['uploaded','prepared','rejected'].includes(j.phase))fail('ATTACHMENT_PENDING');
+   const r=await request('readback',context());after();
+   if(!same(read(),j)||r?.ok!==true||r.uid!==base.target.rowUid||!sameTarget(r.target,base.target)||r.rev!==base.rev||r.updatedAt!==base.updatedAt||r.attachment!==base.previousAttachment)fail('ATTACHMENT_WRITE_UNCONFIRMED');
+   return {ok:true,abandoned:true,proof:copy(r),journal:copy(j)};
+  },{allowPending:true}),
+  acknowledgeAbandoned:({journal,proof})=>perform(async after=>{
+   const j=read();if(!matching(j)||!same(j,journal)||!['uploaded','prepared','rejected'].includes(j.phase)||proof?.ok!==true||proof.uid!==base.target.rowUid||!sameTarget(proof.target,base.target)||proof.rev!==base.rev||proof.updatedAt!==base.updatedAt||proof.attachment!==base.previousAttachment)fail('ATTACHMENT_WRITE_UNCONFIRMED');
+   after();clear(j);return true;
   },{allowPending:true}),
   // Page must install the independently read cloud row before calling this.
   acknowledgeProjection:({journal,proof})=>perform(async after=>{const j=read();if(!same(j,journal)||j.phase!=='sent'||!exact(proof,j))fail('ATTACHMENT_WRITE_UNCONFIRMED');after();clear(j);return true;},{allowPending:true}),
