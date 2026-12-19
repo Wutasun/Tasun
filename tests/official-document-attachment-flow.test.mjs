@@ -16,8 +16,8 @@ function fixture({uploadError=false,saveError=false,readbackError=false}={}){
   if(op==='upload'){if(uploadError)throw Error('network');return {ok:true,url,audience:'no_one',folder:b.folder};}
   if(op==='status')return {ok:true,fileState:'present'};
   if(op==='verify')return {ok:true,url,audience:'no_one',folder:b.folder};
-  if(op==='save'){if(saveError)throw Error('network');return {ok:true,uid:'row',target,attachment:url,rev:b.nextRev,updatedAt:b.nextUpdatedAt};}
-  if(op==='readback'){if(readbackError)throw Error('network');return {ok:true,uid:'row',target,attachment:url,rev:b.base.rev,updatedAt:b.base.updatedAt};}
+  if(op==='save'){if(saveError==='rejected')throw Object.assign(Error('rejected'),{rejected:true});if(saveError)throw Error('network');return {ok:true,uid:'row',target,attachment:url,rev:b.nextRev,updatedAt:b.nextUpdatedAt};}
+  if(op==='readback'){if(readbackError)throw Error('network');return {ok:true,uid:'row',target,attachment:b.base.previousAttachment,rev:b.base.rev,updatedAt:b.base.updatedAt};}
   throw Error('unexpected operation');
  }
  const create=(formId='form-1')=>createOfficialAttachmentFlow({page:'detail',base,formId,getSession:()=>session,isCurrent:()=>live,isEnabled:()=>enabled,request,storage,locks,now:()=>20});
@@ -55,4 +55,30 @@ test('transport sends signed bearer only to configured HTTPS API, binary metadat
  assert.equal(seen[0].u,'https://qa.example.test/api/tasun/official-documents/attachment/upload');
  assert.equal(seen[0].o.headers.Authorization,'Bearer mock-session');assert.equal(JSON.parse(decodeURIComponent(seen[0].o.headers['x-tasun-attachment-meta'])).size,25);assert.equal(seen[0].o.body,file);
  assert.throws(()=>createOfficialAttachmentTransport({apiBase:'http://qa.example.test'}),/ATTACHMENT_API_INVALID/);
+});
+
+test('explicit recovery for unsent or rejected save adopts verified cloud data, never resends',async()=>{
+ for(const phase of ['uploaded','prepared','rejected']){
+  const x=fixture({saveError:phase==='rejected'?'rejected':false}),f=x.create();await beforeUpload(f);await f.upload();
+  if(phase!=='uploaded')await f.confirm();
+  if(phase==='rejected')await assert.rejects(f.save());
+  assert.equal(f.state().pending,phase);
+  f.close();const reopened=x.create('new-form');
+  assert.equal(reopened.state().originalPending,false);assert.equal(reopened.state().ownsPending,true);
+  const writes=x.calls.filter(c=>c.op==='save'||c.op==='upload').length;
+  const out=await reopened.recoverAbandoned();
+  assert.equal(out.abandoned,true);assert.equal(out.proof.attachment,base.previousAttachment);
+  assert.equal(reopened.state().pending,phase);
+  await reopened.acknowledgeAbandoned(out);assert.equal(reopened.state().pending,null);
+  assert.equal(x.calls.filter(c=>c.op==='save'||c.op==='upload').length,writes);
+ }
+});
+test('unknown upload or possibly committed write cannot be abandoned',async()=>{
+ for(const options of [{uploadError:true},{saveError:true}]){
+  const x=fixture(options),f=x.create();await beforeUpload(f);
+  if(options.uploadError){await assert.rejects(f.upload());assert.equal((await x.create('reopened').status()).fileState,'present');}
+  else{await f.upload();await f.confirm();await assert.rejects(f.save());}
+  await assert.rejects(x.create('reopened').recoverAbandoned(),/ATTACHMENT_PENDING/);
+  assert.ok(f.state().pending);
+ }
 });
