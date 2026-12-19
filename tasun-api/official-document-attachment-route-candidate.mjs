@@ -1,11 +1,11 @@
-// Dormant official-document route. Worker wiring is intentionally deferred
-// until the transactional write and ordinary-merge guard are both reviewed.
+// Official-document attachment route candidate; disabled unless explicitly configured.
 import {createOfficialDocumentAttachmentBindings} from './official-document-attachment-bindings-candidate.mjs';
+import {saveOfficialDocumentAttachmentCandidate} from './official-document-attachment-merge-candidate.mjs';
 const prefix='/api/tasun/official-documents/attachment/';
-const operations=new Map([['capability',null],['folders','listFolders'],['create-folder','createFolder'],['status','inspectDirectoryFile'],['delete-folder-check','checkFolderDeletion'],['upload','uploadDirectoryFile'],['verify','verifyDirectoryLink']]);
+const operations=new Map([['capability',null],['folders','listFolders'],['create-folder','createFolder'],['status','inspectDirectoryFile'],['delete-folder-check','checkFolderDeletion'],['upload','uploadDirectoryFile'],['verify','verifyDirectoryLink'],['save',null],['readback',null]]);
 const fail=(status,error)=>({status,body:{ok:false,error}});
 const record=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
-const signedEditor=m=>m&&typeof m.u==='string'&&m.u&&['admin','write'].includes(m.r)&&m.source==='cookie'&&Number.isFinite(m.exp)&&m.exp>Date.now();
+const signedEditor=m=>m&&typeof m.u==='string'&&m.u&&['admin','write'].includes(m.r)&&(m.source===undefined||m.source==='cookie')&&Number.isFinite(m.exp)&&m.exp>Date.now();
 async function boundedJson(request,limit){
  if(!request.body||!Number.isSafeInteger(limit)||limit<1)return fail(400,'BAD_INPUT');
  const length=request.headers.get('Content-Length');
@@ -52,10 +52,20 @@ export async function handleOfficialDocumentAttachmentCandidate({request,path,en
   if(!record(body.base)||!record(body.base.target)||!['detail','register'].includes(body.page))return fail(400,'BAD_INPUT');
   if(!await bindings.authorize(me,body.page,body.base))return fail(403,'ATTACHMENT_FORBIDDEN');
   if(op==='capability')return {status:200,body:{ok:true,enabled:true,user:me.u,target:body.base.target,rev:body.base.rev,updatedAt:body.base.updatedAt,canCreateFolder:true,canCheckFolderDeletion:me.r==='admin',maxBytes:bindings.maxBytes}};
+  if(op==='readback')return {status:200,body:{ok:true,uid:body.base.target.rowUid,target:body.base.target,rev:body.base.rev,updatedAt:body.base.updatedAt,attachment:body.base.previousAttachment}};
+  if(op==='save'){
+   if(typeof body.folder!=='string'||!body.folder||typeof body.name!=='string'||!body.name||typeof body.nextAttachment!=='string')return fail(400,'BAD_INPUT');
+   const result=await saveOfficialDocumentAttachmentCandidate({db:env.DB,bindings,me,page:body.page,base:body.base,nextAttachment:body.nextAttachment,nextRev:body.nextRev,nextUpdatedAt:body.nextUpdatedAt,folder:body.folder,name:body.name});
+   return {status:200,body:result};
+  }
   const role=me.r;
   const args=op==='folders'||op==='delete-folder-check'?{role,path:body.path}:op==='create-folder'?{role,path:body.path,name:body.name}:op==='status'?{role,folder:body.folder,name:body.name}:op==='verify'?{role,folder:body.folder,name:body.name,url:body.url}:binary?{role,folder:body.folder,name:body.name,size:body.size,stream:request.body}:{role,folder:body.folder,name:body.name,base64:body.base64};
   const result=await bindings.service[operations.get(op)](args);
   if(!result||typeof result.ok!=='boolean')return fail(502,'ATTACHMENT_RESPONSE_INVALID');
   return {status:result.ok?200:400,body:result};
- }catch{return fail(500,'ATTACHMENT_REQUEST_FAILED');}
+ }catch(e){
+  const codes=new Set(['OFFICIAL_ATTACHMENT_BASE_CONFLICT','OFFICIAL_ATTACHMENT_TARGET_INVALID','OFFICIAL_ATTACHMENT_ALIAS_CONFLICT','OFFICIAL_ATTACHMENT_UNVERIFIED','OFFICIAL_ATTACHMENT_VERSION_INVALID','OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID','ATTACHMENT_FORBIDDEN','ATTACHMENT_DISABLED','ATTACHMENT_CONCURRENT_WRITE','ATTACHMENT_WRITE_UNAVAILABLE','ATTACHMENT_WRITE_UNCONFIRMED']);
+  if(codes.has(e?.code))return fail([400,403,409,503].includes(e.status)?e.status:409,e.code);
+  return fail(500,'ATTACHMENT_REQUEST_FAILED');
+ }
 }
