@@ -13,7 +13,7 @@ function fixture({uploadError=false,saveError=false,readbackError=false}={}){
   calls.push({op,b,file});const context={ok:true,target,rev:7,updatedAt:9};
   if(op==='capability')return {...context,user:'qa',enabled:true,maxBytes:1024,canCreateFolder:true};
   if(op==='folders')return {ok:true,path:b.path||'/qa-docs',root:'/qa-docs',folders:b.path?[]:[{path:'/qa-docs/child',name:'child'}]};
-  if(op==='upload'){if(uploadError)throw Error('network');return {ok:true,url,audience:'no_one',folder:b.folder};}
+  if(op==='upload'){if(uploadError==='preflight')throw Object.assign(Error('invalid extension'),{uploadNotStarted:true});if(uploadError==='http400')throw Object.assign(Error('ambiguous'),{status:400,rejected:true});if(uploadError)throw Error('network');return {ok:true,url,audience:'no_one',folder:b.folder};}
   if(op==='status')return {ok:true,fileState:'present'};
   if(op==='verify')return {ok:true,url,audience:'no_one',folder:b.folder};
   if(op==='save'){if(saveError==='rejected')throw Object.assign(Error('rejected'),{rejected:true});if(saveError)throw Error('network');return {ok:true,uid:'row',target,attachment:url,rev:b.nextRev,updatedAt:b.nextUpdatedAt};}
@@ -80,5 +80,22 @@ test('unknown upload or possibly committed write cannot be abandoned',async()=>{
   else{await f.upload();await f.confirm();await assert.rejects(f.save());}
   await assert.rejects(x.create('reopened').recoverAbandoned(),/ATTACHMENT_PENDING/);
   assert.ok(f.state().pending);
+ }
+});
+
+test('only explicit preflight rejection is recoverable; generic HTTP 400 remains unknown',async()=>{
+ for(const kind of ['preflight','http400']){
+  const x=fixture({uploadError:kind}),f=x.create();await beforeUpload(f);await assert.rejects(f.upload());
+  assert.equal(f.state().pending,kind==='preflight'?'upload-rejected':'upload-pending');
+  const reopened=x.create('new-form');
+  if(kind==='preflight'){const result=await reopened.recoverAbandoned();await reopened.acknowledgeAbandoned(result);assert.equal(reopened.state().pending,null);}
+  else await assert.rejects(reopened.recoverAbandoned(),/ATTACHMENT_PENDING/);
+  assert.equal(x.calls.filter(c=>c.op==='upload').length,1);assert.equal(x.calls.filter(c=>c.op==='save').length,0);
+ }
+});
+test('transport trusts explicit preflight marker only on known input rejection',async()=>{
+ for(const [status,value,expected] of [[400,{ok:false,error:'ATTACHMENT_FILE_REQUIRED',uploadNotStarted:true},true],[400,{ok:false,error:'ATTACHMENT_FILE_REQUIRED'},false],[400,{ok:false,error:'UPLOAD_FAILED_OR_CONFLICT',uploadNotStarted:true},false],[503,{ok:false,error:'ATTACHMENT_FILE_REQUIRED',uploadNotStarted:true},false]]){
+  const request=createOfficialAttachmentTransport({apiBase:'https://qa.example.test',fetchImpl:async()=>({ok:false,status,json:async()=>value})});
+  await assert.rejects(request('upload',{page:'detail',base}, {size:25}),e=>e.uploadNotStarted===expected);
  }
 });

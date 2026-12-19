@@ -32,7 +32,7 @@ function linkProjection(row){
   if(!record(node))return;
   const inactive=deleted||node.deleted===true||node.deleted===1||node.deleted==='1'||node.deleted==='true';
   for(const [k,v] of Object.entries(node)){
-   if(/文號.*(?:__url|_url|URL)$/i.test(k)){
+   if(/文號[\s\S]*(?:__url|_url|URL)$/i.test(k)){
     if(v===undefined||v===null||v==='')continue;
     if(typeof v!=='string')deny('OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID',503);
     const field=k.replace(/(?:__url|_url|URL)$/i,'');

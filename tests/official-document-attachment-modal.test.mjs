@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,copyFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 for(const path of ['汐東收發文明細表.html','汐東收發文登錄表.html']){
  test(path+' mounts shared wizard only in the R715 document-number dialog',()=>{
@@ -49,4 +52,11 @@ test('public attachment module graph does not depend on excluded Worker source',
  for(const path of paths){const source=read(path);assert.doesNotMatch(source,/['"]\.\/tasun-api\//);}
  const register=read('汐東收發文登錄表.html');assert.ok(register.includes('import("./official-document-attachment-target.mjs")'));
  assert.match(read('tasun-api/official-document-attachment-target-candidate.mjs'),/from '\.\.\/official-document-attachment-target\.mjs'/);
+});
+
+test('published-file fixture can load the actual controller module without Worker directory',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'official-doc-pages-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ for(const name of ['official-document-attachment-target.mjs','official-document-attachment-flow.mjs','official-document-attachment-wizard.mjs','official-document-attachment-modal.mjs'])copyFileSync(new URL('../'+name,import.meta.url),join(dir,name));
+ const mod=await import(pathToFileURL(join(dir,'official-document-attachment-modal.mjs')).href);
+ assert.equal(typeof mod.createOfficialDocumentModalController,'function');
 });

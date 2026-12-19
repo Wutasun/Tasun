@@ -14,7 +14,7 @@ const text=x=>typeof x==='string'&&x.length>0&&x===x.trim();
 const validBase=b=>b&&text(b.target?.rowUid)&&text(b.target?.stageUid)&&text(b.target?.docNo)&&b.target?.field==='文號'&&['起始文件','監造回覆','統包回覆來文'].includes(b.target.stageType)&&(b.target.stageType==='監造回覆'?text(b.target.replyUid):!b.target.replyUid)&&num(b.rev)&&num(b.updatedAt)&&typeof b.previousAttachment==='string';
 const restricted=r=>r?.ok===true&&r.audience==='no_one'&&text(r.folder)&&text(r.url)&&(()=>{try{const u=new URL(r.url);return u.protocol==='https:'&&['dropbox.com','www.dropbox.com'].includes(u.hostname)&&!u.username&&!u.password&&!u.port;}catch{return false;}})();
 const exact=(r,j)=>r?.ok===true&&r.uid===j.base.target.rowUid&&sameTarget(r.target,j.base.target)&&r.rev===j.nextRev&&r.updatedAt===j.nextUpdatedAt&&r.attachment===j.nextAttachment;
-const validJournal=j=>j&&typeof j.owner==='string'&&['detail','register'].includes(j.page)&&text(j.formId)&&validBase(j.base)&&['upload-pending','uploaded','prepared','sent','rejected'].includes(j.phase)&&text(j.name)&&text(j.folder)&&(!['uploaded','prepared','sent','rejected'].includes(j.phase)||text(j.nextAttachment))&&(!['prepared','sent','rejected'].includes(j.phase)||(num(j.nextRev)&&num(j.nextUpdatedAt)&&j.nextRev>j.base.rev&&j.nextUpdatedAt>j.base.updatedAt));
+const validJournal=j=>j&&typeof j.owner==='string'&&['detail','register'].includes(j.page)&&text(j.formId)&&validBase(j.base)&&['upload-pending','upload-rejected','uploaded','prepared','sent','rejected'].includes(j.phase)&&text(j.name)&&text(j.folder)&&(!['uploaded','prepared','sent','rejected'].includes(j.phase)||text(j.nextAttachment))&&(!['prepared','sent','rejected'].includes(j.phase)||(num(j.nextRev)&&num(j.nextUpdatedAt)&&j.nextRev>j.base.rev&&j.nextUpdatedAt>j.base.updatedAt));
 export function createOfficialAttachmentTransport({apiBase,getBearer,fetchImpl=globalThis.fetch}={}){
  const root=new URL(apiBase);
  if(root.protocol!=='https:'||root.username||root.password||root.pathname!=='/'||root.search||root.hash)fail('ATTACHMENT_API_INVALID');
@@ -34,7 +34,7 @@ export function createOfficialAttachmentTransport({apiBase,getBearer,fetchImpl=g
   try{
    const res=await fetchImpl(new URL(prefix+op,root),{method:'POST',headers,body:payload,credentials:'include',cache:'no-store',redirect:'error',signal:controller.signal});
    const value=await res.json();
-   if(!res.ok||value?.ok!==true)throw Object.assign(new Error('ATTACHMENT_REQUEST_REJECTED'),{code:'ATTACHMENT_REQUEST_REJECTED',status:res.status,serverCode:typeof value?.error==='string'?value.error:'',rejected:[400,401,403,409].includes(res.status)});
+   if(!res.ok||value?.ok!==true)throw Object.assign(new Error('ATTACHMENT_REQUEST_REJECTED'),{code:'ATTACHMENT_REQUEST_REJECTED',status:res.status,serverCode:typeof value?.error==='string'?value.error:'',rejected:[400,401,403,409].includes(res.status),uploadNotStarted:op==='upload'&&res.status===400&&value?.ok===false&&value.uploadNotStarted===true&&['ATTACHMENT_FILE_REQUIRED','FOLDER_FORBIDDEN'].includes(value.error)});
    return value;
   }finally{clearTimeout(timer);}
  };
@@ -94,7 +94,10 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
    if(file.size>cap.maxBytes)fail('ATTACHMENT_FILE_REQUIRED');
    const j={owner,page,formId,base,phase:'upload-pending',folder,name:file.name,size:file.size};
    write(j); // Persist BEFORE sending; even a timeout cannot authorize another upload.
-   const r=await request('upload',{...context(),folder,name:file.name},file);after();
+   let r;
+   try{r=await request('upload',{...context(),folder,name:file.name},file);}
+   catch(e){if(current()&&same(read(),j)&&e?.uploadNotStarted===true)write({...j,phase:'upload-rejected'});throw e;}
+   after();
    if(!same(read(),j)||!restricted(r)||r.folder.toLowerCase()!==folder.toLowerCase())fail('ATTACHMENT_UPLOAD_UNCONFIRMED');
    write({...j,phase:'uploaded',nextAttachment:r.url});return {ok:true};
   }),
@@ -126,13 +129,13 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
   // Explicitly abandon an unsent operation or a definitively rejected save.
   // Unknown uploads and possibly committed writes must remain pending.
   recoverAbandoned:()=>perform(async after=>{
-   const j=read();if(!matching(j)||!['uploaded','prepared','rejected'].includes(j.phase))fail('ATTACHMENT_PENDING');
+   const j=read();if(!matching(j)||!['upload-rejected','uploaded','prepared','rejected'].includes(j.phase))fail('ATTACHMENT_PENDING');
    const r=await request('readback',context());after();
    if(!same(read(),j)||r?.ok!==true||r.uid!==base.target.rowUid||!sameTarget(r.target,base.target)||r.rev!==base.rev||r.updatedAt!==base.updatedAt||r.attachment!==base.previousAttachment)fail('ATTACHMENT_WRITE_UNCONFIRMED');
    return {ok:true,abandoned:true,proof:copy(r),journal:copy(j)};
   },{allowPending:true}),
   acknowledgeAbandoned:({journal,proof})=>perform(async after=>{
-   const j=read();if(!matching(j)||!same(j,journal)||!['uploaded','prepared','rejected'].includes(j.phase)||proof?.ok!==true||proof.uid!==base.target.rowUid||!sameTarget(proof.target,base.target)||proof.rev!==base.rev||proof.updatedAt!==base.updatedAt||proof.attachment!==base.previousAttachment)fail('ATTACHMENT_WRITE_UNCONFIRMED');
+   const j=read();if(!matching(j)||!same(j,journal)||!['upload-rejected','uploaded','prepared','rejected'].includes(j.phase)||proof?.ok!==true||proof.uid!==base.target.rowUid||!sameTarget(proof.target,base.target)||proof.rev!==base.rev||proof.updatedAt!==base.updatedAt||proof.attachment!==base.previousAttachment)fail('ATTACHMENT_WRITE_UNCONFIRMED');
    after();clear(j);return true;
   },{allowPending:true}),
   // Page must install the independently read cloud row before calling this.

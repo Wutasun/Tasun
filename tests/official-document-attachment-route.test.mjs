@@ -54,3 +54,11 @@ test('verified bearer session without source property is accepted, unsigned brid
  assert.equal((await f.call()).status,200);
  assert.equal((await fixture({source:'browser-session-bridge-r146'}).call()).status,403);
 });
+
+test('invalid extension is rejected before Dropbox access with explicit safe recovery marker',async t=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('unexpected provider request');});
+ const f=fixture();
+ const result=await f.call('upload',{page:'detail',base,folder:'/qa-docs/write',name:'not-allowed.exe',base64:'QUI='});
+ assert.deepEqual(result,{status:400,body:{ok:false,error:'ATTACHMENT_FILE_REQUIRED',uploadNotStarted:true}});
+ assert.equal(calls,0);
+});

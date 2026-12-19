@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
 import {buildOfficialAttachmentWrite,assertOfficialOrdinaryAttachmentUnchanged,writeOfficialOrdinaryCandidateBatch,saveOfficialDocumentAttachmentCandidate} from '../tasun-api/official-document-attachment-merge-candidate.mjs';
 const doc=()=>({uid:'row-1',項次:2,文號:'QA-001',文號__url:'old-start',文件處理歷程:[{階段UID:'s1',階段類型:'起始文件',文號:'QA-001',文號__url:'old-start',rev:3,updatedAt:3},{階段UID:'s2',階段類型:'監造回覆',文號:'QA-002',rev:4,updatedAt:4,監造回覆明細清單:[{回覆明細UID:'r1',文號:'QA-002',文號__url:'old-one',rev:4,updatedAt:4},{回覆明細UID:'r2',文號:'QA-002',文號__url:'old-two',rev:4,updatedAt:4}]}]});
 const raw=(data=doc())=>({resourceKey:'official-documents',uid:data.uid,data:JSON.stringify(data),rev:7,updatedAt:9,deleted:0});
@@ -50,4 +51,52 @@ test('single save verifies restricted link, rechecks authority and row, never re
  assert.equal(out.ok,true);assert.equal(db.batches.length,1);assert.equal(db.batches[0].length,1);assert.ok(db.queries[0].args.includes(auth.matrixJson));
  for(const opts of [{verified:false},{changed:true}]){const d=mockDB();await assert.rejects(saveOfficialDocumentAttachmentCandidate({...args,db:d,bindings:bindings(opts)}));assert.equal(d.batches.length,0);}
  for(const d of [mockDB({error:new Error('NOT NULL constraint failed: tasun_rows.resourceKey')}),mockDB({unconfirmed:true})]){await assert.rejects(saveOfficialDocumentAttachmentCandidate({...args,db:d,bindings:bindings()}));assert.equal(d.batches.length,1);}
+});
+
+test('legacy multiline, flattened and compact document-number links cannot bypass ordinary merge',()=>{
+ for(const field of ['回覆文號\n(監造)','回覆文號 (監造)','回覆文號(監造)']){
+  for(const suffix of ['__url','_url','URL']){
+   const key=field+suffix,old={...doc(),[field]:'legacy-doc',[key]:'old-legacy'};
+   assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged(old,{...old,主旨:'normal-edit'}));
+   for(const next of [{...old,[key]:'new-legacy'},{...old,[key]:''},{...old,[field]:'different'}])assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(old,next),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+   assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(doc(),old),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+  }
+ }
+});
+function realSqlFixture(t){
+ const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
+ sqlite.exec("CREATE TABLE tasun_rows(resourceKey TEXT NOT NULL,uid TEXT NOT NULL,data TEXT NOT NULL,updatedAt INTEGER NOT NULL,rev INTEGER NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(resourceKey,uid)); CREATE TABLE tasun_users(username TEXT PRIMARY KEY,enabled INTEGER); CREATE TABLE tasun_auth(username TEXT PRIMARY KEY,role TEXT); CREATE TABLE tasun_store(id TEXT PRIMARY KEY,json TEXT); INSERT INTO tasun_users VALUES('qa',1); INSERT INTO tasun_auth VALUES('qa','write');");
+ const auth=authority();sqlite.prepare("INSERT INTO tasun_store VALUES('auth-table:permMatrix',?)").run(auth.matrixJson);
+ const insert=x=>sqlite.prepare('INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(?,?,?,?,?,?)').run(x.resourceKey,x.uid,x.data,x.updatedAt,x.rev,x.deleted);
+ const read=uid=>({...sqlite.prepare("SELECT resourceKey,uid,data,updatedAt,rev,deleted FROM tasun_rows WHERE resourceKey='official-documents' AND uid=?").get(uid)});
+ let beforeBatch=null;
+ const db={prepare(sql){return {bind(...args){return {run(){const r=sqlite.prepare(sql).run(...args);return {success:true,meta:{changes:Number(r.changes)}};}};}};},async batch(statements){
+  if(beforeBatch)beforeBatch();
+  sqlite.exec('BEGIN');try{const results=statements.map(s=>s.run());sqlite.exec('COMMIT');return results;}catch(e){sqlite.exec('ROLLBACK');throw e;}
+ }};
+ return {sqlite,auth,insert,read,db,race:fn=>beforeBatch=fn};
+}
+test('real SQLite CAS succeeds, rejects changed raw JSON and rolls back a conflicting multi-row batch',async t=>{
+ const f=realSqlFixture(t),a=raw(),b=raw({...doc(),uid:'row-2'});f.insert(a);f.insert(b);
+ const edit=x=>({...x,rev:8,updatedAt:10,data:JSON.stringify({...JSON.parse(x.data),主旨:'ordinary-edit'})});
+ const authority={...f.auth,access:false};
+ await writeOfficialOrdinaryCandidateBatch({db:f.db,snapshot:new Map([[a.uid,a]]),rows:[edit(a)],authority});
+ assert.deepEqual(f.read(a.uid),edit(a));
+ const a2=f.read(a.uid),b2=f.read(b.uid);
+ const next=x=>({...edit(x),rev:9,updatedAt:11});
+ const raced=JSON.stringify({...JSON.parse(b2.data),主旨:'concurrent'});
+ f.race(()=>f.sqlite.prepare('UPDATE tasun_rows SET data=? WHERE uid=?').run(raced,b.uid));
+ await assert.rejects(writeOfficialOrdinaryCandidateBatch({db:f.db,snapshot:new Map([[a.uid,a2],[b.uid,b2]]),rows:[next(a2),next(b2)],authority}),/ATTACHMENT_CONCURRENT_WRITE/);
+ assert.deepEqual(f.read(a.uid),a2);assert.equal(f.read(b.uid).data,raced);
+});
+test('real SQLite attachment transaction preserves unrelated data and rejects live account and permission races',async t=>{
+ const args={me:{r:'write'},page:'detail',...payload,folder:'/qa-docs/write',name:'qa.pdf'};
+ for(const race of ['none','matrix','disabled','role','raw-json']){
+  const f=realSqlFixture(t),before=raw(),other=raw({...doc(),uid:'other'});f.insert(before);f.insert(other);
+  const bindings={async authorize(){return {raw:before,authority:f.auth};},service:{async verifyDirectoryLink(){return {ok:true,url:payload.nextAttachment,audience:'no_one',folder:'/qa-docs/write'};}}};
+  f.race(()=>{if(race==='matrix')f.sqlite.exec("UPDATE tasun_store SET json='{}'");if(race==='disabled')f.sqlite.exec("UPDATE tasun_users SET enabled=0");if(race==='role')f.sqlite.exec("UPDATE tasun_auth SET role='read'");if(race==='raw-json')f.sqlite.prepare('UPDATE tasun_rows SET data=? WHERE uid=?').run(JSON.stringify({...doc(),主旨:'concurrent'}),before.uid);});
+  if(race==='none'){const result=await saveOfficialDocumentAttachmentCandidate({...args,db:f.db,bindings});assert.equal(result.ok,true);assert.deepEqual(f.read(before.uid),buildOfficialAttachmentWrite(before,payload));}
+  else{await assert.rejects(saveOfficialDocumentAttachmentCandidate({...args,db:f.db,bindings}),/ATTACHMENT_CONCURRENT_WRITE/);assert.equal(f.read(before.uid).rev,before.rev);assert.equal(JSON.parse(f.read(before.uid).data).文件處理歷程[1].監造回覆明細清單[1].文號__url,'old-two');}
+  assert.deepEqual(f.read(other.uid),other);
+ }
 });

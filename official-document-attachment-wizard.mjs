@@ -52,7 +52,7 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
   save.disabled=locked||!s.originalPending||s.pending!=='prepared';
   inspect.disabled=locked||!s.ownsPending||s.pending!=='upload-pending';
   recover.disabled=locked||!s.ownsPending||s.pending!=='sent';
-  abandon.disabled=locked||!s.ownsPending||!['uploaded','prepared','rejected'].includes(s.pending);
+  abandon.disabled=locked||!s.ownsPending||!['upload-rejected','uploaded','prepared','rejected'].includes(s.pending);
   cancel.disabled=locked;
  }
  async function run(fn,success){
@@ -83,7 +83,7 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
  const save=button('儲存 5',()=>run(async()=>finish(await flow.save())));
  const inspect=button('查詢未確認檔案',()=>run(()=>flow.status(),r=>r.fileState==='present'?'檔案存在；不代表本次新上傳成功。禁止重送。':'檔案狀態：'+String(r.fileState||'未確認')+'；不得自動重送。'));
  const recover=button('重新核對雲端（不重送）',()=>run(async()=>finish(await flow.recoverReadback())));
- const abandon=button('採用雲端資料（安全復原）',()=>{if(window.confirm('確定放棄尚未送出的附件變更或已遭伺服器拒絕的儲存？僅採用目前雲端資料，不重送、不刪除 Dropbox 檔案。'))run(async()=>finish(await flow.recoverAbandoned()));});
+ const abandon=button('採用雲端資料（安全復原）',()=>{if(window.confirm('確定放棄尚未送出的附件變更、確定未執行的上傳或已遭伺服器拒絕的儲存？僅採用目前雲端資料，不重送、不刪除 Dropbox 檔案。'))run(async()=>finish(await flow.recoverAbandoned()));});
  function close(){if(closed)return;closed=true;flow.close();panel.remove();onClose?.();}
  const cancel=button('取消',()=>{let p;try{p=flow.state().pending;}catch{p='unknown';}if(p&&!window.confirm('已有待確認紀錄。關閉不會刪除 Dropbox 檔案，也不會重送或清除紀錄。確定關閉？'))return;close();});
  controls.append(choose,file,drive,select,parent,create,refresh,deletion,upload,confirm,save,inspect,recover,abandon,cancel);

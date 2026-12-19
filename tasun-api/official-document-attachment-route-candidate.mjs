@@ -63,7 +63,10 @@ export async function handleOfficialDocumentAttachmentCandidate({request,path,en
   const args=op==='folders'||op==='delete-folder-check'?{role,path:body.path}:op==='create-folder'?{role,path:body.path,name:body.name}:op==='status'?{role,folder:body.folder,name:body.name}:op==='verify'?{role,folder:body.folder,name:body.name,url:body.url}:binary?{role,folder:body.folder,name:body.name,size:body.size,stream:request.body}:{role,folder:body.folder,name:body.name,base64:body.base64};
   const result=await bindings.service[operations.get(op)](args);
   if(!result||typeof result.ok!=='boolean')return fail(502,'ATTACHMENT_RESPONSE_INVALID');
-  return {status:result.ok?200:400,body:result};
+  // Only known provider preflight validation rejections prove no upload began.
+  // Never infer this from HTTP status, a later upload/share failure or a timeout.
+  const preflightRejected=op==='upload'&&result.ok===false&&result.stage===undefined&&result.uploadConfirmed===undefined&&['ATTACHMENT_FILE_REQUIRED','FOLDER_FORBIDDEN'].includes(result.error);
+  return {status:result.ok?200:400,body:preflightRejected?{...result,uploadNotStarted:true}:result};
  }catch(e){
   const codes=new Set(['OFFICIAL_ATTACHMENT_BASE_CONFLICT','OFFICIAL_ATTACHMENT_TARGET_INVALID','OFFICIAL_ATTACHMENT_ALIAS_CONFLICT','OFFICIAL_ATTACHMENT_UNVERIFIED','OFFICIAL_ATTACHMENT_VERSION_INVALID','OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID','ATTACHMENT_FORBIDDEN','ATTACHMENT_DISABLED','ATTACHMENT_CONCURRENT_WRITE','ATTACHMENT_WRITE_UNAVAILABLE','ATTACHMENT_WRITE_UNCONFIRMED']);
   if(codes.has(e?.code))return fail([400,403,409,503].includes(e.status)?e.status:409,e.code);
