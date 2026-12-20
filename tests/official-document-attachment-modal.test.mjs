@@ -79,3 +79,31 @@ test('register start direction edit synchronizes only the active start mirror',(
  assert.match(save,/rOfficialSyncStartDirection\(row,r706StageHistory\(row,false\),now\)/);
  assert.ok(save.indexOf('row[R706_STAGE_HISTORY_KEY]=history')<save.indexOf('r706ApplySummary(row)'));
 });
+
+test('subject modal reuses existing option authority and document upload, not a second attachment field',()=>{
+ const s=read('汐東收發文登錄表.html');
+ assert.match(s,/id="rOfficialSubjectSelect"/);
+ assert.match(s,/id="btnOfficialSubjectUpload"[^>]*>文件上傳/);
+ assert.match(s,/r715NormalizeOptionItems\(r727FieldOptions\("主旨",form,form\?\.dataset\.r706StageType\)\)/);
+ assert.match(s,/r783WriteFormField\(form,subject\?input\.name:field,nextValue,undefined/);
+ const code=s.slice(s.indexOf('function rOfficialSubjectControls('),s.indexOf('function r727ShowFieldOptionModal('));
+ assert.match(code,/doc\.closest\("\.r908ReplyEntryCard"\)===card/);
+ assert.match(code,/matches\.length===1\?matches\[0\]:null/);
+ assert.match(code,/if\(changed\|\|!locator\|\|!rOfficialSubjectFormClean\(controls\.form\)\)/);
+ assert.match(code,/r727HideFieldOptionModal\(\);r715OpenDocNoModal\(doc\)/);
+ assert.doesNotMatch(code,/saveRegister\(|cloudMerge\(|fetch\(|__url/);
+});
+test('subject shortcut chooses only the exact reply and rejects stale or ambiguous controls',()=>{
+ const s=read('汐東收發文登錄表.html');
+ const source=s.slice(s.indexOf('function rOfficialSubjectControls('),s.indexOf('function rOfficialRefreshSubjectOptions('));
+ const resolve=Function('r715FieldKey','r783FindFormControl','r909IsOwnDocumentControl',source+'\nreturn rOfficialSubjectControls;')(x=>x,(form,name)=>form.controls.find(x=>x.name===name),x=>x.dataset.r908Field==='文號'||x.name==='文號');
+ const form={id:'r706StageForm',isConnected:true,controls:[],querySelectorAll(){return this.controls;}};
+ const a={dataset:{}},b={dataset:{}};
+ const control=(name,field,card)=>({name,dataset:{r908Field:field},isConnected:true,closest(q){return q==='form'?form:card;}});
+ const subject=control('reply_b_subject','主旨',b),first=control('reply_a_no','文號',a),second=control('reply_b_no','文號',b);
+ form.controls=[subject,first,second];const ctx={field:'主旨',form,input:subject};
+ assert.equal(resolve(ctx).doc,second);
+ form.controls.push(control('other_b_no','文號',b));assert.equal(resolve(ctx).doc,null);
+ b.dataset.r908Deleted='1';assert.equal(resolve(ctx),null);delete b.dataset.r908Deleted;
+ subject.isConnected=false;assert.equal(resolve(ctx),null);
+});

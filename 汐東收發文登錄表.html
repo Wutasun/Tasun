@@ -2313,10 +2313,16 @@ html,body{background:
       <div class="field">
         <label class="label" id="r727FieldOptionLabel" for="r727FieldOptionInput">新增選項</label>
         <input id="r727FieldOptionInput" type="text" autocomplete="off" />
+        <div id="rOfficialSubjectOptions" style="display:none;margin-top:8px">
+          <label class="label" for="rOfficialSubjectSelect">既有主旨（下拉選擇）</label>
+          <select id="rOfficialSubjectSelect" style="width:100%;max-width:100%" aria-label="既有主旨"></select>
+          <div class="r727OptionHint">可選擇既有主旨或直接輸入新增值。附件與本階段文號共用；新資料須先儲存並確認雲端同步。</div>
+        </div>
       </div>
       <div class="r727OptionHint">新增值會寫入目前工項的專用下拉選項，並沿用既有去重、tombstone 與雲端同步流程；不會修改明細表既有資料列。</div>
     </div>
     <div class="modalFoot">
+      <button class="btn ghost" id="btnOfficialSubjectUpload" type="button" style="display:none">文件上傳</button>
       <button class="btn ghost" id="btnR727FieldOptionCancel" type="button">取消</button>
       <button class="btn" id="btnR727FieldOptionApply" type="button">套用</button>
     </div>
@@ -5700,6 +5706,55 @@ function r727FieldOptions(field,form,stageType){
   return values;
 }
 let r727AddOptionContext=null;
+// Subject is a text option, not a second attachment authority. Resolve only
+// the exact live subject and its own document, never a parent or another reply.
+function rOfficialSubjectControls(ctx){
+ const form=ctx?.form,input=ctx?.input;
+ if(!form?.isConnected||!input?.isConnected||input.closest("form")!==form||input.readOnly||input.disabled)return null;
+ if(!["registerForm","editForm","r706StageForm"].includes(form.id)||r715FieldKey(ctx.field)!=="主旨")return null;
+ if(input.dataset.r727SourceSubject==="true"||r715FieldKey(input.dataset.r908Field||input.dataset.r783FieldId||input.name)!=="主旨")return null;
+ if(r783FindFormControl(form,input.name)!==input)return null;
+ const card=input.closest(".r908ReplyEntryCard");
+ if(card?.dataset.r908Deleted==="1")return null;
+ const matches=Array.from(form.querySelectorAll("[name]")).filter(doc=>r909IsOwnDocumentControl(doc)&&doc.closest(".r908ReplyEntryCard")===card&&doc.isConnected&&!doc.disabled&&!doc.readOnly);
+ return {form,input,doc:matches.length===1?matches[0]:null};
+}
+function rOfficialRefreshSubjectOptions(field,form,value){
+ const box=document.getElementById("rOfficialSubjectOptions"),select=document.getElementById("rOfficialSubjectSelect"),button=document.getElementById("btnOfficialSubjectUpload");
+ if(!box||!select||!button)return;
+ const subject=r715FieldKey(field)==="主旨";
+ box.style.display=subject?"":"none";button.style.display=subject?"":"none";select.replaceChildren();
+ if(!subject)return;
+ const options=r715NormalizeOptionItems(r727FieldOptions("主旨",form,form?.dataset.r706StageType));
+ const first=document.createElement("option");first.value="";first.textContent=options.length?"請選擇既有主旨":"尚無既有主旨，可直接輸入";select.appendChild(first);
+ options.forEach(item=>{const option=document.createElement("option");option.value=item.value;option.textContent=item.label;select.appendChild(option);});
+ select.value=options.some(item=>item.value===value)?value:"";
+}
+function rOfficialSubjectUpload(){
+ if(!canWrite()||window.__TASUN_AUTH_BLOCKED__)return false;
+ const ctx=r727AddOptionContext,controls=rOfficialSubjectControls(ctx);
+ if(!controls||!controls.doc){toast("找不到本階段唯一文號，請先確認文號及主旨。");return false;}
+ const value=r706Text(document.getElementById("r727FieldOptionInput")?.value);
+ if(!value){toast("請先輸入或選擇主旨。");return false;}
+ const doc=controls.doc;
+ if(!r706Text(doc.value)){toast("請先填寫本階段文號。");return false;}
+ const locator=rOfficialDocumentAttachmentLocate(doc);
+ // New or dirty documents must use the ordinary explicit save and readback.
+ // Applying the subject here never invokes saveRegister or the upload API.
+ const changed=value!==r706Text(controls.input.value);
+ if(changed||!locator||!rOfficialSubjectFormClean(controls.form)){
+  if(changed&&!r727ApplyFieldOption())return false;
+  if(!changed)r727HideFieldOptionModal();
+  toast(controls.form.id==="registerForm"?"請先按「儲存收／發文」，雲端同步後於完成視窗點選「文件上傳」。":"請先儲存本階段修改並完成雲端同步，再由主旨或文號開啟文件上傳。");
+  return false;
+ }
+ r727HideFieldOptionModal();r715OpenDocNoModal(doc);return true;
+}
+function rOfficialSubjectFormClean(form){
+ if(r852ActiveSyncRunId>0||window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__?.pending===true)return false;
+ return form.id==="editForm"?!unsaved:form.id==="r706StageForm"&&!r706StageDirty;
+}
+
 function r727ShowFieldOptionModal(field,input){
   const modal=document.getElementById("r727FieldOptionModal"),title=document.getElementById("r727FieldOptionTitle"),label=document.getElementById("r727FieldOptionLabel"),value=document.getElementById("r727FieldOptionInput");
   if(!modal||!title||!label||!value){console.warn("[Tasun R727] add-option modal DOM missing");return false;}
@@ -5708,6 +5763,7 @@ function r727ShowFieldOptionModal(field,input){
   title.textContent="新增「"+plain+"」選項";
   label.textContent=plain+"新增值";
   value.value=r715FieldKey(field)===r715FieldKey(R901_REPLY_UNIT_FIELD)?"":r706Text(input&&input.value);
+  rOfficialRefreshSubjectOptions(field,r727AddOptionContext.form,value.value);
   modal.classList.add("show");modal.setAttribute("aria-hidden","false");
   setTimeout(()=>{value.focus();value.select();},0);
   return true;
@@ -5721,10 +5777,11 @@ function r727ApplyFieldOption(){
   if(!r727AddOptionContext)return false;
   const value=r706Text((document.getElementById("r727FieldOptionInput")||{}).value);
   if(!value){toast("請輸入新增選項。");return false;}
-  const field=r727AddOptionContext.field,form=r727AddOptionContext.form,input=r783FindFormControl(form,field);
+  const field=r727AddOptionContext.field,form=r727AddOptionContext.form,subject=r715FieldKey(field)==="主旨",subjectControls=subject?rOfficialSubjectControls(r727AddOptionContext):null,input=subject?subjectControls?.input:r783FindFormControl(form,field);
+  if(subject&&(!input||!canWrite()||window.__TASUN_AUTH_BLOCKED__)){toast("主旨欄位已變更或權限不足，請重新開啟。");return false;}
   r706SaveOption(field,value);
   const replyUnit=r715FieldKey(field)===r715FieldKey(R901_REPLY_UNIT_FIELD),nextValue=replyUnit?r907ReplyUnitDisplay([...r907ReplyUnitValues(input&&input.value),value]):value;
-  if(input)r783WriteFormField(form,field,nextValue,undefined,{source:"field-option-modal"});else{console.warn("[Tasun R783] add-option target live control missing",field);toast("找不到「"+String(field).replace(/\n/g," ")+"」顯示框，請重新整理後再試。");return false;}
+  if(input){const ok=r783WriteFormField(form,subject?input.name:field,nextValue,undefined,{source:"field-option-modal"});if(subject&&!ok){toast("主旨未能寫回原欄位，請重新開啟確認。");return false;}}else{console.warn("[Tasun R783] add-option target live control missing",field);toast("找不到「"+String(field).replace(/\n/g," ")+"」顯示框，請重新整理後再試。");return false;}
   Promise.resolve(typeof r715SyncOptionStore==="function"?r715SyncOptionStore():true).catch(()=>false);
   r727HideFieldOptionModal();return true;
 }
@@ -5736,6 +5793,8 @@ function r727BindFieldOptionModal(){
   close.addEventListener("click",r727HideFieldOptionModal);
   cancel.addEventListener("click",r727HideFieldOptionModal);
   apply.addEventListener("click",r727ApplyFieldOption);
+  document.getElementById("btnOfficialSubjectUpload")?.addEventListener("click",rOfficialSubjectUpload);
+  document.getElementById("rOfficialSubjectSelect")?.addEventListener("change",ev=>{if(r715FieldKey(r727AddOptionContext?.field)==="主旨"&&ev.target.value)input.value=ev.target.value;});
   input.addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();r727ApplyFieldOption();}else if(ev.key==="Escape"){r727HideFieldOptionModal();}});
   modal.addEventListener("pointerdown",ev=>{if(ev.target===modal)r727HideFieldOptionModal();});
   return true;
