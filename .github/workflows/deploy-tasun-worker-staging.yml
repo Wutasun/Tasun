@@ -12,13 +12,16 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
+  issues: read
+  actions: read
 
 concurrency:
   group: tasun-staging-worker-deploy
   cancel-in-progress: false
 
 env:
-  REVIEWED_SOURCE_SHA: "5421133722b9e012b0f3e14cf84cc53233b0fafc"
+  REVIEWED_SOURCE_SHA: "db3605449ed3b5522b6b315d69ac6d39bc9cb0d3"
   PR222_STAGING_REF: refs/heads/fix/official-documents-staging-deploy-20261220
   PR222_STAGING_ORIGIN: https://tasun-official-documents-pr222-preview.tasun-g3-pr104-preview.pages.dev
 
@@ -42,6 +45,43 @@ jobs:
             echo "::error::PR222 Staging isolation and rollback readiness have not been verified for this exact source. No deployment."
             exit 1
           fi
+
+      - name: Verify current PR head, completed CI and exact Codex review
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+          api='https://api.github.com/repos/'+os.environ['GITHUB_REPOSITORY']
+          sha=os.environ['REVIEWED_SOURCE_SHA']
+          def get(path):
+              req=urllib.request.Request(api+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'})
+              with urllib.request.urlopen(req,timeout=20) as response:
+                  return json.load(response)
+          try:
+              pr=get('/pulls/222')
+              if pr.get('state')!='open' or pr.get('draft') is not True or pr.get('head',{}).get('sha')!=sha:
+                  raise ValueError('PR head or draft state changed')
+              for run_id, name in [(50627745397,'R1144 TDD'),(50627745395,'Tasun regression checks')]:
+                  run=get('/actions/runs/'+str(run_id))
+                  if run.get('head_sha')!=sha or run.get('name')!=name or run.get('status')!='completed' or run.get('conclusion')!='success':
+                      raise ValueError('Required CI not passed on pinned source')
+              # Stable bot comment ID; do not accept a user-authored copy of the summary.
+              comment=get('/issues/comments/7869181664')
+              if comment.get('user',{}).get('login')!='chatgpt-codex-connector[bot]':
+                  raise ValueError('Review summary author mismatch')
+              match=re.search(r'<!-- codex-review-state:v1 (\{[^\n]+\}) -->',comment.get('body',''))
+              review=json.loads(match.group(1))['code_review'] if match else {}
+              if (review.get('commit_sha')!=sha or review.get('status')!='completed'
+                  or review.get('has_unresolved_findings') is not False
+                  or review.get('has_any_findings') is not False):
+                  raise ValueError('Current source not cleared by Codex')
+          except Exception:
+              raise SystemExit('PR/CI/Codex gate not satisfied. No deployment.')
+          print('Verified current Draft PR, two existing CI successes and completed Codex review of exact pinned source.')
+          PY
 
       - name: Check out the reviewed source, not the deployment branch
         uses: actions/checkout@v6
@@ -78,8 +118,10 @@ jobs:
         shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          PR222_OFFICIAL_ADMIN: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_ADMIN_ROOT }}
-          PR222_OFFICIAL_WRITE: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_WRITE_ROOT }}
+          PR222_OFFICIAL_RECEIVE_ADMIN: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_RECEIVE_ADMIN_ROOT }}
+          PR222_OFFICIAL_RECEIVE_WRITE: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_RECEIVE_WRITE_ROOT }}
+          PR222_OFFICIAL_SEND_ADMIN: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_SEND_ADMIN_ROOT }}
+          PR222_OFFICIAL_SEND_WRITE: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_SEND_WRITE_ROOT }}
           PR222_MATERIAL_ADMIN: ${{ vars.TASUN_PR222_STAGING_MATERIAL_ADMIN_ROOT }}
           PR222_MATERIAL_WRITE: ${{ vars.TASUN_PR222_STAGING_MATERIAL_WRITE_ROOT }}
           PR222_INSPECTION_ADMIN: ${{ vars.TASUN_PR222_STAGING_INSPECTION_ADMIN_ROOT }}
@@ -112,7 +154,7 @@ jobs:
                   raise SystemExit('Missing or invalid verified Staging directory configuration: ' + key)
               return value
           groups = {g: (root('PR222_'+g+'_ADMIN'), root('PR222_'+g+'_WRITE'))
-                    for g in ('OFFICIAL','MATERIAL','INSPECTION')}
+                    for g in ('OFFICIAL_RECEIVE','OFFICIAL_SEND','MATERIAL','INSPECTION')}
           def within(child, parent):
               child, parent = child.casefold(), parent.casefold()
               return child.startswith(parent + '/')
@@ -121,10 +163,16 @@ jobs:
           for g,(admin,write) in groups.items():
               if not within(write,admin):
                   raise SystemExit('Staging write directory must be a strict descendant of its admin directory: '+g)
-          for a in groups['OFFICIAL']:
-              for b in groups['MATERIAL'] + groups['INSPECTION']:
-                  if overlaps(a,b):
-                      raise SystemExit('Official-document directory overlaps another resource.')
+          # Fixed synthetic test namespace; never use the two real business folders.
+          # Paths are relative to the verified Staging OAuth namespace.
+          for group, expected in [('OFFICIAL_RECEIVE','/Tasun-PR222-QA/收文'),('OFFICIAL_SEND','/Tasun-PR222-QA/發文')]:
+              if groups[group][0].casefold()!=expected.casefold():
+                  raise SystemExit('Official-document test root is outside the dedicated PR222 QA namespace.')
+              others=groups['OFFICIAL_SEND' if group=='OFFICIAL_RECEIVE' else 'OFFICIAL_RECEIVE']+groups['MATERIAL']+groups['INSPECTION']
+              for a in groups[group]:
+                  for b in others:
+                      if overlaps(a,b):
+                          raise SystemExit('Official-document direction roots overlap another direction or resource.')
           vals = {
             'TASUN_PR222_STAGING_ADAPTER':'1',
             'TASUN_OFFICIAL_ATTACHMENT_ENABLED':'1',
@@ -137,8 +185,11 @@ jobs:
             'TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS':'pdf',
           }
           for g,(admin,write) in groups.items():
-              vals['TASUN_'+g+'_ATTACHMENT_ADMIN_ROOT']=admin
-              vals['TASUN_'+g+'_ATTACHMENT_WRITE_ROOT']=write
+              # Existing material/inspection configuration is supplied only
+              # after its live values have been verified as part of readiness.
+              prefix='TASUN_OFFICIAL_ATTACHMENT_'+g.removeprefix('OFFICIAL_') if g.startswith('OFFICIAL_') else 'TASUN_'+g+'_ATTACHMENT'
+              vals[prefix+'_ADMIN_ROOT']=admin
+              vals[prefix+'_WRITE_ROOT']=write
           if any(k in cfg['vars'] for k in vals):
               raise SystemExit('Unexpected duplicate feature settings in reviewed Staging config.')
           # All new settings are isolated Staging variables; secrets are not read,
@@ -156,7 +207,7 @@ jobs:
               or parsed['vars'].get('TASUN_OFFICIAL_ATTACHMENT_ORIGIN') != os.environ['PR222_STAGING_ORIGIN']):
               raise SystemExit('Staging Origin mismatch.')
           pathlib.Path('tasun-api/wrangler.pr222.staging.toml').write_text(generated,encoding='utf-8')
-          print('Verified pinned source, fixed Staging Worker/D1, explicit feature configuration and disjoint directories.')
+          print('Verified pinned source, fixed Staging Worker/D1, receive/send QA namespace and disjoint role roots.')
           PY
 
       - name: Verify isolated Pages project before Worker deployment
@@ -195,7 +246,7 @@ jobs:
       - name: Record reviewed source and retained checks
         shell: bash
         run: |
-          printf 'Reviewed PR222 source: %s\nStaging adapter dispatch: %s\nPrior CI: 50623386684 / 50623386711 PASS\nCodex review: no findings on reviewed source.\nStaging-only adapter tests passed before deployment.\nWorker target: tasun-worker-staging\n' "$REVIEWED_SOURCE_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Reviewed PR222 source: %s\nStaging adapter dispatch: %s\nPrior CI: 50627745397 / 50627745395 PASS\nCodex review: no findings on reviewed source.\nStaging-only adapter tests passed before deployment.\nWorker target: tasun-worker-staging\n' "$REVIEWED_SOURCE_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
   deploy-staging-preview:
     needs: deploy-staging
