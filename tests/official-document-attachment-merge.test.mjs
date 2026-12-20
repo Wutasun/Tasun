@@ -100,3 +100,34 @@ test('real SQLite attachment transaction preserves unrelated data and rejects li
   assert.deepEqual(f.read(other.uid),other);
  }
 });
+
+test('all explicit historical attachment aliases read by R573/R615 are guarded, including normalized names',()=>{
+ for(const key of ['收/發文附件__url','收/發文附件_url','收/發文附件URL','收/發文附件Url','收 / 發文附件 URL','回覆文號超連結','回覆文號 URL','回覆文號（監造）__url','回覆文號\\n(監造)_url']){
+  const old={...doc(),[key]:'legacy-link'};
+  assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged(old,{...old,主旨:'unrelated-edit'}));
+  for(const next of [{...old,[key]:'replacement'},{...old,[key]:''},Object.fromEntries(Object.entries(old).filter(([k])=>k!==key))])assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(old,next),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+  assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(doc(),old),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+ }
+});
+
+test('raw legacy hyperlink fallback cannot be injected, cleared or changed at root or nested stage',()=>{
+ const links=['https://fixture.invalid/a.pdf','www.example.invalid/a.pdf','fixture.dropbox.com/a','/local-file','[label](https://fixture.invalid/a.pdf)',JSON.stringify({text:'file',url:'https://fixture.invalid/a.pdf'}),{text:'file',href:'https://fixture.invalid/a.pdf'}];
+ for(const key of ['收/發文附件','附件','文件連結','附件連結','收/發文附件名稱','回覆文號\n(監造)']){
+  for(const link of links){
+   const old={...doc(),[key]:link};
+   assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged(old,{...old,主旨:'unrelated-edit'}));
+   assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(doc(),old),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+   assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(old,{...old,[key]:'plain-label'}),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+   assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(old,{...old,[key]:'https://fixture.invalid/replacement'}),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+  }
+ }
+ const old=doc();old.文件處理歷程[1]['回覆文號超連結']='legacy-link';
+ const next=structuredClone(old);next.文件處理歷程[1]['回覆文號超連結']='changed';
+ assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(old,next),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+});
+test('legacy root links bind to the document number while plain unrelated fields stay editable',()=>{
+ const old={...doc(),'收/發文附件URL':'legacy-link','回覆文號（監造）':'reply-number','回覆文號超連結':'legacy-reply'};
+ assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(old,{...old,'回覆文號（監造）':'another-reply'}),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+ assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged({...doc(),附件:'plain-name',來源文號:'old-number'},{...doc(),附件:'new-name',來源文號:'new-number'}));
+ assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged({...doc(),'文件編號\n(來文)__url':'old-incoming-file'},{...doc(),'文件編號\n(來文)__url':'new-incoming-file'}));
+});

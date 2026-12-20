@@ -14,6 +14,37 @@ function hydrate(raw){
 }
 function sameRaw(a,b){return !!a&&!!b&&['resourceKey','uid','data','rev','updatedAt','deleted'].every(k=>a[k]===b[k]);}
 const historyKeys=new Set(['文件處理歷程','documentStageHistory','stageHistory','監造回覆明細清單','展延歷程','extensionHistory','extensions']);
+// R573/R615 readers accept explicit legacy aliases, normalized labels and
+// raw link-bearing values (including JSON objects and Markdown). Protect the
+// actual stored fields, not only the first visible URL, to prevent shadowing.
+const compactLabel=k=>k.replace(/\\n/g,'').replace(/[\s()（）\u200b-\u200d\u2060\ufeff]/g,'').toLowerCase();
+const rawAttachmentLabels=new Set(['收/發文附件','附件','文件連結','附件連結']);
+const linkSuffix=/(?:__url|_url|url)$/i;
+function explicitLinkField(k){
+ const label=compactLabel(k);
+ return label==='回覆文號超連結'||(linkSuffix.test(label)&&(/文號/.test(label)||label.replace(linkSuffix,'')==='收/發文附件'));
+}
+function rawLinkField(k){
+ const label=compactLabel(k);
+ return rawAttachmentLabels.has(label)||label==='收/發文附件名稱'||label.includes('文號')&&!linkSuffix.test(label)&&label!=='回覆文號超連結';
+}
+function hasLegacyUrl(v){
+ const normalized=typeof v==='string'?v.replace(/[\u200b-\u200d\u2060\ufeff]/g,'').trim():'';
+ const looks=s=>/^(https?:\/\/|file:\/\/|ftp:\/\/|mailto:|\/|\.\/|\.\.\/|www\.)/i.test(s)||/(?:dropbox\.com|drive\.google\.com|docs\.google\.com|onedrive\.live\.com|sharepoint\.com)/i.test(s);
+ if(record(v))return ['url','href','link','webUrl','openUrl','text','display','label','name','title','value'].some(key=>typeof v[key]==='string'&&looks(v[key].trim()));
+ if(!normalized)return false;
+ if(normalized[0]==='{'){try{const parsed=JSON.parse(normalized);if(record(parsed)&&hasLegacyUrl(parsed))return true;}catch{}}
+ const md=normalized.match(/^\s*\[([^\]]+)\]\(([^)]+)\)\s*$/);
+ return looks(normalized)||(md!==null&&looks(md[2].trim()));
+}
+function associatedDocNo(node,key){
+ const label=compactLabel(key),field=label.replace(linkSuffix,'');
+ const candidates=field==='收/發文附件'||rawAttachmentLabels.has(label)||label==='收/發文附件名稱'?['文號']:
+  field==='回覆文號超連結'||field==='回覆文號'?['回覆文號監造','回覆文號']:[field];
+ // Bind every actual matching field, including normalized legacy labels.
+ const matches=Object.keys(node).filter(k=>candidates.includes(compactLabel(k))&&typeof node[k]==='string').sort();
+ return JSON.stringify(matches.map(k=>[k,node[k]]));
+}
 // Include old aliases and serialized histories, not just the currently visible URL.
 // Stable persisted IDs permit reordering, while ambiguous legacy paths fail closed.
 function linkProjection(row){
@@ -32,11 +63,13 @@ function linkProjection(row){
   if(!record(node))return;
   const inactive=deleted||node.deleted===true||node.deleted===1||node.deleted==='1'||node.deleted==='true';
   for(const [k,v] of Object.entries(node)){
-   if(/文號[\s\S]*(?:__url|_url|URL)$/i.test(k)){
+   if(explicitLinkField(k)){
     if(v===undefined||v===null||v==='')continue;
     if(typeof v!=='string')deny('OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID',503);
-    const field=k.replace(/(?:__url|_url|URL)$/i,'');
-    out.set(JSON.stringify([...path,k]),{value:v,docNo:typeof node[field]==='string'?node[field]:null,inactive});
+    out.set(JSON.stringify([...path,k]),{value:v,docNo:associatedDocNo(node,k),inactive});
+   }else if(rawLinkField(k)&&hasLegacyUrl(v)){
+    // A raw field containing a URL cannot be added, removed or rewritten by ordinary sync.
+    out.set(JSON.stringify([...path,k]),{value:JSON.stringify(v),docNo:associatedDocNo(node,k),inactive});
    }else if(historyKeys.has(k)&&typeof v==='string'&&v.trim()){
     let parsed;try{parsed=JSON.parse(v);}catch{deny('OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID',503);}
     if(!Array.isArray(parsed))deny('OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID',503);
