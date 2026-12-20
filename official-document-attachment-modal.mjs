@@ -1,7 +1,7 @@
 // Adapter shared by the two existing R715 document-number dialogs.
 import {createOfficialAttachmentTransport} from './official-document-attachment-flow.mjs';
 import {mountOfficialDocumentAttachmentWizard} from './official-document-attachment-wizard.mjs';
-import {resolveOfficialDocumentAttachment} from './official-document-attachment-target.mjs';
+import {resolveOfficialDocumentAttachment,resolveOfficialDocumentDirection} from './official-document-attachment-target.mjs';
 export function createOfficialDocumentModalController({page,getSession,getApiBase,getBearer,readCloud,locate,isClean,project,onComplete,legacyDrive,notify}={}){
  let active=null;
  const el=id=>document.getElementById(id);
@@ -54,6 +54,7 @@ export function createOfficialDocumentModalController({page,getSession,getApiBas
    const matches=data.rows.filter(r=>r?.uid===locator.rowUid&&!r.deleted);
    if(matches.length!==1)throw Error('ATTACHMENT_TARGET_INVALID');
    const row=matches[0],target={...locator,docNo:c.docNo,field:'文號'},resolved=resolveOfficialDocumentAttachment(row,target);
+   try{target.direction=resolveOfficialDocumentDirection(row,target);}catch{notify('請先確認並儲存本階段「收／發文」選項，再執行文件上傳。');return;}
    if(resolved.previousAttachment!==c.oldUrl)throw Error('ATTACHMENT_BASE_CONFLICT');
    const base={target,rev:row.rev,updatedAt:row.updatedAt,previousAttachment:resolved.previousAttachment};
    const formId=globalThis.crypto?.randomUUID?.();if(!formId)throw Error('ATTACHMENT_CONTEXT_INVALID');

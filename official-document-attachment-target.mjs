@@ -34,3 +34,16 @@ export function validateOfficialDocumentAttachmentBase(row,base){
  if(typeof base.previousAttachment!=='string'||resolved.previousAttachment!==base.previousAttachment)fail('OFFICIAL_ATTACHMENT_BASE_CONFLICT');
  return resolved;
 }
+
+// Direction is an explicit persisted choice, never inferred from a stage type,
+// a document number, a root row's direction for a follow-up, or a request path.
+export function resolveOfficialDocumentDirection(row,target){
+ const resolved=resolveOfficialDocumentAttachment(row,target);
+ const stage=one(list(row[history]),'階段UID',target.stageUid);
+ const value=target.stageType==='起始文件'?row['收/發文']:stage['收/發文'];
+ if(!['收文','發文'].includes(value))fail('OFFICIAL_ATTACHMENT_DIRECTION_REQUIRED');
+ const mirror=target.stageType==='起始文件'?stage:resolved.node;
+ if(mirror&&mirror!==row&&mirror['收/發文']!==undefined&&mirror['收/發文']!==null&&mirror['收/發文']!==''&&mirror['收/發文']!==value)fail('OFFICIAL_ATTACHMENT_DIRECTION_CONFLICT');
+ if(target.direction!==undefined&&target.direction!==value)fail('OFFICIAL_ATTACHMENT_DIRECTION_CONFLICT');
+ return value;
+}

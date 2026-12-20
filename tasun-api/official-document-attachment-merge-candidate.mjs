@@ -174,10 +174,10 @@ export async function saveOfficialDocumentAttachmentCandidate({db,bindings,me,pa
  if(!bindings||typeof bindings.authorize!=='function'||typeof bindings.service?.verifyDirectoryLink!=='function')deny('ATTACHMENT_DISABLED',503);
  const first=await bindings.authorize(me,page,base);if(!first)deny('ATTACHMENT_FORBIDDEN',403);
  const row=buildOfficialAttachmentWrite(first.raw,{base,nextAttachment,nextRev,nextUpdatedAt});
- let result;try{result=await bindings.service.verifyDirectoryLink({role:me.r,url:nextAttachment,folder,name});}catch{deny('OFFICIAL_ATTACHMENT_UNVERIFIED',400);}
+ let result;try{result=await bindings.service.verifyDirectoryLink({role:me.r,direction:first.direction,url:nextAttachment,folder,name});}catch{deny('OFFICIAL_ATTACHMENT_UNVERIFIED',400);}
  if(result?.ok!==true||result.url!==nextAttachment||result.audience!=='no_one'||typeof result.folder!=='string'||!result.folder.startsWith('/'))deny('OFFICIAL_ATTACHMENT_UNVERIFIED',400);
  const second=await bindings.authorize(me,page,base);
- if(!second||!sameRaw(first.raw,second.raw)||first.authority.matrixJson!==second.authority.matrixJson||first.authority.username!==second.authority.username||first.authority.role!==second.authority.role)deny('OFFICIAL_ATTACHMENT_BASE_CONFLICT');
+ if(!second||first.direction!==second.direction||!sameRaw(first.raw,second.raw)||first.authority.matrixJson!==second.authority.matrixJson||first.authority.username!==second.authority.username||first.authority.role!==second.authority.role)deny('OFFICIAL_ATTACHMENT_BASE_CONFLICT');
  await guardedBatch({db,snapshot:new Map([[row.uid,first.raw]]),rows:[row],authority:second.authority,ordinary:false});
  return {ok:true,uid:row.uid,rev:row.rev,updatedAt:row.updatedAt,target:base.target,attachment:nextAttachment};
 }

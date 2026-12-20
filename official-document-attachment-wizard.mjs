@@ -36,7 +36,7 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
   let s;try{s=flow.state();}catch(e){status(labels[e.code]||'待確認紀錄無法讀取，已停止。');for(const b of controls.querySelectorAll('button,select,input'))b.disabled=true;cancel.disabled=false;return;}
   const locked=working||s.busy;
   info.textContent=s.file?'檔案：'+s.file.name+'（'+s.file.size.toLocaleString('zh-TW')+' bytes）':'尚未選擇檔案';
-  current.textContent='目前授權目錄：'+(s.folder||'尚未開啟');
+  current.textContent='本階段：'+s.direction+'；目前授權目錄：'+(s.folder||'尚未開啟');
   select.replaceChildren(node('option',{value:''},'使用目前目錄'));
   for(const f of s.folders)select.appendChild(node('option',{value:f.path},f.name));
   choose.disabled=locked||!s.authorized||!!s.pending;

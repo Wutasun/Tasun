@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createOfficialAttachmentFlow,createOfficialAttachmentTransport} from '../official-document-attachment-flow.mjs';
-const target={rowUid:'row',stageUid:'stage',stageType:'起始文件',replyUid:'',docNo:'QA-001',field:'文號'};
+const target={rowUid:'row',stageUid:'stage',stageType:'起始文件',replyUid:'',docNo:'QA-001',field:'文號',direction:'收文'};
 const base={target,rev:7,updatedAt:9,previousAttachment:''};
 const url='https://www.dropbox.com/scl/fi/mock/qa.pdf?rlkey=mock';
 function fixture({uploadError=false,saveError=false,readbackError=false}={}){
@@ -11,7 +11,7 @@ function fixture({uploadError=false,saveError=false,readbackError=false}={}){
  const locks={request(_k,_o,fn){const run=queue.then(fn);queue=run.catch(()=>{});return run;}};
  async function request(op,b,file){
   calls.push({op,b,file});const context={ok:true,target,rev:7,updatedAt:9};
-  if(op==='capability')return {...context,user:'qa',enabled:true,maxBytes:1024,canCreateFolder:true};
+  if(op==='capability')return {...context,user:'qa',enabled:true,direction:'收文',maxBytes:1024,canCreateFolder:true};
   if(op==='folders')return {ok:true,path:b.path||'/qa-docs',root:'/qa-docs',folders:b.path?[]:[{path:'/qa-docs/child',name:'child'}]};
   if(op==='upload'){if(uploadError==='preflight')throw Object.assign(Error('invalid extension'),{uploadNotStarted:true});if(uploadError==='http400')throw Object.assign(Error('ambiguous'),{status:400,rejected:true});if(uploadError)throw Error('network');return {ok:true,url,audience:'no_one',folder:b.folder};}
   if(op==='status')return {ok:true,fileState:'present'};

@@ -5,11 +5,11 @@ import {handleOfficialDocumentAttachmentCandidate as handle} from '../tasun-api/
 const origin='https://qa.example.test',prefix='/api/tasun/official-documents/attachment/';
 const actor={'汐東文件管理表.html':{official_doc_detail:true,official_doc_register:true},'汐東收發文明細表.html':{page_access:true,official_doc_detail_edit:true},'汐東收發文登錄表.html':{page_access:true,official_doc_register_save:true}};
 const matrix=()=>({users:{qa:structuredClone(actor)}});
-const base={target:{rowUid:'row-1',stageUid:'s1',stageType:'起始文件',field:'文號',docNo:'QA-001',replyUid:''},rev:7,updatedAt:9,previousAttachment:''};
-const row={resourceKey:'official-documents',uid:'row-1',rev:7,updatedAt:9,deleted:0,data:JSON.stringify({文號:'QA-001',文件處理歷程:[{階段UID:'s1',階段類型:'起始文件',文號:'QA-001'}]})};
+const base={target:{rowUid:'row-1',stageUid:'s1',stageType:'起始文件',field:'文號',docNo:'QA-001',replyUid:'',direction:'收文'},rev:7,updatedAt:9,previousAttachment:''};
+const row={resourceKey:'official-documents',uid:'row-1',rev:7,updatedAt:9,deleted:0,data:JSON.stringify({文號:'QA-001','收/發文':'收文',文件處理歷程:[{階段UID:'s1',階段類型:'起始文件',文號:'QA-001','收/發文':'收文'}]})};
 function fixture({grants=matrix(),stored=row,role='write',source='cookie',fresh=true,overrides={}}={}){
  const queries=[];
- const env={TASUN_OFFICIAL_ATTACHMENT_ENABLED:'1',TASUN_OFFICIAL_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_OFFICIAL_ATTACHMENT_ORIGIN:origin,TASUN_OFFICIAL_ATTACHMENT_ADMIN_ROOT:'/qa-docs',TASUN_OFFICIAL_ATTACHMENT_WRITE_ROOT:'/qa-docs/write',TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:'/qa-material',TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT:'/qa-material/write',TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT:'/qa-inspection',TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT:'/qa-inspection/write',TASUN_OFFICIAL_ATTACHMENT_MAX_BYTES:'1048576',TASUN_OFFICIAL_ATTACHMENT_MAX_REQUEST_BYTES:'2097152',TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS:'pdf',TASUN_MATERIAL_DROPBOX_APP_KEY:'mock-key',TASUN_MATERIAL_DROPBOX_APP_SECRET:'mock-secret',TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:'mock-refresh',DB:{prepare(sql){return{bind(...args){queries.push(args);return{async all(){return{results:sql.includes('tasun_store')?[{json:JSON.stringify(grants)}]:stored?[stored]:[]};}};}};}},...overrides};
+ const env={TASUN_OFFICIAL_ATTACHMENT_ENABLED:'1',TASUN_OFFICIAL_ATTACHMENT_POLICY:'explicit-page-grant-v1',TASUN_OFFICIAL_ATTACHMENT_ORIGIN:origin,TASUN_OFFICIAL_ATTACHMENT_RECEIVE_ADMIN_ROOT:'/qa-docs',TASUN_OFFICIAL_ATTACHMENT_RECEIVE_WRITE_ROOT:'/qa-docs/write',TASUN_OFFICIAL_ATTACHMENT_SEND_ADMIN_ROOT:'/qa-send',TASUN_OFFICIAL_ATTACHMENT_SEND_WRITE_ROOT:'/qa-send/write',TASUN_MATERIAL_ATTACHMENT_ADMIN_ROOT:'/qa-material',TASUN_MATERIAL_ATTACHMENT_WRITE_ROOT:'/qa-material/write',TASUN_INSPECTION_ATTACHMENT_ADMIN_ROOT:'/qa-inspection',TASUN_INSPECTION_ATTACHMENT_WRITE_ROOT:'/qa-inspection/write',TASUN_OFFICIAL_ATTACHMENT_MAX_BYTES:'1048576',TASUN_OFFICIAL_ATTACHMENT_MAX_REQUEST_BYTES:'2097152',TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS:'pdf',TASUN_MATERIAL_DROPBOX_APP_KEY:'mock-key',TASUN_MATERIAL_DROPBOX_APP_SECRET:'mock-secret',TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:'mock-refresh',DB:{prepare(sql){return{bind(...args){queries.push(args);return{async all(){return{results:sql.includes('tasun_store')?[{json:JSON.stringify(grants)}]:stored?[stored]:[]};}};}};}},...overrides};
  const me={u:'qa',r:role,source,exp:Date.now()+60000};
  const requireFreshSession=async()=>fresh?{ok:true,me}:{ok:false};
  const request=(payload={page:'detail',base},opts={})=>new Request(origin+prefix+'capability',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(payload),...opts});
@@ -34,7 +34,7 @@ test('reject Read, non-cookie session, missing session, missing grant, foreign r
  assert.equal((await fixture().call('delete-folder-check')).status,403);
 });
 test('disabled and overlapping roots fail closed; no provider network calls needed',async()=>{
- for(const overrides of [{TASUN_OFFICIAL_ATTACHMENT_ENABLED:'0'},{TASUN_OFFICIAL_ATTACHMENT_POLICY:'bad'},{TASUN_OFFICIAL_ATTACHMENT_ADMIN_ROOT:'/qa-material'},{TASUN_OFFICIAL_ATTACHMENT_WRITE_ROOT:'/qa-inspection/write'},{TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD:'1'}])assert.equal((await fixture({overrides}).call()).status,503);
+ for(const overrides of [{TASUN_OFFICIAL_ATTACHMENT_ENABLED:'0'},{TASUN_OFFICIAL_ATTACHMENT_POLICY:'bad'},{TASUN_OFFICIAL_ATTACHMENT_RECEIVE_ADMIN_ROOT:'/qa-material'},{TASUN_OFFICIAL_ATTACHMENT_RECEIVE_WRITE_ROOT:'/qa-inspection/write'},{TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD:'1'}])assert.equal((await fixture({overrides}).call()).status,503);
  const f=fixture();assert.equal((await f.call('capability',undefined,{headers:{Origin:'https://evil.example.test'}})).status,403);
  assert.equal((await f.call('capability',undefined,{method:'GET',body:undefined})).status,405);
  assert.equal((await f.call('delete-folder')).status,404);
@@ -60,5 +60,19 @@ test('invalid extension is rejected before Dropbox access with explicit safe rec
  const f=fixture();
  const result=await f.call('upload',{page:'detail',base,folder:'/qa-docs/write',name:'not-allowed.exe',base64:'QUI='});
  assert.deepEqual(result,{status:400,body:{ok:false,error:'ATTACHMENT_FILE_REQUIRED',uploadNotStarted:true}});
+ assert.equal(calls,0);
+});
+
+test('direction is taken from exact persisted stage, rejects client override and cross-directory paths before Dropbox',async t=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('unexpected provider request');});
+ const f=fixture();
+ assert.equal((await f.call()).body.direction,'收文');
+ assert.equal((await f.call('capability',{page:'detail',base:{...base,target:{...base.target,direction:'發文'}}})).status,403);
+ assert.equal((await f.call('folders',{page:'detail',base,path:'/qa-send/write'})).body.error,'FOLDER_FORBIDDEN');
+ const send=JSON.parse(row.data);send['收/發文']='發文';send.文件處理歷程[0]['收/發文']='發文';
+ const s=fixture({stored:{...row,data:JSON.stringify(send)}}),sendBase={...base,target:{...base.target,direction:'發文'}};
+ assert.equal((await s.call('capability',{page:'detail',base:sendBase})).body.direction,'發文');
+ assert.equal((await s.call('folders',{page:'detail',base:sendBase,path:'/qa-docs/write'})).body.error,'FOLDER_FORBIDDEN');
+ assert.equal((await fixture({overrides:{TASUN_OFFICIAL_ATTACHMENT_SEND_ADMIN_ROOT:'/qa-docs',TASUN_OFFICIAL_ATTACHMENT_SEND_WRITE_ROOT:'/qa-docs/write'}}).call()).status,503);
  assert.equal(calls,0);
 });

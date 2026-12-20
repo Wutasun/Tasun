@@ -6,12 +6,12 @@ const prefix='/api/tasun/official-documents/attachment/';
 const fail=code=>{throw Object.assign(new Error(code),{code});};
 const copy=x=>JSON.parse(JSON.stringify(x));
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-const targetKeys=['rowUid','stageUid','stageType','replyUid','docNo','field'];
+const targetKeys=['rowUid','stageUid','stageType','replyUid','docNo','field','direction'];
 const normalizeTarget=t=>Object.fromEntries(targetKeys.map(k=>[k,t?.[k]??'']));
 const sameTarget=(a,b)=>same(normalizeTarget(a),normalizeTarget(b));
 const num=n=>Number.isSafeInteger(n)&&n>=0;
 const text=x=>typeof x==='string'&&x.length>0&&x===x.trim();
-const validBase=b=>b&&text(b.target?.rowUid)&&text(b.target?.stageUid)&&text(b.target?.docNo)&&b.target?.field==='文號'&&['起始文件','監造回覆','統包回覆來文'].includes(b.target.stageType)&&(b.target.stageType==='監造回覆'?text(b.target.replyUid):!b.target.replyUid)&&num(b.rev)&&num(b.updatedAt)&&typeof b.previousAttachment==='string';
+const validBase=b=>b&&text(b.target?.rowUid)&&text(b.target?.stageUid)&&text(b.target?.docNo)&&b.target?.field==='文號'&&['收文','發文'].includes(b.target.direction)&&['起始文件','監造回覆','統包回覆來文'].includes(b.target.stageType)&&(b.target.stageType==='監造回覆'?text(b.target.replyUid):!b.target.replyUid)&&num(b.rev)&&num(b.updatedAt)&&typeof b.previousAttachment==='string';
 const restricted=r=>r?.ok===true&&r.audience==='no_one'&&text(r.folder)&&text(r.url)&&(()=>{try{const u=new URL(r.url);return u.protocol==='https:'&&['dropbox.com','www.dropbox.com'].includes(u.hostname)&&!u.username&&!u.password&&!u.port;}catch{return false;}})();
 const exact=(r,j)=>r?.ok===true&&r.uid===j.base.target.rowUid&&sameTarget(r.target,j.base.target)&&r.rev===j.nextRev&&r.updatedAt===j.nextUpdatedAt&&r.attachment===j.nextAttachment;
 const validJournal=j=>j&&typeof j.owner==='string'&&['detail','register'].includes(j.page)&&text(j.formId)&&validBase(j.base)&&['upload-pending','upload-rejected','uploaded','prepared','sent','rejected'].includes(j.phase)&&text(j.name)&&text(j.folder)&&(!['uploaded','prepared','sent','rejected'].includes(j.phase)||text(j.nextAttachment))&&(!['prepared','sent','rejected'].includes(j.phase)||(num(j.nextRev)&&num(j.nextUpdatedAt)&&j.nextRev>j.base.rev&&j.nextUpdatedAt>j.base.updatedAt));
@@ -68,7 +68,7 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
   try{return await lock(async()=>{check();if(!allowPending&&read())fail('ATTACHMENT_PENDING');const seq=epoch;const result=await fn(()=>{check();if(seq!==epoch)fail('ATTACHMENT_CONTEXT_CHANGED');});return result;});}
   finally{busy=false;}
  }
- function validCapability(r){return r?.ok===true&&r.enabled===true&&r.user===owner&&sameTarget(r.target,base.target)&&r.rev===base.rev&&r.updatedAt===base.updatedAt&&num(r.maxBytes)&&r.maxBytes>0;}
+ function validCapability(r){return r?.ok===true&&r.enabled===true&&r.user===owner&&r.direction===base.target.direction&&sameTarget(r.target,base.target)&&r.rev===base.rev&&r.updatedAt===base.updatedAt&&num(r.maxBytes)&&r.maxBytes>0;}
  async function refreshCapability(after){const r=await request('capability',context());after();if(!validCapability(r))fail('ATTACHMENT_FORBIDDEN');cap=r;return r;}
  async function list(path,after){
   const r=await request('folders',{...context(),...(path?{path}:{})});after();
@@ -78,7 +78,7 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
   if(root&&lower(root)!==lower(r.root))fail('ATTACHMENT_FOLDER_UNVERIFIED');
   root=r.root;folder=r.path;folders=copy(r.folders);return {root,folder,folders:copy(folders)};
  }
- function state(){const j=read();return {busy,ownsPending:matching(j),originalPending:original(j),authorized:!!cap,canCreateFolder:cap?.canCreateFolder===true,canCheckFolderDeletion:cap?.canCheckFolderDeletion===true,folder,root,folders:copy(folders),file:file?{name:file.name,size:file.size}:null,pending:read()?.phase??null};}
+ function state(){const j=read();return {busy,direction:base.target.direction,ownsPending:matching(j),originalPending:original(j),authorized:!!cap,canCreateFolder:cap?.canCreateFolder===true,canCheckFolderDeletion:cap?.canCheckFolderDeletion===true,folder,root,folders:copy(folders),file:file?{name:file.name,size:file.size}:null,pending:read()?.phase??null};}
  return {
   state,
   authorize:()=>perform(after=>refreshCapability(after)),

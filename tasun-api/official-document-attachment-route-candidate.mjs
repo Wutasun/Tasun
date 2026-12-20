@@ -52,7 +52,7 @@ export async function handleOfficialDocumentAttachmentCandidate({request,path,en
   if(!record(body.base)||!record(body.base.target)||!['detail','register'].includes(body.page))return fail(400,'BAD_INPUT');
   const authorized=await bindings.authorize(me,body.page,body.base);
   if(!authorized)return fail(403,'ATTACHMENT_FORBIDDEN');
-  if(op==='capability')return {status:200,body:{ok:true,enabled:true,user:me.u,target:body.base.target,rev:body.base.rev,updatedAt:body.base.updatedAt,canCreateFolder:true,canCheckFolderDeletion:me.r==='admin',maxBytes:bindings.maxBytes}};
+  if(op==='capability')return {status:200,body:{ok:true,enabled:true,user:me.u,target:body.base.target,rev:body.base.rev,updatedAt:body.base.updatedAt,direction:authorized.direction,canCreateFolder:true,canCheckFolderDeletion:me.r==='admin',maxBytes:bindings.maxBytes}};
   if(op==='readback')return {status:200,body:{ok:true,uid:authorized.row.uid,target:body.base.target,rev:authorized.row.rev,updatedAt:authorized.row.updatedAt,attachment:body.base.previousAttachment,row:authorized.row}};
   if(op==='save'){
    if(typeof body.folder!=='string'||!body.folder||typeof body.name!=='string'||!body.name||typeof body.nextAttachment!=='string')return fail(400,'BAD_INPUT');
@@ -61,7 +61,7 @@ export async function handleOfficialDocumentAttachmentCandidate({request,path,en
   }
   const role=me.r;
   const args=op==='folders'||op==='delete-folder-check'?{role,path:body.path}:op==='create-folder'?{role,path:body.path,name:body.name}:op==='status'?{role,folder:body.folder,name:body.name}:op==='verify'?{role,folder:body.folder,name:body.name,url:body.url}:binary?{role,folder:body.folder,name:body.name,size:body.size,stream:request.body}:{role,folder:body.folder,name:body.name,base64:body.base64};
-  const result=await bindings.service[operations.get(op)](args);
+  const result=await bindings.service[operations.get(op)]({...args,direction:authorized.direction});
   if(!result||typeof result.ok!=='boolean')return fail(502,'ATTACHMENT_RESPONSE_INVALID');
   // Only known provider preflight validation rejections prove no upload began.
   // Never infer this from HTTP status, a later upload/share failure or a timeout.
