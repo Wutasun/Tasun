@@ -48,6 +48,32 @@ jobs:
         with:
           ref: ${{ env.REVIEWED_SOURCE_SHA }}
 
+      - name: Check out only the Staging adapter and tests from this dispatch SHA
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          path: .pr222-deployment-source
+          sparse-checkout: |
+            tasun-api/official-document-attachment-staging-entry.mjs
+            tests/official-document-attachment-staging-entry.test.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Test isolated credential-name adapter before any deployment
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install and test only the Staging adapter
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVIEWED_SOURCE_SHA"
+          test "$(git -C .pr222-deployment-source rev-parse HEAD)" = "$GITHUB_SHA"
+          cp ".pr222-deployment-source/tasun-api/official-document-attachment-staging-entry.mjs" "tasun-api/official-document-attachment-staging-entry.mjs"
+          cp ".pr222-deployment-source/tests/official-document-attachment-staging-entry.test.mjs" "tests/official-document-attachment-staging-entry.test.mjs"
+          node --test "tests/official-document-attachment-staging-entry.test.mjs"
+
       - name: Validate isolated Staging config and generate feature-specific copy
         shell: bash
         env:
@@ -100,6 +126,7 @@ jobs:
                   if overlaps(a,b):
                       raise SystemExit('Official-document directory overlaps another resource.')
           vals = {
+            'TASUN_PR222_STAGING_ADAPTER':'1',
             'TASUN_OFFICIAL_ATTACHMENT_ENABLED':'1',
             'TASUN_OFFICIAL_ATTACHMENT_PROTECT':'1',
             'TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD':'0',
@@ -118,9 +145,15 @@ jobs:
           # copied, set, printed, or rotated. The readiness SHA attests that the
           # existing Staging OAuth credentials, test accounts, directories and
           # shared Staging occupancy have been verified outside this workflow.
-          generated = raw.rstrip() + '\n' + '\n'.join(k+' = '+json.dumps(v,ensure_ascii=False) for k,v in vals.items()) + '\n'
+          # Preserve existing dashboard variables; changing shared Staging still
+          # requires verified readiness, rollback and test-account isolation.
+          staged = raw.replace('main = "worker_tasun.js"', 'main = "official-document-attachment-staging-entry.mjs"\nkeep_vars = true', 1)
+          generated = staged.rstrip() + '\n' + '\n'.join(k+' = '+json.dumps(v,ensure_ascii=False) for k,v in vals.items()) + '\n'
           parsed = tomllib.loads(generated)
-          if parsed['vars'].get('TASUN_OFFICIAL_ATTACHMENT_ORIGIN') != os.environ['PR222_STAGING_ORIGIN']:
+          if (parsed.get('main') != 'official-document-attachment-staging-entry.mjs'
+              or parsed.get('keep_vars') is not True
+              or parsed['vars'].get('TASUN_PR222_STAGING_ADAPTER') != '1'
+              or parsed['vars'].get('TASUN_OFFICIAL_ATTACHMENT_ORIGIN') != os.environ['PR222_STAGING_ORIGIN']):
               raise SystemExit('Staging Origin mismatch.')
           pathlib.Path('tasun-api/wrangler.pr222.staging.toml').write_text(generated,encoding='utf-8')
           print('Verified pinned source, fixed Staging Worker/D1, explicit feature configuration and disjoint directories.')
@@ -150,7 +183,7 @@ jobs:
           print('Verified dedicated non-production Pages project.')
           PY
 
-      - name: Deploy only reviewed source to existing Staging Worker
+      - name: Deploy reviewed source plus tested Staging-only entry to existing Staging Worker
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -162,7 +195,7 @@ jobs:
       - name: Record reviewed source and retained checks
         shell: bash
         run: |
-          printf 'Reviewed PR222 source: %s\nPrior CI: 50623386684 / 50623386711 PASS\nCodex review: no findings on reviewed source.\nWorker target: tasun-worker-staging\n' "$REVIEWED_SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Reviewed PR222 source: %s\nStaging adapter dispatch: %s\nPrior CI: 50623386684 / 50623386711 PASS\nCodex review: no findings on reviewed source.\nStaging-only adapter tests passed before deployment.\nWorker target: tasun-worker-staging\n' "$REVIEWED_SOURCE_SHA" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
   deploy-staging-preview:
     needs: deploy-staging
