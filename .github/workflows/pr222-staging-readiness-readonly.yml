@@ -1,0 +1,110 @@
+name: PR222 Staging readiness (read only)
+on:
+  push:
+    branches: [fix/official-documents-staging-deploy-20261220]
+    paths: [.github/workflows/pr222-staging-readiness-readonly.yml]
+permissions:
+  contents: read
+concurrency:
+  group: tasun-staging-worker-deploy
+  cancel-in-progress: false
+jobs:
+  readiness:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/fix/official-documents-staging-deploy-20261220' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read current Staging version and test-account grants
+        shell: bash
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, urllib.request, urllib.error
+          account=os.environ.get('CF_ACCOUNT','')
+          token=os.environ.get('CF_TOKEN','')
+          if not re.fullmatch(r'[0-9a-f]{32}',account) or not token:
+              raise SystemExit('Existing Cloudflare deployment connection unavailable.')
+          worker='/workers/scripts/tasun-worker-staging'
+          dbid='ca30bb1d-314a-44e3-b889-08b30a0eba27'
+          database='/d1/database/'+dbid
+          base='https://api.cloudflare.com/client/v4/accounts/'+account
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def cf(path,payload=None):
+              # Only the fixed staging Worker and D1 are reachable.
+              req=urllib.request.Request(base+path,data=None if payload is None else json.dumps(payload).encode(),headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              try:
+                  with opener.open(req,timeout=20) as response:
+                      result=json.load(response)
+              except urllib.error.HTTPError as exc:
+                  raise SystemExit('Read-only Staging API unavailable: HTTP '+str(exc.code))
+              except Exception:
+                  raise SystemExit('Read-only Staging API unavailable.')
+              if result.get('success') is not True:
+                  raise SystemExit('Read-only Staging API returned non-success.')
+              return result['result']
+          def require(ok,message):
+              if not ok: raise SystemExit(message)
+          deployments=cf(worker+'/deployments')['deployments']
+          require(bool(deployments),'No active Staging deployment.')
+          active=deployments[0]
+          versions=active.get('versions',[])
+          require(len(versions)==1 and versions[0].get('percentage')==100,'Staging traffic split changed; no readiness.')
+          version=versions[0].get('version_id','')
+          require(bool(re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',version)),'Invalid rollback version identifier.')
+          print('Active Staging rollback version:',version)
+          require(version.startswith('c247b745'),'Active version differs from operator-confirmed baseline; inspect before deployment.')
+          detail=cf(worker+'/versions/'+version)
+          bindings=detail.get('resources',{}).get('bindings',[])
+          require(isinstance(bindings,list),'Version bindings unavailable.')
+          db=[b for b in bindings if b.get('name')=='DB' and b.get('type')=='d1']
+          require(len(db)==1 and (db[0].get('database_id') or db[0].get('id'))==dbid,'Staging D1 binding UUID mismatch.')
+          expected=['TASUN_STAGING_DROPBOX_APP_KEY','TASUN_STAGING_DROPBOX_APP_SECRET','TASUN_STAGING_DROPBOX_REFRESH_TOKEN']
+          require(all(any(b.get('name')==k and b.get('type')=='secret_text' for b in bindings) for k in expected),'Staging OAuth secret-name metadata unavailable.')
+          print('PASS: exact active version and independent D1 binding; three OAuth secret names present (values not retrieved).')
+          # SQL reads only account metadata and the scoped permission object for
+          # three existing Staging test candidates. Never select pass_hash or
+          # output identities, matrix data, credentials, or raw API responses.
+          sql="""SELECT
+            (SELECT COUNT(*) FROM tasun_users WHERE lower(trim(username))=lower(?1)) AS user_count,
+            (SELECT COUNT(*) FROM tasun_users WHERE username=?1 AND enabled=1) AS enabled_count,
+            (SELECT COUNT(*) FROM tasun_auth WHERE lower(trim(username))=lower(?1)) AS auth_count,
+            (SELECT lower(trim(role)) FROM tasun_auth WHERE username=?1) AS auth_role,
+            (SELECT COUNT(*) FROM json_each((SELECT json FROM tasun_store WHERE id='auth-table:permMatrix'),'$.users') WHERE lower(trim(key))=lower(?1)) AS matrix_count,
+            (SELECT json_extract(json,'$.users.'||?1) FROM tasun_store WHERE id='auth-table:permMatrix') AS actor"""
+          def grant(actor,aliases,key):
+              if not isinstance(actor,dict): return False
+              values=[actor[p][key] for p in aliases if isinstance(actor.get(p),dict) and key in actor[p]]
+              return bool(values) and all(v is True for v in values)
+          def inspect(alias,username,role):
+              data=cf(database+'/query',{'sql':sql,'params':[username]})
+              require(len(data)==1 and data[0].get('success') is True,'Staging D1 SELECT did not succeed.')
+              result=data[0]
+              meta=result.get('meta') or {}
+              require(meta.get('rows_written',0)==0 and meta.get('changes',0)==0,'Unexpected D1 change reported; stop.')
+              rows=result.get('results',[])
+              require(len(rows)==1,'Unexpected Staging account query result.')
+              row=rows[0]
+              actor=row.get('actor')
+              if isinstance(actor,str):
+                  try: actor=json.loads(actor)
+                  except ValueError: actor=None
+              valid=row.get('user_count')==row.get('enabled_count')==row.get('auth_count')==row.get('matrix_count')==1 and row.get('auth_role')==role
+              entry=['汐東文件管理表.html','xidong-doc-manager','汐東收發文管理']
+              detail=['汐東收發文明細表.html','xidong-official-doc-detail','official-doc-detail']
+              register=['汐東收發文登錄表.html','xidong-official-doc-register','official-doc-register']
+              d=valid and grant(actor,entry,'official_doc_detail') and grant(actor,detail,'page_access') and grant(actor,detail,'official_doc_detail_edit')
+              r=valid and grant(actor,entry,'official_doc_register') and grant(actor,register,'page_access') and grant(actor,register,'official_doc_register_save')
+              print(alias+': account='+('PASS' if valid else 'NOT_READY')+' detail='+('PASS' if d else 'NOT_READY')+' register='+('PASS' if r else 'NOT_READY'))
+              return bool(d and r)
+          admin=inspect('Existing Staging admin candidate','alex','admin')
+          a=inspect('Existing QA Write A','g3_crosspc_qa_write_261109','write')
+          b=inspect('Existing QA Write B','g3_crosspsc_qa_write_261109','write')
+          print('READ_ONLY_COMPLETE: admin grant='+str(admin).lower()+' write grant='+str(a or b).lower())
+          print('OAuth runtime access and live browser authentication NOT tested. No deployment or data change.')
+          PY
