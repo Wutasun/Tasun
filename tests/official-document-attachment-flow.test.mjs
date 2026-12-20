@@ -17,10 +17,10 @@ function fixture({uploadError=false,saveError=false,readbackError=false}={}){
   if(op==='status')return {ok:true,fileState:'present'};
   if(op==='verify')return {ok:true,url,audience:'no_one',folder:b.folder};
   if(op==='save'){if(saveError==='rejected')throw Object.assign(Error('rejected'),{rejected:true});if(saveError)throw Error('network');return {ok:true,uid:'row',target,attachment:url,rev:b.nextRev,updatedAt:b.nextUpdatedAt};}
-  if(op==='readback'){if(readbackError)throw Error('network');return {ok:true,uid:'row',target,attachment:b.base.previousAttachment,rev:b.base.rev,updatedAt:b.base.updatedAt};}
+  if(op==='readback'){if(readbackError)throw Error('network');return {ok:true,uid:b.base.target.rowUid,target:b.base.target,attachment:b.base.previousAttachment,rev:b.base.rev,updatedAt:b.base.updatedAt};}
   throw Error('unexpected operation');
  }
- const create=(formId='form-1')=>createOfficialAttachmentFlow({page:'detail',base,formId,getSession:()=>session,isCurrent:()=>live,isEnabled:()=>enabled,request,storage,locks,now:()=>20});
+ const create=(formId='form-1',currentBase=base)=>createOfficialAttachmentFlow({page:'detail',base:currentBase,formId,getSession:()=>session,isCurrent:()=>live,isEnabled:()=>enabled,request,storage,locks,now:()=>20});
  return {create,calls,map,changeSession:v=>session=v,disable:()=>enabled=false,closeContext:()=>live=false};
 }
 async function beforeUpload(f){await f.authorize();f.selectFile({name:'qa.pdf',size:25});await f.openDropbox();await f.selectFolder('/qa-docs/child');}
@@ -98,4 +98,44 @@ test('transport trusts explicit preflight marker only on known input rejection',
   const request=createOfficialAttachmentTransport({apiBase:'https://qa.example.test',fetchImpl:async()=>({ok:false,status,json:async()=>value})});
   await assert.rejects(request('upload',{page:'detail',base}, {size:25}),e=>e.uploadNotStarted===expected);
  }
+});
+
+test('direction change allows read-only abandonment, never old upload or save',async()=>{
+ const changed={...base,target:{...target,direction:'發文'},rev:30,updatedAt:31};
+ for(const phase of ['uploaded','prepared','rejected','upload-rejected']){
+  const x=fixture({saveError:phase==='rejected'?'rejected':false,uploadError:phase==='upload-rejected'?'preflight':false}),f=x.create();
+  await beforeUpload(f);
+  if(phase==='upload-rejected')await assert.rejects(f.upload());else await f.upload();
+  if(['prepared','rejected'].includes(phase))await f.confirm();
+  if(phase==='rejected')await assert.rejects(f.save());
+  f.close();
+  const reopened=x.create('changed-direction',changed);
+  assert.equal(reopened.state().ownsPending,false);
+  assert.equal(reopened.state().canAbandon,true);
+  await assert.rejects(reopened.confirm(),/ATTACHMENT_PENDING/);
+  await assert.rejects(reopened.save(),/ATTACHMENT_PENDING/);
+  const before=x.calls.length;
+  const result=await reopened.recoverAbandoned();
+  assert.deepEqual(x.calls.slice(before).map(c=>c.op),['readback']);
+  assert.deepEqual(x.calls.at(-1).b.base,changed);
+  assert.equal(result.proof.target.direction,'發文');
+  assert.equal(reopened.state().pending,phase);
+  await reopened.acknowledgeAbandoned(result);
+  assert.equal(reopened.state().pending,null);
+ }
+});
+test('direction change cannot discard unknown upload or sent write; another document cannot abandon',async()=>{
+ const changed={...base,target:{...target,direction:'發文'},rev:30,updatedAt:31};
+ for(const opts of [{uploadError:true},{saveError:true}]){
+  const x=fixture(opts),f=x.create();await beforeUpload(f);
+  if(opts.uploadError)await assert.rejects(f.upload());else{await f.upload();await f.confirm();await assert.rejects(f.save());}
+  f.close();const reopened=x.create('changed-direction',changed);
+  assert.equal(reopened.state().canAbandon,false);
+  await assert.rejects(reopened.recoverAbandoned(),/ATTACHMENT_PENDING/);
+  assert.ok(reopened.state().pending);
+ }
+ const x=fixture(),f=x.create();await beforeUpload(f);await f.upload();f.close();
+ const other=x.create('other-document',{...changed,target:{...changed.target,stageUid:'other'}});
+ assert.equal(other.state().canAbandon,false);
+ await assert.rejects(other.recoverAbandoned(),/ATTACHMENT_PENDING/);
 });

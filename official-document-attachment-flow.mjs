@@ -9,6 +9,7 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const targetKeys=['rowUid','stageUid','stageType','replyUid','docNo','field','direction'];
 const normalizeTarget=t=>Object.fromEntries(targetKeys.map(k=>[k,t?.[k]??'']));
 const sameTarget=(a,b)=>same(normalizeTarget(a),normalizeTarget(b));
+const sameDocumentIdentity=(a,b)=>targetKeys.filter(k=>k!=='direction').every(k=>(a?.[k]??'')===(b?.[k]??''));
 const num=n=>Number.isSafeInteger(n)&&n>=0;
 const text=x=>typeof x==='string'&&x.length>0&&x===x.trim();
 const validBase=b=>b&&text(b.target?.rowUid)&&text(b.target?.stageUid)&&text(b.target?.docNo)&&b.target?.field==='文號'&&['收文','發文'].includes(b.target.direction)&&['起始文件','監造回覆','統包回覆來文'].includes(b.target.stageType)&&(b.target.stageType==='監造回覆'?text(b.target.replyUid):!b.target.replyUid)&&num(b.rev)&&num(b.updatedAt)&&typeof b.previousAttachment==='string';
@@ -63,6 +64,9 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
  const context=()=>({page,base});
  function matching(j){return j?.owner===owner&&j.page===page&&sameTarget(j.base.target,base.target);}
  function original(j){return matching(j)&&j.formId===formId&&same(j.base,base);}
+ // Only abandonment of a known unsent/rejected operation may ignore the old
+ // direction; it must use the current exact persisted base for readback.
+ function canAbandon(j){return j?.owner===owner&&j.page===page&&sameDocumentIdentity(j.base.target,base.target)&&['upload-rejected','uploaded','prepared','rejected'].includes(j.phase);}
  async function perform(fn,{allowPending=false}={}){
   check();if(busy)fail('ATTACHMENT_BUSY');busy=true;
   try{return await lock(async()=>{check();if(!allowPending&&read())fail('ATTACHMENT_PENDING');const seq=epoch;const result=await fn(()=>{check();if(seq!==epoch)fail('ATTACHMENT_CONTEXT_CHANGED');});return result;});}
@@ -78,7 +82,7 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
   if(root&&lower(root)!==lower(r.root))fail('ATTACHMENT_FOLDER_UNVERIFIED');
   root=r.root;folder=r.path;folders=copy(r.folders);return {root,folder,folders:copy(folders)};
  }
- function state(){const j=read();return {busy,direction:base.target.direction,ownsPending:matching(j),originalPending:original(j),authorized:!!cap,canCreateFolder:cap?.canCreateFolder===true,canCheckFolderDeletion:cap?.canCheckFolderDeletion===true,folder,root,folders:copy(folders),file:file?{name:file.name,size:file.size}:null,pending:read()?.phase??null};}
+ function state(){const j=read();return {busy,direction:base.target.direction,ownsPending:matching(j),canAbandon:canAbandon(j),originalPending:original(j),authorized:!!cap,canCreateFolder:cap?.canCreateFolder===true,canCheckFolderDeletion:cap?.canCheckFolderDeletion===true,folder,root,folders:copy(folders),file:file?{name:file.name,size:file.size}:null,pending:read()?.phase??null};}
  return {
   state,
   authorize:()=>perform(after=>refreshCapability(after)),
@@ -129,13 +133,13 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
   // Explicitly abandon an unsent operation or a definitively rejected save.
   // Unknown uploads and possibly committed writes must remain pending.
   recoverAbandoned:()=>perform(async after=>{
-   const j=read();if(!matching(j)||!['upload-rejected','uploaded','prepared','rejected'].includes(j.phase))fail('ATTACHMENT_PENDING');
+   const j=read();if(!canAbandon(j))fail('ATTACHMENT_PENDING');
    const r=await request('readback',context());after();
    if(!same(read(),j)||r?.ok!==true||r.uid!==base.target.rowUid||!sameTarget(r.target,base.target)||r.rev!==base.rev||r.updatedAt!==base.updatedAt||r.attachment!==base.previousAttachment)fail('ATTACHMENT_WRITE_UNCONFIRMED');
    return {ok:true,abandoned:true,proof:copy(r),journal:copy(j)};
   },{allowPending:true}),
   acknowledgeAbandoned:({journal,proof})=>perform(async after=>{
-   const j=read();if(!matching(j)||!same(j,journal)||!['upload-rejected','uploaded','prepared','rejected'].includes(j.phase)||proof?.ok!==true||proof.uid!==base.target.rowUid||!sameTarget(proof.target,base.target)||proof.rev!==base.rev||proof.updatedAt!==base.updatedAt||proof.attachment!==base.previousAttachment)fail('ATTACHMENT_WRITE_UNCONFIRMED');
+   const j=read();if(!canAbandon(j)||!same(j,journal)||proof?.ok!==true||proof.uid!==base.target.rowUid||!sameTarget(proof.target,base.target)||proof.rev!==base.rev||proof.updatedAt!==base.updatedAt||proof.attachment!==base.previousAttachment)fail('ATTACHMENT_WRITE_UNCONFIRMED');
    after();clear(j);return true;
   },{allowPending:true}),
   // Page must install the independently read cloud row before calling this.

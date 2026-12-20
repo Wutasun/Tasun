@@ -60,3 +60,22 @@ test('published-file fixture can load the actual controller module without Worke
  const mod=await import(pathToFileURL(join(dir,'official-document-attachment-modal.mjs')).href);
  assert.equal(typeof mod.createOfficialDocumentModalController,'function');
 });
+
+test('register start direction edit synchronizes only the active start mirror',()=>{
+ const s=read('汐東收發文登錄表.html');
+ const begin=s.indexOf('function rOfficialSyncStartDirection('),end=s.indexOf('async function saveEdit(',begin);
+ assert.ok(begin>=0&&end>begin);
+ const sync=Function(s.slice(begin,end)+'\nreturn rOfficialSyncStartDirection;')();
+ const start={階段類型:'起始文件',階段UID:'s1','收/發文':'收文',rev:7,updatedAt:9,文號__url:'old-link'};
+ const follow={階段類型:'監造回覆',階段UID:'s2','收/發文':'收文',rev:8,updatedAt:10};
+ const deleted={...start,階段UID:'old',deleted:true};
+ const row={'收/發文':'發文'};
+ const next=sync(row,[start,follow,deleted],20);
+ assert.deepEqual(next[0],{...start,'收/發文':'發文',rev:20,updatedAt:20});
+ assert.equal(next[1],follow);assert.equal(next[2],deleted);
+ assert.equal(start['收/發文'],'收文');
+ assert.equal(sync(row,[start,{...start,階段UID:'duplicate'}],20),null);
+ const save=s.slice(end,s.indexOf('function r706FindParentByDocNo(',end));
+ assert.match(save,/rOfficialSyncStartDirection\(row,r706StageHistory\(row,false\),now\)/);
+ assert.ok(save.indexOf('row[R706_STAGE_HISTORY_KEY]=history')<save.indexOf('r706ApplySummary(row)'));
+});

@@ -52,7 +52,7 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
   save.disabled=locked||!s.originalPending||s.pending!=='prepared';
   inspect.disabled=locked||!s.ownsPending||s.pending!=='upload-pending';
   recover.disabled=locked||!s.ownsPending||s.pending!=='sent';
-  abandon.disabled=locked||!s.ownsPending||!['upload-rejected','uploaded','prepared','rejected'].includes(s.pending);
+  abandon.disabled=locked||!s.canAbandon;
   cancel.disabled=locked;
  }
  async function run(fn,success){
