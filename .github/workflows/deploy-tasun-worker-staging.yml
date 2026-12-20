@@ -2,6 +2,8 @@ name: Deploy Tasun Worker to Staging
 run-name: PR222 isolated Staging integration (${{ github.sha }})
 
 on:
+  push:
+    branches: [fix/official-documents-staging-deploy-20261220]
   workflow_dispatch:
     inputs:
       confirm_staging:
@@ -26,7 +28,87 @@ env:
   PR222_STAGING_ORIGIN: https://tasun-official-documents-pr222-preview.tasun-g3-pr104-preview.pages.dev
 
 jobs:
+  offline-preflight:
+    name: PR222 Staging adapter and configuration (offline only)
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/fix/official-documents-staging-deploy-20261220' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.REVIEWED_SOURCE_SHA }}
+          path: reviewed
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run only the new Staging adapter tests against reviewed source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C reviewed rev-parse HEAD)" = "$REVIEWED_SOURCE_SHA"
+          cp tasun-api/official-document-attachment-staging-entry.mjs reviewed/tasun-api/
+          cp tests/official-document-attachment-staging-entry.test.mjs reviewed/tests/
+          cd reviewed
+          node --test tests/official-document-attachment-staging-entry.test.mjs
+      - name: Exercise exact deploy config validator with synthetic paths only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, sys, tempfile, tomllib, textwrap
+          source=pathlib.Path('.github/workflows/deploy-tasun-worker-staging.yml').read_text()
+          block=source.split('      - name: Validate isolated Staging config and generate feature-specific copy\n',1)[1].split('      - name: Verify isolated Pages project',1)[0]
+          code=textwrap.dedent(block.split("          python3 - <<'PY'\n",1)[1].split("\n          PY\n",1)[0])
+          compile(code,'deployment-config-validator','exec')
+          fixture={
+              'PR222_STAGING_ORIGIN':'https://tasun-official-documents-pr222-preview.tasun-g3-pr104-preview.pages.dev',
+              'PR222_OFFICIAL_RECEIVE_ADMIN':'/Tasun-PR222-QA/收文',
+              'PR222_OFFICIAL_RECEIVE_WRITE':'/Tasun-PR222-QA/收文/Write',
+              'PR222_OFFICIAL_SEND_ADMIN':'/Tasun-PR222-QA/發文',
+              'PR222_OFFICIAL_SEND_WRITE':'/Tasun-PR222-QA/發文/Write',
+              'PR222_MATERIAL_ADMIN':'/fixture-material',
+              'PR222_MATERIAL_WRITE':'/fixture-material/Write',
+              'PR222_INSPECTION_ADMIN':'/fixture-inspection',
+              'PR222_INSPECTION_WRITE':'/fixture-inspection/Write',
+          }
+          raw=pathlib.Path('reviewed/tasun-api/wrangler.staging.toml').read_text()
+          def run(values,config=raw):
+              with tempfile.TemporaryDirectory() as tmp:
+                  root=pathlib.Path(tmp)/'tasun-api'
+                  root.mkdir()
+                  (root/'wrangler.staging.toml').write_text(config)
+                  result=subprocess.run([sys.executable,'-c',code],cwd=tmp,env={**os.environ,**values},capture_output=True,text=True)
+                  output=root/'wrangler.pr222.staging.toml'
+                  return result.returncode, tomllib.loads(output.read_text()) if output.exists() else None
+          rc,cfg=run(fixture)
+          assert rc==0 and cfg is not None
+          assert cfg['name']=='tasun-worker-staging' and cfg['keep_vars'] is True
+          for d,group in [('RECEIVE','收文'),('SEND','發文')]:
+              assert cfg['vars']['TASUN_OFFICIAL_ATTACHMENT_'+d+'_ADMIN_ROOT']=='/Tasun-PR222-QA/'+group
+              assert cfg['vars']['TASUN_OFFICIAL_ATTACHMENT_'+d+'_WRITE_ROOT']=='/Tasun-PR222-QA/'+group+'/Write'
+          invalid=[
+              {'PR222_OFFICIAL_RECEIVE_ADMIN':'/not-qa','PR222_OFFICIAL_RECEIVE_WRITE':'/not-qa/Write'},
+              {'PR222_OFFICIAL_SEND_WRITE':'/Tasun-PR222-QA/收文/Write'},
+              {'PR222_MATERIAL_ADMIN':'/Tasun-PR222-QA','PR222_MATERIAL_WRITE':'/Tasun-PR222-QA/材料'},
+              {'PR222_INSPECTION_ADMIN':'/Tasun-PR222-QA/發文','PR222_INSPECTION_WRITE':'/Tasun-PR222-QA/發文/Write'},
+              {'PR222_OFFICIAL_SEND_ADMIN':''},
+          ]
+          for change in invalid:
+              rc,cfg=run({**fixture,**change})
+              assert rc!=0 and cfg is None
+          rc,cfg=run(fixture,raw.replace('name = "tasun-worker-staging"','name = "wrong-target"',1))
+          assert rc!=0 and cfg is None
+          print('PASS: exact config validator, separate direction roots, five negative path fixtures and wrong Worker target; no real secrets, provider calls or deployments.')
+          PY
+
   deploy-staging:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/official-documents-staging-deploy-20261220' && inputs.confirm_staging }}
     name: Deploy reviewed PR222 source to isolated Staging Worker
     runs-on: ubuntu-latest
     timeout-minutes: 15
