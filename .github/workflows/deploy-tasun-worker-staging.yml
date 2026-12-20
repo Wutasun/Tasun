@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_staging:
-        description: "Confirm verified isolated PR222 Staging resources and rollback baseline"
+        description: "Confirm PR222 Staging Worker-only Origin repair; reuse Pages deployment #66"
         required: true
         default: false
         type: boolean
@@ -25,7 +25,7 @@ concurrency:
 env:
   REVIEWED_SOURCE_SHA: "e7605f7c067a8aed5683752682615a33b625fee9"
   PR222_STAGING_REF: refs/heads/fix/official-documents-staging-deploy-20261220
-  PR222_STAGING_ORIGIN: https://tasun-official-documents-pr222-preview.tasun-g3-pr104-preview.pages.dev
+  PR222_STAGING_ORIGIN: https://tasun-official-documents-pr2.tasun-g3-pr104-preview.pages.dev
 
 jobs:
   offline-preflight:
@@ -67,7 +67,7 @@ jobs:
           code=textwrap.dedent(block.split("          python3 - <<'PY'\n",1)[1].split("\n          PY\n",1)[0])
           compile(code,'deployment-config-validator','exec')
           fixture={
-              'PR222_STAGING_ORIGIN':'https://tasun-official-documents-pr222-preview.tasun-g3-pr104-preview.pages.dev',
+              'PR222_STAGING_ORIGIN':'https://tasun-official-documents-pr2.tasun-g3-pr104-preview.pages.dev',
               'PR222_OFFICIAL_RECEIVE_ADMIN':'/Tasun-PR222-QA/收文',
               'PR222_OFFICIAL_RECEIVE_WRITE':'/Tasun-PR222-QA/收文/Write',
               'PR222_OFFICIAL_SEND_ADMIN':'/Tasun-PR222-QA/發文',
@@ -320,6 +320,39 @@ jobs:
           print('Verified dedicated non-production Pages project.')
           PY
 
+      - name: Verify existing Pages upload and exact live Worker before Origin repair
+        shell: bash
+        env:
+          PAGES_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_PREVIEW_API_TOKEN }}
+          WORKER_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request
+          base='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CF_ACCOUNT']
+          def read(path,token):
+              req=urllib.request.Request(base+path,headers={'Authorization':'Bearer '+os.environ[token]})
+              with urllib.request.urlopen(req,timeout=20) as response:
+                  data=json.load(response)
+              if data.get('success') is not True: raise SystemExit('Read-only Cloudflare confirmation failed.')
+              return data['result']
+          items=read('/pages/projects/tasun-g3-pr104-preview/deployments?env=preview&per_page=25','PAGES_TOKEN')
+          matches=[d for d in items if d.get('environment')=='preview' and d.get('deployment_trigger',{}).get('metadata',{}).get('branch')=='tasun-official-documents-pr222-preview']
+          if not matches: raise SystemExit('Expected existing PR222 Pages deployment not found.')
+          d=matches[0]
+          if (d.get('url')!='https://32d028b6.tasun-g3-pr104-preview.pages.dev'
+              or os.environ['PR222_STAGING_ORIGIN'] not in (d.get('aliases') or [])
+              or d.get('deployment_trigger',{}).get('metadata',{}).get('commit_hash')!=os.environ['REVIEWED_SOURCE_SHA']
+              or d.get('latest_stage',{}).get('status')!='success'):
+              raise SystemExit('Existing Pages source, alias or deployment differs; no Worker repair.')
+          active=read('/workers/scripts/tasun-worker-staging/deployments','WORKER_TOKEN')['deployments'][0]['versions']
+          if len(active)!=1 or active[0].get('version_id')!='09d99006-46a6-4190-a38a-9c67a77718ff' or active[0].get('percentage')!=100:
+              raise SystemExit('Current Worker no longer matches run #66; no Worker repair.')
+          print('Verified existing Pages preview deployment and exact current Staging Worker. No Pages upload required.')
+          PY
+          curl --fail --silent --show-error --max-time 20 "$PR222_STAGING_ORIGIN/" -o /dev/null
+
       - name: Deploy reviewed source plus tested Staging-only entry to existing Staging Worker
         uses: cloudflare/wrangler-action@v4
         with:
@@ -336,7 +369,8 @@ jobs:
 
   deploy-staging-preview:
     needs: deploy-staging
-    if: ${{ github.ref == 'refs/heads/fix/official-documents-staging-deploy-20261220' && github.event_name == 'workflow_dispatch' && inputs.confirm_staging }}
+    # Run #66 already uploaded the exact reviewed Pages source. Never redeploy it during Origin repair.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -429,7 +463,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          preview_url="https://${PREVIEW_BRANCH}.${PAGES_PROJECT}.pages.dev"
+          preview_url="$PR222_STAGING_ORIGIN"
           test "$PREVIEW_BRANCH" != "tasun-staging-placeholder-never-published"
           npx --yes wrangler@4 pages deploy dist \
             --project-name "$PAGES_PROJECT" \

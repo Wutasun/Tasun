@@ -2,7 +2,7 @@
 import worker from './worker_tasun.js';
 const officialPrefix='/api/tasun/official-documents/attachment/';
 const stagingHost='tasun-worker-staging.wutasun.workers.dev';
-const expectedOrigin='https://tasun-official-documents-pr222-preview.tasun-g3-pr104-preview.pages.dev';
+const expectedOrigin='https://tasun-official-documents-pr2.tasun-g3-pr104-preview.pages.dev';
 export function officialStagingEnvironment(request,env){
  const url=new URL(request.url);
  if(!url.pathname.startsWith(officialPrefix))return env;

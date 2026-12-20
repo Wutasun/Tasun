@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import entry,{officialStagingEnvironment} from '../tasun-api/official-document-attachment-staging-entry.mjs';
-const origin='https://tasun-official-documents-pr222-preview.tasun-g3-pr104-preview.pages.dev';
+const origin='https://tasun-official-documents-pr2.tasun-g3-pr104-preview.pages.dev';
 const host='https://tasun-worker-staging.wutasun.workers.dev';
 const path='/api/tasun/official-documents/attachment/capability';
 const env=Object.freeze({TASUN_PR222_STAGING_ADAPTER:'1',TASUN_OFFICIAL_ATTACHMENT_ORIGIN:origin,TASUN_PR222_GUARD_MATERIAL_ADMIN_ROOT:'/Tasun-C-QA/材料',TASUN_PR222_GUARD_MATERIAL_WRITE_ROOT:'/Tasun-C-QA/材料',TASUN_PR222_GUARD_INSPECTION_ADMIN_ROOT:'/Tasun-C-QA/施工',TASUN_PR222_GUARD_INSPECTION_WRITE_ROOT:'/Tasun-C-QA/施工',TASUN_STAGING_DROPBOX_APP_KEY:'fixture-key',TASUN_STAGING_DROPBOX_APP_SECRET:'fixture-secret',TASUN_STAGING_DROPBOX_REFRESH_TOKEN:'fixture-refresh',TASUN_MATERIAL_DROPBOX_APP_KEY:'wrong-fixture',TASUN_MATERIAL_DROPBOX_APP_SECRET:'wrong-fixture',TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN:'wrong-fixture',DB:{}});
@@ -19,7 +19,7 @@ test('no production fallback when Staging credential absent',()=>{
  assert.equal(officialStagingEnvironment(new Request(host+path),missing).TASUN_MATERIAL_DROPBOX_REFRESH_TOKEN,undefined);
 });
 test('wrong host, missing marker or wrong configured origin fail closed',async()=>{
- for(const [url,bindings] of [['https://tasun-worker.wutasun.workers.dev'+path,env],[host+path,{...env,TASUN_PR222_STAGING_ADAPTER:'0'}],[host+path,{...env,TASUN_OFFICIAL_ATTACHMENT_ORIGIN:'https://wrong.invalid'}]]){
+ for(const [url,bindings] of [['https://tasun-worker.wutasun.workers.dev'+path,env],[host+path,{...env,TASUN_PR222_STAGING_ADAPTER:'0'}],[host+path,{...env,TASUN_OFFICIAL_ATTACHMENT_ORIGIN:'https://wrong.invalid'}],[host+path,{...env,TASUN_OFFICIAL_ATTACHMENT_ORIGIN:'https://tasun-official-documents-pr222-preview.tasun-g3-pr104-preview.pages.dev'}]]){
   const request=new Request(url);
   assert.equal(officialStagingEnvironment(request,bindings),null);
   assert.equal((await entry.fetch(request,bindings)).status,503);
