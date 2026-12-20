@@ -73,9 +73,9 @@ jobs:
               'PR222_OFFICIAL_SEND_ADMIN':'/Tasun-PR222-QA/發文',
               'PR222_OFFICIAL_SEND_WRITE':'/Tasun-PR222-QA/發文/Write',
               'PR222_MATERIAL_ADMIN':'/fixture-material',
-              'PR222_MATERIAL_WRITE':'/fixture-material/Write',
+              'PR222_MATERIAL_WRITE':'/fixture-material',
               'PR222_INSPECTION_ADMIN':'/fixture-inspection',
-              'PR222_INSPECTION_WRITE':'/fixture-inspection/Write',
+              'PR222_INSPECTION_WRITE':'/fixture-inspection',
           }
           raw=pathlib.Path('reviewed/tasun-api/wrangler.staging.toml').read_text()
           def run(values,config=raw):
@@ -92,6 +92,10 @@ jobs:
           for d,group in [('RECEIVE','收文'),('SEND','發文')]:
               assert cfg['vars']['TASUN_OFFICIAL_ATTACHMENT_'+d+'_ADMIN_ROOT']=='/Tasun-PR222-QA/'+group
               assert cfg['vars']['TASUN_OFFICIAL_ATTACHMENT_'+d+'_WRITE_ROOT']=='/Tasun-PR222-QA/'+group+'/Write'
+          for g in ('MATERIAL','INSPECTION'):
+              for role in ('ADMIN','WRITE'):
+                  assert cfg['vars']['TASUN_PR222_GUARD_'+g+'_'+role+'_ROOT']==fixture['PR222_'+g+'_'+role]
+                  assert 'TASUN_'+g+'_ATTACHMENT_'+role+'_ROOT' not in cfg['vars']
           invalid=[
               {'PR222_OFFICIAL_RECEIVE_ADMIN':'/not-qa','PR222_OFFICIAL_RECEIVE_WRITE':'/not-qa/Write'},
               {'PR222_OFFICIAL_SEND_WRITE':'/Tasun-PR222-QA/收文/Write'},
@@ -200,14 +204,14 @@ jobs:
         shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          PR222_OFFICIAL_RECEIVE_ADMIN: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_RECEIVE_ADMIN_ROOT }}
-          PR222_OFFICIAL_RECEIVE_WRITE: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_RECEIVE_WRITE_ROOT }}
-          PR222_OFFICIAL_SEND_ADMIN: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_SEND_ADMIN_ROOT }}
-          PR222_OFFICIAL_SEND_WRITE: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_SEND_WRITE_ROOT }}
-          PR222_MATERIAL_ADMIN: ${{ vars.TASUN_PR222_STAGING_MATERIAL_ADMIN_ROOT }}
-          PR222_MATERIAL_WRITE: ${{ vars.TASUN_PR222_STAGING_MATERIAL_WRITE_ROOT }}
-          PR222_INSPECTION_ADMIN: ${{ vars.TASUN_PR222_STAGING_INSPECTION_ADMIN_ROOT }}
-          PR222_INSPECTION_WRITE: ${{ vars.TASUN_PR222_STAGING_INSPECTION_WRITE_ROOT }}
+          PR222_OFFICIAL_RECEIVE_ADMIN: "/Tasun-PR222-QA/收文"
+          PR222_OFFICIAL_RECEIVE_WRITE: "/Tasun-PR222-QA/收文/Write"
+          PR222_OFFICIAL_SEND_ADMIN: "/Tasun-PR222-QA/發文"
+          PR222_OFFICIAL_SEND_WRITE: "/Tasun-PR222-QA/發文/Write"
+          PR222_MATERIAL_ADMIN: "/Tasun-C-QA/材料"
+          PR222_MATERIAL_WRITE: "/Tasun-C-QA/材料"
+          PR222_INSPECTION_ADMIN: "/Tasun-C-QA/施工"
+          PR222_INSPECTION_WRITE: "/Tasun-C-QA/施工"
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REVIEWED_SOURCE_SHA"
@@ -243,8 +247,8 @@ jobs:
           def overlaps(a, b):
               return a.casefold() == b.casefold() or within(a,b) or within(b,a)
           for g,(admin,write) in groups.items():
-              if not within(write,admin):
-                  raise SystemExit('Staging write directory must be a strict descendant of its admin directory: '+g)
+              if not within(write,admin) and not (g in ('MATERIAL','INSPECTION') and write.casefold()==admin.casefold()):
+                  raise SystemExit('Staging write directory outside its permitted admin root: '+g)
           # Fixed synthetic test namespace; never use the two real business folders.
           # Paths are relative to the verified Staging OAuth namespace.
           for group, expected in [('OFFICIAL_RECEIVE','/Tasun-PR222-QA/收文'),('OFFICIAL_SEND','/Tasun-PR222-QA/發文')]:
@@ -267,9 +271,9 @@ jobs:
             'TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS':'pdf',
           }
           for g,(admin,write) in groups.items():
-              # Existing material/inspection configuration is supplied only
-              # after its live values have been verified as part of readiness.
-              prefix='TASUN_OFFICIAL_ATTACHMENT_'+g.removeprefix('OFFICIAL_') if g.startswith('OFFICIAL_') else 'TASUN_'+g+'_ATTACHMENT'
+              # Other resource roots are guard-only, used by the official
+              # Staging adapter; never overwrite their existing dashboard vars.
+              prefix='TASUN_OFFICIAL_ATTACHMENT_'+g.removeprefix('OFFICIAL_') if g.startswith('OFFICIAL_') else 'TASUN_PR222_GUARD_'+g
               vals[prefix+'_ADMIN_ROOT']=admin
               vals[prefix+'_WRITE_ROOT']=write
           if any(k in cfg['vars'] for k in vals):
