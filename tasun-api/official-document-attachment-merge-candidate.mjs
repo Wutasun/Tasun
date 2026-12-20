@@ -28,14 +28,37 @@ function rawLinkField(k){
  const label=compactLabel(k);
  return rawAttachmentLabels.has(label)||label==='收/發文附件名稱'||label.includes('文號')&&!linkSuffix.test(label)&&label!=='回覆文號超連結';
 }
+// Use the strongest of the two existing R573 readers' normalization rules.
+// This is detection only: preserve the original stored bytes in the projection.
+// Match the detail page R766_VISIBLE_TEXT_WHITESPACE_RE, including internal
+// whitespace and zero-width characters, before testing prefixes or parsing.
+const legacyWhitespace=/[\s\u00A0\u1680\u2000-\u200D\u2028\u2029\u202F\u205F\u2060\u3000\uFEFF]+/gu;
+const normalizeLegacyText=v=>String(v??'').replace(legacyWhitespace,'').trim();
+const legacyLinkKeys=['url','href','link','webUrl','openUrl','text','display','label','name','title','value'];
+function looksLegacyUrl(value){
+ const s=normalizeLegacyText(value);
+ return /^(https?:\/\/|file:\/\/|ftp:\/\/|mailto:|\/|\.\/|\.\.\/|www\.)/i.test(s)||/(?:dropbox\.com|drive\.google\.com|docs\.google\.com|onedrive\.live\.com|sharepoint\.com)/i.test(s);
+}
 function hasLegacyUrl(v){
- const normalized=typeof v==='string'?v.replace(/[\u200b-\u200d\u2060\ufeff]/g,'').trim():'';
- const looks=s=>/^(https?:\/\/|file:\/\/|ftp:\/\/|mailto:|\/|\.\/|\.\.\/|www\.)/i.test(s)||/(?:dropbox\.com|drive\.google\.com|docs\.google\.com|onedrive\.live\.com|sharepoint\.com)/i.test(s);
- if(record(v))return ['url','href','link','webUrl','openUrl','text','display','label','name','title','value'].some(key=>typeof v[key]==='string'&&looks(v[key].trim()));
+ if(record(v)){
+  // Inspect all supported aliases, not just the selected/fallback property.
+  // R573Text may itself consume an object-valued display or URL alias.
+  return legacyLinkKeys.some(key=>Object.hasOwn(v,key)&&hasLegacyUrl(v[key]));
+ }
+ if(typeof v!=='string')return false;
+ const normalized=normalizeLegacyText(v);
  if(!normalized)return false;
- if(normalized[0]==='{'){try{const parsed=JSON.parse(normalized);if(record(parsed)&&hasLegacyUrl(parsed))return true;}catch{}}
- const md=normalized.match(/^\s*\[([^\]]+)\]\(([^)]+)\)\s*$/);
- return looks(normalized)||(md!==null&&looks(md[2].trim()));
+ if(looksLegacyUrl(normalized))return true;
+ // The detail reader normalizes before parsing JSON. Also inspect the original
+ // JSON for register-page compatibility and escaped Unicode whitespace.
+ for(const candidate of new Set([v.trim(),normalized])){
+  if(candidate[0]==='{'){
+   let parsed;try{parsed=JSON.parse(candidate);}catch{continue;}
+   if(record(parsed)&&hasLegacyUrl(parsed))return true;
+  }
+ }
+ const md=normalized.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+ return md!==null&&looksLegacyUrl(md[2]);
 }
 function associatedDocNo(node,key){
  const label=compactLabel(key),field=label.replace(linkSuffix,'');

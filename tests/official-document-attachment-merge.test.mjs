@@ -131,3 +131,37 @@ test('legacy root links bind to the document number while plain unrelated fields
  assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged({...doc(),附件:'plain-name',來源文號:'old-number'},{...doc(),附件:'new-name',來源文號:'new-number'}));
  assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged({...doc(),'文件編號\n(來文)__url':'old-incoming-file'},{...doc(),'文件編號\n(來文)__url':'new-incoming-file'}));
 });
+
+
+test('legacy URL detection follows R766 normalization for all supported raw formats',()=>{
+ const encoded=JSON.stringify({text:'file',url:'h\u2003t\u2060t\u3000p\uFEFFs://fixture.invalid/a.pdf'});
+ const variants=[
+  'h t t p s://fixture.invalid/a.pdf',
+  'h\u00a0t\u1680t\u202fp\u205fs://fixture.invalid/a.pdf',
+  'h\tt\nt\rp\u200bs://fixture.invalid/a.pdf',
+  'w w w.fixture.invalid/a.pdf',
+  'fixture.d r o p b o x.c o m/a',
+  'f i l e://fixture.invalid/a.pdf',
+  '. /fixture.pdf',
+  '[file label] (h t t p s://fixture.invalid/a.pdf)',
+  {text:'file',href:'h t t p s://fixture.invalid/a.pdf'},
+  {label:'file',webUrl:'h\u2003t\u2060t p s://fixture.invalid/a.pdf'},
+  {text:{url:'h t t p s://fixture.invalid/a.pdf'}},
+  encoded,
+  '{"text":"file","u r l":"h t t p s://fixture.invalid/a.pdf"}',
+  '{"text":"file","url":"h\\u2003t\\u2060t p s://fixture.invalid/a.pdf"}',
+ ];
+ for(const key of ['附件','收/發文附件','文件連結','附件連結','文號','回覆文號\n(監造)']){
+  for(const link of variants){
+   const before={...doc(),[key]:'plain-value'},after={...before,[key]:link};
+   // The fixture also has a canonical start link. Isolate the legacy value
+   // to exercise this detection independently of document-number binding.
+   for(const row of [before,after]){delete row.文號__url;delete row.文件處理歷程;}
+   assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(before,after),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+   assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(after,before),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+   assert.throws(()=>assertOfficialOrdinaryAttachmentUnchanged(after,{...after,[key]:'https://fixture.invalid/replaced.pdf'}),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+   assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged(after,{...after,主旨:'normal edit'}));
+  }
+ }
+ assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged({...doc(),附件:'一般 檔案 名稱'},{...doc(),附件:'新 檔案 名稱'}));
+});
