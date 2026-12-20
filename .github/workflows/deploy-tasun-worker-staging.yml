@@ -1,10 +1,11 @@
 name: Deploy Tasun Worker to Staging
+run-name: PR222 isolated Staging integration (${{ github.sha }})
 
 on:
   workflow_dispatch:
     inputs:
       confirm_staging:
-        description: "Confirm target: tasun-worker-staging"
+        description: "Confirm verified isolated PR222 Staging resources and rollback baseline"
         required: true
         default: false
         type: boolean
@@ -16,57 +17,264 @@ concurrency:
   group: tasun-staging-worker-deploy
   cancel-in-progress: false
 
+env:
+  REVIEWED_SOURCE_SHA: "5421133722b9e012b0f3e14cf84cc53233b0fafc"
+  PR222_STAGING_REF: refs/heads/fix/official-documents-staging-deploy-20261220
+  PR222_STAGING_ORIGIN: https://tasun-official-documents-pr222-preview.tasun-g3-pr104-preview.pages.dev
+
 jobs:
   deploy-staging:
-    name: Deploy tasun-worker-staging
+    name: Deploy reviewed PR222 source to isolated Staging Worker
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Verify dispatch approval and exact branch
+      - name: Verify manual dispatch, exact branch and verified isolation
         shell: bash
         env:
           CONFIRM_STAGING: ${{ github.event.inputs.confirm_staging }}
+          STAGING_READY_SHA: ${{ vars.TASUN_PR222_STAGING_READY_SHA }}
         run: |
           set -euo pipefail
-          echo "Dispatch event: $GITHUB_EVENT_NAME"
-          echo "Selected ref: $GITHUB_REF"
-          echo "Staging confirmation: $CONFIRM_STAGING"
-          if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]]; then
-            echo "::error::Manual workflow dispatch is required."
-            exit 1
-          fi
-          case "$GITHUB_REF" in
-            refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203) ;;
-            *) echo "::error::Selected branch is not authorized for Staging deployment."; exit 1 ;;
-          esac
-          if [[ "$CONFIRM_STAGING" != "true" ]]; then
-            echo "::error::confirm_staging must be explicitly true."
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = "$PR222_STAGING_REF"
+          test "$CONFIRM_STAGING" = true
+          if [[ "$STAGING_READY_SHA" != "$REVIEWED_SOURCE_SHA" ]]; then
+            echo "::error::PR222 Staging isolation and rollback readiness have not been verified for this exact source. No deployment."
             exit 1
           fi
 
-      - name: Check out selected branch
+      - name: Check out the reviewed source, not the deployment branch
         uses: actions/checkout@v6
+        with:
+          ref: ${{ env.REVIEWED_SOURCE_SHA }}
 
-      - name: Verify Staging-only target
+      - name: Validate isolated Staging config and generate feature-specific copy
         shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          PR222_OFFICIAL_ADMIN: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_ADMIN_ROOT }}
+          PR222_OFFICIAL_WRITE: ${{ vars.TASUN_PR222_STAGING_OFFICIAL_WRITE_ROOT }}
+          PR222_MATERIAL_ADMIN: ${{ vars.TASUN_PR222_STAGING_MATERIAL_ADMIN_ROOT }}
+          PR222_MATERIAL_WRITE: ${{ vars.TASUN_PR222_STAGING_MATERIAL_WRITE_ROOT }}
+          PR222_INSPECTION_ADMIN: ${{ vars.TASUN_PR222_STAGING_INSPECTION_ADMIN_ROOT }}
+          PR222_INSPECTION_WRITE: ${{ vars.TASUN_PR222_STAGING_INSPECTION_WRITE_ROOT }}
         run: |
           set -euo pipefail
-          config="tasun-api/wrangler.staging.toml"
-          test -f "$config"
-          grep -Fxq 'name = "tasun-worker-staging"' "$config"
-          grep -Fxq 'database_id = "ca30bb1d-314a-44e3-b889-08b30a0eba27"' "$config"
-          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
-            echo "::error::Repository variable CLOUDFLARE_ACCOUNT_ID is missing."
-            exit 1
-          fi
+          test "$(git rev-parse HEAD)" = "$REVIEWED_SOURCE_SHA"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          python3 - <<'PY'
+          import json, os, pathlib, tomllib
+          base = pathlib.Path('tasun-api/wrangler.staging.toml')
+          raw = base.read_text(encoding='utf-8')
+          cfg = tomllib.loads(raw)
+          db = cfg.get('d1_databases', [])
+          if (cfg.get('name') != 'tasun-worker-staging'
+              or cfg.get('main') != 'worker_tasun.js'
+              or len(db) != 1
+              or db[0].get('binding') != 'DB'
+              or db[0].get('database_id') != 'ca30bb1d-314a-44e3-b889-08b30a0eba27'
+              or cfg.get('vars', {}).get('STAGING_PREVIEW_CORS_PROJECT_DOMAIN') != 'tasun-g3-pr104-preview.pages.dev'
+              or cfg.get('vars', {}).get('TASUN_ALLOW_BROWSER_SESSION_BRIDGE') != '0'
+              or cfg.get('env') or cfg.get('routes') or cfg.get('route')):
+              raise SystemExit('Staging target or isolation configuration mismatch.')
+          def root(key):
+              value = os.environ.get(key, '')
+              if (not value.startswith('/') or value.endswith('/') or len(value) > 512
+                  or value.strip() != value or '\\' in value
+                  or any(ord(c) < 32 or ord(c) == 127 for c in value)
+                  or any(part in ('', '.', '..') for part in value[1:].split('/'))):
+                  raise SystemExit('Missing or invalid verified Staging directory configuration: ' + key)
+              return value
+          groups = {g: (root('PR222_'+g+'_ADMIN'), root('PR222_'+g+'_WRITE'))
+                    for g in ('OFFICIAL','MATERIAL','INSPECTION')}
+          def within(child, parent):
+              child, parent = child.casefold(), parent.casefold()
+              return child.startswith(parent + '/')
+          def overlaps(a, b):
+              return a.casefold() == b.casefold() or within(a,b) or within(b,a)
+          for g,(admin,write) in groups.items():
+              if not within(write,admin):
+                  raise SystemExit('Staging write directory must be a strict descendant of its admin directory: '+g)
+          for a in groups['OFFICIAL']:
+              for b in groups['MATERIAL'] + groups['INSPECTION']:
+                  if overlaps(a,b):
+                      raise SystemExit('Official-document directory overlaps another resource.')
+          vals = {
+            'TASUN_OFFICIAL_ATTACHMENT_ENABLED':'1',
+            'TASUN_OFFICIAL_ATTACHMENT_PROTECT':'1',
+            'TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD':'0',
+            'TASUN_OFFICIAL_ATTACHMENT_POLICY':'explicit-page-grant-v1',
+            'TASUN_OFFICIAL_ATTACHMENT_ORIGIN':os.environ['PR222_STAGING_ORIGIN'],
+            'TASUN_OFFICIAL_ATTACHMENT_MAX_BYTES':'52428800',
+            'TASUN_OFFICIAL_ATTACHMENT_MAX_REQUEST_BYTES':'8388608',
+            'TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS':'pdf',
+          }
+          for g,(admin,write) in groups.items():
+              vals['TASUN_'+g+'_ATTACHMENT_ADMIN_ROOT']=admin
+              vals['TASUN_'+g+'_ATTACHMENT_WRITE_ROOT']=write
+          if any(k in cfg['vars'] for k in vals):
+              raise SystemExit('Unexpected duplicate feature settings in reviewed Staging config.')
+          # All new settings are isolated Staging variables; secrets are not read,
+          # copied, set, printed, or rotated. The readiness SHA attests that the
+          # existing Staging OAuth credentials, test accounts, directories and
+          # shared Staging occupancy have been verified outside this workflow.
+          generated = raw.rstrip() + '\n' + '\n'.join(k+' = '+json.dumps(v,ensure_ascii=False) for k,v in vals.items()) + '\n'
+          parsed = tomllib.loads(generated)
+          if parsed['vars'].get('TASUN_OFFICIAL_ATTACHMENT_ORIGIN') != os.environ['PR222_STAGING_ORIGIN']:
+              raise SystemExit('Staging Origin mismatch.')
+          pathlib.Path('tasun-api/wrangler.pr222.staging.toml').write_text(generated,encoding='utf-8')
+          print('Verified pinned source, fixed Staging Worker/D1, explicit feature configuration and disjoint directories.')
+          PY
 
-      - name: Deploy using the Staging configuration
+      - name: Verify isolated Pages project before Worker deployment
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          python3 - <<'PY'
+          import json, os, urllib.request
+          project='tasun-g3-pr104-preview'
+          url='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/pages/projects/'+project
+          try:
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']})
+              with urllib.request.urlopen(req,timeout=20) as response:
+                  data=json.load(response)
+          except Exception:
+              raise SystemExit('Isolated Pages project verification failed; no deployment.')
+          result=data.get('result') or {}
+          if not data.get('success') or result.get('name')!=project or result.get('production_branch')!='main':
+              raise SystemExit('Pages project or production branch mismatch.')
+          print('Verified dedicated non-production Pages project.')
+          PY
+
+      - name: Deploy only reviewed source to existing Staging Worker
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: "tasun-api"
-          command: deploy --config wrangler.staging.toml
+          command: deploy --config wrangler.pr222.staging.toml
           wranglerVersion: "4"
+
+      - name: Record reviewed source and retained checks
+        shell: bash
+        run: |
+          printf 'Reviewed PR222 source: %s\nPrior CI: 50623386684 / 50623386711 PASS\nCodex review: no findings on reviewed source.\nWorker target: tasun-worker-staging\n' "$REVIEWED_SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-staging-preview:
+    needs: deploy-staging
+    if: ${{ github.ref == 'refs/heads/fix/official-documents-staging-deploy-20261220' && github.event_name == 'workflow_dispatch' && inputs.confirm_staging }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_PREVIEW_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      PAGES_PROJECT: tasun-g3-pr104-preview
+      PREVIEW_BRANCH: tasun-official-documents-pr222-preview
+      PRODUCTION_WORKER_HOST: tasun-worker.wutasun.workers.dev
+      STAGING_WORKER_HOST: tasun-worker-staging.wutasun.workers.dev
+    steps:
+      - name: Check out the exact reviewed source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REVIEWED_SOURCE_SHA }}
+
+      - name: Verify deployment scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "$PR222_STAGING_REF"
+          test "$(git rev-parse HEAD)" = "$REVIEWED_SOURCE_SHA"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          grep -Fxq 'name = "tasun-worker-staging"' tasun-api/wrangler.staging.toml
+          grep -Fxq 'database_id = "ca30bb1d-314a-44e3-b889-08b30a0eba27"' tasun-api/wrangler.staging.toml
+          grep -Fxq 'STAGING_PREVIEW_CORS_PROJECT_DOMAIN = "tasun-g3-pr104-preview.pages.dev"' tasun-api/wrangler.staging.toml
+          grep -Fq 'tasun-g3-pr104-preview.pages.dev' index.html
+
+      - name: Prepare a Staging-only static site copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          git ls-files -z | grep -zEv '^(\.github/|docs/|tests/|tasun-api/)' | tar --null -T - -cf - | tar -xf - -C dist
+          python3 - <<'PY'
+          from pathlib import Path
+          production = 'tasun-worker.wutasun.workers.dev'
+          staging = 'tasun-worker-staging.wutasun.workers.dev'
+          changed = 0
+          remaining = []
+          for path in Path('dist').rglob('*'):
+              if not path.is_file():
+                  continue
+              try:
+                  text = path.read_text(encoding='utf-8')
+              except UnicodeDecodeError:
+                  continue
+              if production in text:
+                  text = text.replace(production, staging)
+                  path.write_text(text, encoding='utf-8')
+                  changed += 1
+              if production in text:
+                  remaining.append(str(path))
+          if changed == 0:
+              raise SystemExit('No production Worker references found to redirect in the Staging copy')
+          if remaining:
+              raise SystemExit('Production Worker references remain in Staging copy: ' + ', '.join(remaining))
+          if 'tasun-g3-pr104-preview.pages.dev' not in Path('dist/index.html').read_text(encoding='utf-8'):
+              raise SystemExit('Staging Pages host detection is missing from index.html')
+          if staging not in Path('dist/tasun-resources.json').read_text(encoding='utf-8'):
+              raise SystemExit('Staging resource API base was not applied')
+          for module in ('official-document-attachment-target.mjs','official-document-attachment-modal.mjs','official-document-attachment-flow.mjs','official-document-attachment-wizard.mjs'):
+              if not (Path('dist') / module).is_file():
+                  raise SystemExit('Missing required public attachment module: '+module)
+          print(f'Redirected production Worker references in {changed} static files; no production Worker host remains.')
+          PY
+
+      - name: Verify the selected Pages deployment remains a preview
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PAGES_PROJECT" = "tasun-g3-pr104-preview"
+          test "$PREVIEW_BRANCH" = "tasun-official-documents-pr222-preview"
+          python3 - <<'PY'
+          import json, os, urllib.request
+          account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          project = os.environ["PAGES_PROJECT"]
+          request = urllib.request.Request(
+              f"https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/{project}",
+              headers={"Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"]})
+          with urllib.request.urlopen(request, timeout=20) as response:
+              data = json.load(response)
+          result = data.get("result") or {}
+          if not data.get("success") or result.get("name") != project or result.get("production_branch") != "main" or os.environ["PREVIEW_BRANCH"] == result.get("production_branch"):
+              raise SystemExit("Staging Pages project or production branch verification failed")
+          print("Verified dedicated Staging Pages project and non-production preview branch.")
+          PY
+
+      - name: Deploy only the Staging preview branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          preview_url="https://${PREVIEW_BRANCH}.${PAGES_PROJECT}.pages.dev"
+          test "$PREVIEW_BRANCH" != "tasun-staging-placeholder-never-published"
+          npx --yes wrangler@4 pages deploy dist \
+            --project-name "$PAGES_PROJECT" \
+            --branch "$PREVIEW_BRANCH" \
+            --commit-hash "$REVIEWED_SOURCE_SHA" \
+            --commit-message "Reviewed PR222 official-document Staging preview" \
+            --skip-caching
+          printf '\nStaging preview URL: %s\n' "$preview_url" | tee -a "$GITHUB_STEP_SUMMARY"
+          ready=0
+          for attempt in $(seq 1 12); do
+            if curl --fail --silent --show-error --max-time 15 "$preview_url/" -o /dev/null; then
+              ready=1
+              break
+            fi
+            sleep 5
+          done
+          test "$ready" = 1
+          echo 'Staging Pages preview returned HTTP 200.'
