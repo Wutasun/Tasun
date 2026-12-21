@@ -1,0 +1,127 @@
+# A1-2: read-only verification of existing deployment 9fb43c02. Never upload.
+# Rules: AGENTS.md and docs/TASUN_SITE_CHANGE_RULES.md sections IV, V, IX.
+# Preserve failed run 50715772793 and all existing deployments.
+name: PR222 Pages integrity read only
+on:
+  push:
+    branches: [fix/official-documents-staging-deploy-20261220]
+    paths: [.github/workflows/verify-tasun-pr222-pages-readonly.yml]
+permissions:
+  contents: read
+concurrency:
+  group: tasun-staging-worker-deploy
+  cancel-in-progress: false
+env:
+  REVIEWED_SOURCE_SHA: "3b13e9b4ef7916268feab59d363ff56fe434e910"
+  DEPLOYMENT_ORIGIN: https://9fb43c02.tasun-g3-pr104-preview.pages.dev
+  PREVIEW_ORIGIN: https://tasun-official-documents-pr2.tasun-g3-pr104-preview.pages.dev
+jobs:
+  verify:
+    if: ${{ github.repository == 'Wutasun/Tasun' && github.event_name == 'push' && github.ref == 'refs/heads/fix/official-documents-staging-deploy-20261220' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.REVIEWED_SOURCE_SHA }}
+          path: source
+          persist-credentials: false
+
+      - name: Verify exact approved source
+        working-directory: source
+        run: test "$(git rev-parse HEAD)" = "$REVIEWED_SOURCE_SHA"
+
+      - name: Prepare a Staging-only static site copy
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          git ls-files -z | grep -zEv '^(\.github/|docs/|tests/|tasun-api/)' | tar --null -T - -cf - | tar -xf - -C dist
+          python3 - <<'PY'
+          from pathlib import Path
+          production = 'tasun-worker.wutasun.workers.dev'
+          staging = 'tasun-worker-staging.wutasun.workers.dev'
+          changed = 0
+          remaining = []
+          for path in Path('dist').rglob('*'):
+              if not path.is_file():
+                  continue
+              try:
+                  text = path.read_text(encoding='utf-8')
+              except UnicodeDecodeError:
+                  continue
+              if production in text:
+                  text = text.replace(production, staging)
+                  path.write_text(text, encoding='utf-8')
+                  changed += 1
+              if production in text:
+                  remaining.append(str(path))
+          if changed == 0:
+              raise SystemExit('No production Worker references found to redirect in the Staging copy')
+          if remaining:
+              raise SystemExit('Production Worker references remain in Staging copy: ' + ', '.join(remaining))
+          if 'tasun-g3-pr104-preview.pages.dev' not in Path('dist/index.html').read_text(encoding='utf-8'):
+              raise SystemExit('Staging Pages host detection is missing from index.html')
+          if staging not in Path('dist/tasun-resources.json').read_text(encoding='utf-8'):
+              raise SystemExit('Staging resource API base was not applied')
+          for module in ('official-document-attachment-target.mjs','official-document-attachment-modal.mjs','official-document-attachment-flow.mjs','official-document-attachment-wizard.mjs'):
+              if not (Path('dist') / module).is_file():
+                  raise SystemExit('Missing required public attachment module: '+module)
+          print(f'Redirected production Worker references in {changed} static files; no production Worker host remains.')
+          PY
+
+      - name: Compare both deployed HTML bodies using safe canonical routes
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, pathlib, urllib.request, urllib.parse, urllib.error
+          name='汐東收發文登錄表.html'
+          expected=(pathlib.Path('dist')/name).read_bytes()
+          digest=lambda data: hashlib.sha256(data).hexdigest()
+          markers=('id="rOfficialSubjectSelect"', 'id="btnOfficialSubjectUpload"')
+          if not all(m in expected.decode('utf-8') for m in markers):
+              raise SystemExit('Expected candidate lacks approved controls.')
+          print('Expected SHA-256:',digest(expected),'bytes:',len(expected))
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          def read(url):
+              req=urllib.request.Request(url,headers={'Accept-Encoding':'identity','Cache-Control':'no-cache'},method='GET')
+              try:
+                  with opener.open(req,timeout=20) as r:
+                      return r.status,r.headers,r.read(8*1024*1024+1)
+              except urllib.error.HTTPError as e:
+                  return e.code,e.headers,b''
+          ok=True
+          for key in ('DEPLOYMENT_ORIGIN','PREVIEW_ORIGIN'):
+              origin=os.environ[key]
+              canonical=origin+'/'+urllib.parse.quote(name[:-5])
+              original=origin+'/'+urllib.parse.quote(name)
+              query='?a1_2='+os.environ['REVIEWED_SOURCE_SHA']
+              try:
+                  status,headers,body=read(original+query)
+                  print(key,'original .html status:',status)
+                  if status in (301,302,303,307,308):
+                      location=headers.get('Location','')
+                      target=urllib.parse.urlsplit(urllib.parse.urljoin(original+query,location))
+                      expected_url=urllib.parse.urlsplit(canonical)
+                      same=(target.scheme=='https' and target.netloc==expected_url.netloc and urllib.parse.unquote(target.path)==urllib.parse.unquote(expected_url.path) and not target.fragment)
+                      print(key,'redirect to expected same-origin canonical route:',same)
+                      if not same: raise ValueError('Unexpected redirect target; not followed.')
+                  # Request fixed extensionless URL independently; never follow arbitrary redirects.
+                  status,headers,body=read(canonical+query)
+                  actual=digest(body)
+                  is_html='text/html' in headers.get('Content-Type','').lower()
+                  controls=all(m in body.decode('utf-8',errors='replace') for m in markers)
+                  match=status==200 and is_html and actual==digest(expected) and controls and len(body)<=8*1024*1024
+                  print(key,'canonical status:',status,'bytes:',len(body),'SHA-256:',actual,'controls present:',controls,'exact match:',match)
+                  ok=ok and match
+              except Exception as exc:
+                  print(key,'read-only verification error:',type(exc).__name__)
+                  ok=False
+          if not ok: raise SystemExit('Read-only integrity verification failed; do not redeploy.')
+          print('PASS: both fixed preview origins match exact prepared candidate bytes and both controls.')
+          PY
