@@ -107,3 +107,55 @@ test('subject shortcut chooses only the exact reply and rejects stale or ambiguo
  b.dataset.r908Deleted='1';assert.equal(resolve(ctx),null);delete b.dataset.r908Deleted;
  subject.isConnected=false;assert.equal(resolve(ctx),null);
 });
+
+// A1-4 isolated regression fixtures; no real requests or data.
+function makeA14Fixture(source,initial,second=initial){
+ const nodes={r715DocNoUrl:{value:'old-link',readOnly:false},btnR715DocNoDrive:{disabled:false},rOfficialDocumentAttachmentHint:{textContent:''},r715DocNoModal:{classList:{contains:()=>true}},rOfficialDocumentAttachmentHost:{replaceChildren(){}},r715DocNoName:{value:'QA-1'}};
+ const input={isConnected:true,value:'QA-1',dataset:{url:'old-link'}};
+ let legacy=0,reads=0;
+ const document={getElementById:id=>nodes[id]};
+ const code=source.replace(/^import .*\n/gm,'').replace(/\bexport /g,'');
+ const factory=Function('document','createOfficialAttachmentTransport','mountOfficialDocumentAttachmentWizard','resolveOfficialDocumentAttachment','resolveOfficialDocumentDirection',code+'\nreturn createOfficialDocumentModalController;')(document,...Array(4).fill(()=>{throw Error('unexpected attachment operation');}));
+ const controller=factory({page:'detail',getSession:()=>({user:'fixture',role:'admin'}),getApiBase:()=>'https://fixture.invalid',getBearer:()=>'',readCloud:async()=>{const value=reads++===0?initial:second;if(value instanceof Error)throw value;return value;},locate:()=>null,isClean:()=>true,project:()=>false,onComplete:()=>{},legacyDrive:()=>{legacy++;},notify:()=>{}});
+ return {nodes,input,controller,legacy:()=>legacy,reads:()=>reads};
+}
+const fixtureGood={ok:true,resourceKey:'official-documents',rows:[],officialDocumentAttachmentEnabled:true,officialDocumentAttachmentProtected:true,officialDocumentAttachmentWriteHold:false};
+const fixtureLegacy={...fixtureGood,officialDocumentAttachmentEnabled:false,officialDocumentAttachmentProtected:false};
+const fixtureMissing={ok:true,resourceKey:'official-documents',rows:[]};
+function makeA14Read(source,calls){
+ const match=source.match(/readCloud:(async\(\)=>\{[^\n]+\}),\n\s+locate:rOfficialDocumentAttachmentLocate/);
+ if(!match)throw Error('missing callback');
+ const canonical=async(...args)=>{calls.push(args);return {data:fixtureGood};};
+ return Function('r880OptionPlainPost','r774FetchJson','cloudPostR508','cloudPayloadR508','RESOURCE_KEY','return ('+match[1]+')')(async()=>{throw Error('fixture R880 denied');},canonical,canonical,x=>x,'official-documents');
+}
+
+test('A1-4 canonical raw read for both pages even when R880 fails',async()=>{
+ for(const path of ['汐東收發文明細表.html','汐東收發文登錄表.html']){
+  const calls=[];assert.equal(await makeA14Read(read(path),calls)(),fixtureGood);assert.equal(calls.length,1);assert.ok(calls[0].includes('/api/tasun/read'));assert.ok(!calls[0].includes('/api/tasun/merge'));
+ }
+ const s=read('汐東收發文登錄表.html'),saved=s.slice(s.indexOf('async function rOfficialSavedDocumentUpload('),s.indexOf('function r950BindRegisterSaveComplete('));
+ assert.match(saved,/cloudPostR508\("\/api\/tasun\/read"/);assert.doesNotMatch(saved,/r880OptionPlainPost/);
+});
+test('A1-4 absent or malformed flags and wrong resource fail closed',async()=>{
+ for(const data of [fixtureMissing,{...fixtureGood,officialDocumentAttachmentWriteHold:undefined},{...fixtureGood,officialDocumentAttachmentEnabled:'1'},{...fixtureGood,resourceKey:'other'},{...fixtureGood,rows:null}]){
+  const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),data);
+  await f.controller.open(f.input);await f.controller.start();
+  assert.equal(f.nodes.r715DocNoUrl.readOnly,true);assert.equal(f.legacy(),0);assert.equal(f.controller.canApply('different-link'),false);assert.match(f.nodes.rOfficialDocumentAttachmentHint.textContent,/FLAGS_INVALID|INVALID_RESPONSE/);
+ }
+});
+test('A1-4 explicit legacy state requires fresh read, rejects changed state',async()=>{
+ const s=read('official-document-attachment-modal.mjs'),f=makeA14Fixture(s,fixtureLegacy);
+ await f.controller.open(f.input);await f.controller.start();assert.equal(f.legacy(),1);assert.equal(f.reads(),2);
+ const changed=makeA14Fixture(s,fixtureLegacy,fixtureGood);
+ await changed.controller.open(changed.input);await changed.controller.start();assert.equal(changed.legacy(),0);assert.equal(changed.nodes.r715DocNoUrl.readOnly,true);
+});
+test('A1-4 protection, hold, and sanitized errors preserve the link',async()=>{
+ const {officialAttachmentDiagnostic}=await import('../official-document-attachment-modal.mjs');
+ const error=Object.assign(Error('fixture-private-token'),{status:401,variantFailures:[{status:403,error:'fixture-private-body'}]});
+ assert.deepEqual(officialAttachmentDiagnostic(error),{code:'HTTP_403',statuses:[401,403]});
+ assert.equal(officialAttachmentDiagnostic(Object.assign(Error('fixture-private-token'),{name:'AbortError'})).code,'TIMEOUT');
+ for(const data of [fixtureGood,{...fixtureGood,officialDocumentAttachmentWriteHold:true},error]){
+  const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),data);
+  await f.controller.open(f.input);await f.controller.start();assert.equal(f.nodes.r715DocNoUrl.readOnly,true);assert.equal(f.legacy(),0);assert.equal(f.controller.canApply('different-link'),false);assert.doesNotMatch(f.nodes.rOfficialDocumentAttachmentHint.textContent,/fixture-private/);
+ }
+});
