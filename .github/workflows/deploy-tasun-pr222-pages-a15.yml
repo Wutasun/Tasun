@@ -1,0 +1,274 @@
+# A1-5: approved isolated Pages-only update; no Worker, database or Production mutations.
+# Main baseline: 1160ae8b30434834ba019c850918a058d75bf11c.
+# Rules: AGENTS.md; docs/TASUN_SITE_CHANGE_RULES.md sections III-V, IX.
+# Existing preview rollback evidence: 9fb43c02; do not automatically retry or roll back.
+name: PR222 A1-5 isolated Pages-only update
+on:
+  push:
+    branches: [fix/official-documents-staging-deploy-20261220]
+    paths: [.github/workflows/deploy-tasun-pr222-pages-a15.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: tasun-staging-worker-deploy
+  cancel-in-progress: false
+
+env:
+  REVIEWED_SOURCE_SHA: "862eee04e345bf632e32757ae2208ab1208f71c9"
+  PRIOR_PAGES_SHA: "3b13e9b4ef7916268feab59d363ff56fe434e910"
+  DEPLOY_BASE_SHA: "0e914d8d4748ec92383c5ff938a043aa408c9987"
+  PAGES_PROJECT: tasun-g3-pr104-preview
+  PREVIEW_BRANCH: tasun-official-documents-pr222-preview
+  PREVIEW_ORIGIN: https://tasun-official-documents-pr2.tasun-g3-pr104-preview.pages.dev
+
+jobs:
+  pages-only:
+    # One authorized push: a later commit or any other branch cannot deploy.
+    if: ${{ github.repository == 'Wutasun/Tasun' && github.event_name == 'push' && github.ref == 'refs/heads/fix/official-documents-staging-deploy-20261220' && github.event.before == '0e914d8d4748ec92383c5ff938a043aa408c9987' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the deployment workflow commit
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify this is only the approved workflow addition
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$DEPLOY_BASE_SHA"
+          test "$(git diff --name-status HEAD^ HEAD)" = "$(printf 'A\t.github/workflows/deploy-tasun-pr222-pages-a15.yml')"
+
+      - name: Check out the exact approved Pages source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.REVIEWED_SOURCE_SHA }}
+          fetch-depth: 0
+          path: source
+          persist-credentials: false
+
+      - name: Verify exact source, unchanged Worker and approved scope
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVIEWED_SOURCE_SHA"
+          git merge-base --is-ancestor "$PRIOR_PAGES_SHA" "$REVIEWED_SOURCE_SHA"
+          python3 - <<'PY'
+          import os, subprocess
+          files = subprocess.check_output(['git','diff','--name-only','-z',os.environ['PRIOR_PAGES_SHA'],os.environ['REVIEWED_SOURCE_SHA']]).decode('utf-8').strip('\x00').split('\x00')
+          if set(files) != {'汐東收發文明細表.html','汐東收發文登錄表.html','official-document-attachment-modal.mjs','tests/official-document-attachment-modal.test.mjs'}:
+              raise SystemExit('Unexpected candidate difference; no Pages upload.')
+          PY
+          grep -Fxq 'name = "tasun-worker-staging"' tasun-api/wrangler.staging.toml
+          grep -Fxq 'database_id = "ca30bb1d-314a-44e3-b889-08b30a0eba27"' tasun-api/wrangler.staging.toml
+          grep -Fxq 'STAGING_PREVIEW_CORS_PROJECT_DOMAIN = "tasun-g3-pr104-preview.pages.dev"' tasun-api/wrangler.staging.toml
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Confirm already successful CI on exact approved candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,json,urllib.request
+          for run_id in (50721501570,50721396153,50721396166):
+              req=urllib.request.Request('https://api.github.com/repos/Wutasun/Tasun/actions/runs/'+str(run_id),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=20) as res: run=json.load(res)
+              if run.get('head_sha')!=os.environ['REVIEWED_SOURCE_SHA'] or run.get('status')!='completed' or run.get('conclusion')!='success':
+                  raise SystemExit('Approved CI proof missing; stop without deployment.')
+              print('PASS: existing CI',run_id)
+          PY
+
+      - name: Prepare a Staging-only static site copy
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          git ls-files -z | grep -zEv '^(\.github/|docs/|tests/|tasun-api/)' | tar --null -T - -cf - | tar -xf - -C dist
+          python3 - <<'PY'
+          from pathlib import Path
+          production = 'tasun-worker.wutasun.workers.dev'
+          staging = 'tasun-worker-staging.wutasun.workers.dev'
+          changed = 0
+          remaining = []
+          for path in Path('dist').rglob('*'):
+              if not path.is_file():
+                  continue
+              try:
+                  text = path.read_text(encoding='utf-8')
+              except UnicodeDecodeError:
+                  continue
+              if production in text:
+                  text = text.replace(production, staging)
+                  path.write_text(text, encoding='utf-8')
+                  changed += 1
+              if production in text:
+                  remaining.append(str(path))
+          if changed == 0:
+              raise SystemExit('No production Worker references found to redirect in the Staging copy')
+          if remaining:
+              raise SystemExit('Production Worker references remain in Staging copy: ' + ', '.join(remaining))
+          if 'tasun-g3-pr104-preview.pages.dev' not in Path('dist/index.html').read_text(encoding='utf-8'):
+              raise SystemExit('Staging Pages host detection is missing from index.html')
+          if staging not in Path('dist/tasun-resources.json').read_text(encoding='utf-8'):
+              raise SystemExit('Staging resource API base was not applied')
+          for module in ('official-document-attachment-target.mjs','official-document-attachment-modal.mjs','official-document-attachment-flow.mjs','official-document-attachment-wizard.mjs'):
+              if not (Path('dist') / module).is_file():
+                  raise SystemExit('Missing required public attachment module: '+module)
+          print(f'Redirected production Worker references in {changed} static files; no production Worker host remains.')
+          PY
+
+      - name: Install the previously successful Pages CLI version without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/tasun-pr222-pages" --no-save --no-package-lock wrangler@4.176.0
+          "$RUNNER_TEMP/tasun-pr222-pages/node_modules/.bin/wrangler" --version
+
+      - name: Verify exact existing isolated Pages target before upload
+        id: scope
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+          account=os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token=os.environ['CLOUDFLARE_API_TOKEN']
+          project=os.environ['PAGES_PROJECT']
+          branch=os.environ['PREVIEW_BRANCH']
+          if not re.fullmatch('[0-9a-f]{32}',account) or not token:
+              raise SystemExit('Existing Pages credentials unavailable.')
+          if project!='tasun-g3-pr104-preview' or branch!='tasun-official-documents-pr222-preview':
+              raise SystemExit('Wrong Pages target.')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          base='https://api.cloudflare.com/client/v4/accounts/'+account+'/pages/projects/'+project
+          def read(suffix):
+              request=urllib.request.Request(base+suffix,headers={'Authorization':'Bearer '+token})
+              with opener.open(request,timeout=20) as response: data=json.load(response)
+              if data.get('success') is not True: raise SystemExit('Cloudflare Pages read failed.')
+              return data['result']
+          p=read('')
+          if p.get('name')!=project or p.get('production_branch')!='main' or branch==p['production_branch']:
+              raise SystemExit('Production branch guard failed.')
+          matches=[d for d in read('/deployments?env=preview&per_page=25') if d.get('environment')=='preview' and d.get('deployment_trigger',{}).get('metadata',{}).get('branch')==branch]
+          if not matches: raise SystemExit('Expected existing isolated branch unavailable.')
+          d=matches[0]
+          if (d.get('url')!='https://9fb43c02.tasun-g3-pr104-preview.pages.dev'
+              or os.environ['PREVIEW_ORIGIN'] not in (d.get('aliases') or [])
+              or d.get('deployment_trigger',{}).get('metadata',{}).get('commit_hash')!=os.environ['PRIOR_PAGES_SHA']
+              or d.get('latest_stage',{}).get('status')!='success'):
+              raise SystemExit('Prior preview source, alias or state changed; stop without upload.')
+          prod=[d for d in read('/deployments?env=production&per_page=25') if d.get('environment')=='production' and d.get('latest_stage',{}).get('status')=='success']
+          if not prod or not re.fullmatch('[0-9a-f-]{36}',prod[0].get('id','')):
+              raise SystemExit('Cannot capture production deployment baseline.')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('production_id='+prod[0]['id']+'\n')
+          print('PASS: exact prior preview, existing alias, and non-production branch.')
+          PY
+
+      - name: Publish only the isolated preview
+        shell: bash
+        working-directory: source
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          test "$PAGES_PROJECT" = tasun-g3-pr104-preview
+          test "$PREVIEW_BRANCH" = tasun-official-documents-pr222-preview
+          "$RUNNER_TEMP/tasun-pr222-pages/node_modules/.bin/wrangler" pages deploy dist \
+            --project-name "$PAGES_PROJECT" \
+            --branch "$PREVIEW_BRANCH" \
+            --commit-hash "$REVIEWED_SOURCE_SHA" \
+            --commit-message "Reviewed PR222 A1-5 Pages-only attachment read correction" \
+            --skip-caching
+
+      - name: Verify new deployment metadata and unchanged production deployment
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          EXPECTED_PRODUCTION_ID: ${{ steps.scope.outputs.production_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, time, re
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          base='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/pages/projects/'+os.environ['PAGES_PROJECT']
+          def read(suffix):
+              req=urllib.request.Request(base+suffix,headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']})
+              with opener.open(req,timeout=20) as response: data=json.load(response)
+              if data.get('success') is not True: raise SystemExit('Cloudflare Pages read failed.')
+              return data['result']
+          found=None
+          for attempt in range(12):
+              matches=[d for d in read('/deployments?env=preview&per_page=25') if d.get('environment')=='preview' and d.get('deployment_trigger',{}).get('metadata',{}).get('branch')==os.environ['PREVIEW_BRANCH']]
+              if matches:
+                  d=matches[0]
+                  if (d.get('deployment_trigger',{}).get('metadata',{}).get('commit_hash')==os.environ['REVIEWED_SOURCE_SHA']
+                      and os.environ['PREVIEW_ORIGIN'] in (d.get('aliases') or [])
+                      and d.get('latest_stage',{}).get('status')=='success'
+                      and re.fullmatch(r'https://[0-9a-f]+\.tasun-g3-pr104-preview\.pages\.dev',d.get('url',''))):
+                      found=d; break
+              if attempt<11: time.sleep(5)
+          if found is None: raise SystemExit('New preview not verified; do not automatically retry upload.')
+          prod=[d for d in read('/deployments?env=production&per_page=25') if d.get('environment')=='production' and d.get('latest_stage',{}).get('status')=='success']
+          if not prod or prod[0].get('id')!=os.environ['EXPECTED_PRODUCTION_ID']:
+              raise SystemExit('Production deployment baseline differs; stop.')
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('Verified isolated Pages deployment: '+found['id']+'\n\nSource: '+os.environ['REVIEWED_SOURCE_SHA']+'\n\nAlias: '+os.environ['PREVIEW_ORIGIN']+'\n\nProduction Pages deployment unchanged.\n')
+          PY
+
+      - name: Verify served bytes when permitted and record access-blocked evidence separately
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,os,pathlib,urllib.request,urllib.error,urllib.parse
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect)
+          names=('汐東收發文明細表.html','汐東收發文登錄表.html','official-document-attachment-modal.mjs')
+          failures=[];blocked=[]
+          for name in names:
+              expected=(pathlib.Path('dist')/name).read_bytes()
+              digest=hashlib.sha256(expected).hexdigest()
+              print('Prepared:',name,len(expected),digest)
+              canonical=name[:-5] if name.endswith('.html') else name
+              url=os.environ['PREVIEW_ORIGIN']+'/'+urllib.parse.quote(canonical)+'?a1_5='+os.environ['REVIEWED_SOURCE_SHA']
+              try:
+                  req=urllib.request.Request(url,headers={'Accept-Encoding':'identity','Cache-Control':'no-cache'},method='GET')
+                  with opener.open(req,timeout=20) as response:
+                      actual=response.read(8*1024*1024+1)
+                      if response.status!=200 or hashlib.sha256(actual).hexdigest()!=digest:
+                          failures.append(name);print('FAIL: served digest mismatch',name)
+                      else: print('PASS: served digest',name)
+              except urllib.error.HTTPError as e:
+                  if e.code in (401,403):
+                      blocked.append(name);print('PENDING: authenticated browser evidence required',name,e.code)
+                  else: failures.append(name);print('FAIL: unexpected HTTP status',name,e.code)
+              except Exception as e:
+                  failures.append(name);print('FAIL: request error',name,type(e).__name__)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('\nServed byte integrity: '+('FAIL' if failures else 'PENDING - authenticated browser required' if blocked else 'PASS')+'\n')
+              f.write('No access rule changes, no retry deployment. Functional verification remains separate.\n')
+          if failures: raise SystemExit('Served byte verification failure; do not redeploy.')
+          PY
