@@ -278,3 +278,39 @@ test('existing attachment adoption is read-only, verifies exact content, path, i
  }
  assert.equal(calls,0);
 });
+
+
+test('official-only restricted link creation after matching hash, complete listing and fresh authority; no file or ACL mutation',async()=>{
+ const hash='a'.repeat(64),actual={...file(sub),size:25,content_hash:hash,rev:'rev-1'};
+ for(const mode of ['create','reuse','conflict-reuse','conflict-public','incomplete','mismatch','changed','denied','scope','public-response','wrong-id','wrong-path','verify-mismatch','network','default-off']){
+  const enabled=mode!=='default-off',c=createMaterialDropboxCandidate({...settings,allowExistingRestrictedLinkCreation:enabled});
+  let creates=0,reads=0,lists=0,rechecks=0;const calls=[];
+  const fetchImpl=async(u,o)=>{
+   const route=u.split('/').at(-1),body=JSON.parse(o.body);calls.push(route);
+   if(route==='get_metadata'){
+    if(body.path===sub)return response(folder(sub));
+    assert.equal(body.path,sub+'/'+name);reads++;
+    return response({...actual,...(mode==='mismatch'||mode==='changed'&&reads>1||mode==='verify-mismatch'&&creates?{content_hash:'b'.repeat(64)}:{})});
+   }
+   if(route==='list_shared_links'){
+    lists++;return response({has_more:mode==='incomplete',links:mode==='reuse'||mode==='conflict-reuse'&&lists>1?[link(sub)]:mode==='conflict-public'?[{...link(sub),link_permissions:{effective_audience:{'.tag':'public'}}}]:[]});
+   }
+   if(route==='create_shared_link_with_settings'){
+    creates++;assert.equal(body.path,actual.id);assert.deepEqual(body.settings,{audience:{'.tag':'no_one'}});
+    if(mode.startsWith('conflict'))return {ok:false,status:409,json:async()=>({error:{'.tag':'shared_link_already_exists'}})};
+    if(mode==='scope')return {ok:false,status:403,json:async()=>({error:{'.tag':'missing_scope'}})};
+    if(mode==='network')throw Error('fixture network');
+    return response({...link(sub),...(mode==='public-response'?{link_permissions:{effective_audience:{'.tag':'public'}}}:mode==='wrong-id'?{id:'id:other'}:mode==='wrong-path'?{path_lower:'/outside/engineering.pdf'}:{})});
+   }
+   if(route==='get_shared_link_metadata')return response(link(sub));
+   throw Error('unexpected provider mutation');
+  };
+  const result=await c.adoptExistingDirectoryFile({role:'write',folder:sub,name,size:25,contentHash:hash,fetchImpl,recheckAuthority:async()=>{rechecks++;return mode!=='denied';}});
+  assert.equal(result.ok,['create','reuse','conflict-reuse'].includes(mode),mode);
+  assert.equal(creates,['create','conflict-reuse','conflict-public','scope','public-response','wrong-id','wrong-path','verify-mismatch','network'].includes(mode)?1:0,mode);
+  if(mode==='create'){assert.equal(result.contentMatched,true);assert.equal(result.adoptedExisting,true);assert.equal(result.url,url);assert.equal(rechecks,1);}
+  if(mode==='scope')assert.equal(result.error,'DROPBOX_SCOPE_MISSING');
+  if(mode==='incomplete')assert.equal(result.error,'ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
+  assert.ok(calls.every(x=>['get_metadata','list_shared_links','get_shared_link_metadata','create_shared_link_with_settings'].includes(x)),mode);
+ }
+});
