@@ -136,7 +136,9 @@ async function checkFolderDeletion({role,path,fetchImpl=workerFetch}){
 async function verifyDirectoryLink(args){return verifyLink(args,true);}
 // Merge verification derives the file name from provider metadata, never from client input.
 async function verifyStoredLink({role,url,fetchImpl=workerFetch}){return verifyLink({role,url,fetchImpl},false);}
-async function verifyLink({role,url,name,folder,expectedFileId,fetchImpl=workerFetch},requireName){
+async function verifyLink({role,url,name,folder,expectedFileId,expectedContentHash,expectedSize,fetchImpl=workerFetch},requireName){
+ const compareContent=expectedContentHash!==undefined||expectedSize!==undefined;
+ if(compareContent&&(!/^[a-f0-9]{64}$/.test(expectedContentHash||'')||!Number.isSafeInteger(expectedSize)||expectedSize<1||expectedSize>maxBytes))return fail('ATTACHMENT_FILE_REQUIRED');
  const link=fileUrl(url);
  if(!link||(requireName&&!allowedName(name)))return fail('ATTACHMENT_FILE_REQUIRED');
  if(folder!==undefined&&!permittedFolder(role,folder))return fail('FOLDER_FORBIDDEN');
@@ -152,7 +154,8 @@ async function verifyLink({role,url,name,folder,expectedFileId,fetchImpl=workerF
   if(!permittedFolder(role,p)||(folder!==undefined&&lower(folder)!==lower(p))||lower(m.path_lower)!==lower(p+'/'+name))return fail('FOLDER_FORBIDDEN');
   const actual=await rpc(token,'files/get_metadata',{path:m.path_lower},fetchImpl);
   if(tag(actual)!=='file'||actual.id!==m.id||actual.path_lower!==m.path_lower||actual.name!==name)return fail('LINK_UNVERIFIED');
-  return {ok:true,url:link,audience:'no_one',folder:p};
+  if(compareContent&&(actual.size!==expectedSize||actual.content_hash!==expectedContentHash))return fail('ATTACHMENT_CONTENT_MISMATCH');
+  return {ok:true,url:link,audience:'no_one',folder:p,...(compareContent?{contentMatched:true}:{})};
  }catch(e){return fail(e?.safeCode||'LINK_UNVERIFIED');}
 }
 // Read-only diagnosis: presence is not proof of this upload or permission to attach.
@@ -175,6 +178,24 @@ async function existingRestrictedLink(token,file,fetchImpl){
  const listing=await rpc(token,'sharing/list_shared_links',{path:file.path_lower,direct_only:true},fetchImpl);
  if(!Array.isArray(listing?.links)||listing.has_more!==false)return null;
  return listing.links.find(m=>tag(m)==='file'&&m.id===file.id&&m.path_lower===file.path_lower&&restricted(m)&&fileUrl(m.url))||null;
+}
+// Explicit recovery is read-only: never create/change sharing, upload or delete.
+// Dropbox content_hash is SHA-256 of concatenated per-4MiB SHA-256 digests.
+async function adoptExistingDirectoryFile({role,folder,name,size,contentHash,fetchImpl=workerFetch}){
+ if(!permittedFolder(role,folder))return fail('FOLDER_FORBIDDEN');
+ if(!allowedName(name)||!validPath(folder+'/'+name)||!Number.isSafeInteger(size)||size<1||size>maxBytes||typeof contentHash!=='string'||!/^[a-f0-9]{64}$/.test(contentHash))return fail('ATTACHMENT_FILE_REQUIRED');
+ const credential=await resolveOperationToken();if(!credential.ok)return credential;
+ try{
+  const token=credential.token,m=await rpc(token,'files/get_metadata',{path:folder},fetchImpl);
+  if(tag(m)!=='folder'||!permittedFolder(role,m.path_lower)||lower(m.path_lower)!==lower(folder))return fail('FOLDER_UNVERIFIED');
+  const path=lower(m.path_lower+'/'+name),actual=await rpc(token,'files/get_metadata',{path:m.path_lower+'/'+name},fetchImpl);
+  if(tag(actual)!=='file'||actual.path_lower!==path||actual.name!==name||typeof actual.id!=='string'||!actual.id)return fail('ATTACHMENT_EXISTING_UNVERIFIED');
+  if(actual.size!==size||actual.content_hash!==contentHash)return fail('ATTACHMENT_CONTENT_MISMATCH');
+  const share=await existingRestrictedLink(token,actual,fetchImpl);
+  if(!share)return fail('ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
+  const verified=await verifyLink({role,url:share.url,name,folder,expectedFileId:actual.id,expectedContentHash:contentHash,expectedSize:size,fetchImpl},true);
+  return verified.ok&&verified.contentMatched===true?{...verified,adoptedExisting:true}:verified;
+ }catch(e){return fail(e?.safeCode||'ATTACHMENT_EXISTING_UNVERIFIED');}
 }
 // Never overwrite or automatically rename an existing attachment.
 async function uploadDirectoryFile({role,folder,name,base64,stream,size,fetchImpl=workerFetch}){
@@ -239,5 +260,5 @@ async function uploadDirectoryFile({role,folder,name,base64,stream,size,fetchImp
  finally{if(pumpAbort)pumpAbort.abort();}
 }
 
- return Object.freeze({permittedFolder,listFolders,createFolder,checkFolderDeletion,inspectDirectoryFile,verifyDirectoryLink,verifyStoredLink,uploadDirectoryFile});
+ return Object.freeze({permittedFolder,listFolders,createFolder,checkFolderDeletion,inspectDirectoryFile,adoptExistingDirectoryFile,verifyDirectoryLink,verifyStoredLink,uploadDirectoryFile});
 }
