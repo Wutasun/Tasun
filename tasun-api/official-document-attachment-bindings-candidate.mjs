@@ -38,7 +38,7 @@ export function createOfficialDocumentAttachmentBindings({request,env,requireFre
   services=new Map(Object.entries(roots).map(([direction,roleRoots])=>[direction,createMaterialDropboxCandidate({roleRoots,allowedExtensions:typeof env.TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS==='string'?env.TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS.split(','):[],maxBytes,getToken})]));
  }catch{return null;}
  // The route supplies direction only from authorize(), never from request body.
- const service=Object.freeze(Object.fromEntries(['listFolders','createFolder','inspectDirectoryFile','checkFolderDeletion','uploadDirectoryFile','verifyDirectoryLink'].map(op=>[op,({direction,...args})=>{
+ const service=Object.freeze(Object.fromEntries(['listFolders','createFolder','inspectDirectoryFile','adoptExistingDirectoryFile','checkFolderDeletion','uploadDirectoryFile','verifyDirectoryLink'].map(op=>[op,({direction,...args})=>{
   const provider=services.get(direction);
   if(!provider)return {ok:false,error:'FOLDER_FORBIDDEN'};
   return provider[op](args);
