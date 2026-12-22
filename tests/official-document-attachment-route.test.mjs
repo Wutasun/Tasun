@@ -118,3 +118,30 @@ test('existing adoption through both page grants compares live Dropbox hash; no 
  }
  assert.ok(calls.every(x=>['token','get_metadata','list_shared_links','get_shared_link_metadata'].includes(x)));
 });
+
+
+test('both official pages can create only no_one link after matching cloud content; recheck exact grant and row',async t=>{
+ const hash='a'.repeat(64),folder='/qa-docs/write',name='qa.pdf',path=folder+'/'+name,url='https://www.dropbox.com/scl/fi/fixture/qa.pdf?rlkey=mock';
+ const metadata={'.tag':'file',path_lower:path,name,id:'id:fixture',rev:'r1',size:25,content_hash:hash};
+ const link={...metadata,url,link_permissions:{effective_audience:{'.tag':'no_one'},resolved_visibility:{'.tag':'no_one'}}};
+ let active,mode,creates=0,calls=[];
+ t.mock.method(globalThis,'fetch',async(u,o)=>{
+  const route=String(u).split('/').at(-1);calls.push(route);
+  if(route==='token')return {ok:true,json:async()=>({access_token:'fixture-token',token_type:'bearer',expires_in:3600})};
+  const body=JSON.parse(o.body);
+  if(route==='get_metadata')return {ok:true,json:async()=>body.path===folder?{'.tag':'folder',path_lower:folder}:{...metadata,...(mode==='mismatch'?{content_hash:'b'.repeat(64)}:{})}};
+  if(route==='list_shared_links'){if(mode==='revoke')active.users.qa={};return {ok:true,json:async()=>({has_more:false,links:[]})};}
+  if(route==='create_shared_link_with_settings'){creates++;assert.equal(body.path,metadata.id);assert.deepEqual(body.settings,{audience:{'.tag':'no_one'}});return {ok:true,json:async()=>link};}
+  if(route==='get_shared_link_metadata')return {ok:true,json:async()=>link};
+  throw Error('unexpected provider mutation');
+ });
+ for(const page of ['detail','register'])for(mode of ['success','mismatch','revoke']){
+  active=matrix();const f=fixture({grants:active}),before=creates;
+  const result=await f.call('adopt-existing',{page,base,folder,name,size:25,contentHash:hash,settings:{audience:{'.tag':'public'}}});
+  assert.equal(result.body.ok,mode==='success',mode);
+  assert.equal(creates-before,mode==='success'?1:0,mode);
+  if(mode==='success')assert.equal(result.body.contentMatched,true);
+  if(mode==='revoke')assert.equal(result.body.error,'ATTACHMENT_FORBIDDEN');
+ }
+ assert.ok(calls.every(x=>['token','get_metadata','list_shared_links','get_shared_link_metadata','create_shared_link_with_settings'].includes(x)));
+});
