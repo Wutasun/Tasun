@@ -16,30 +16,43 @@ export function officialAttachmentDiagnostic(error){
  return {code,statuses};
 }
 export function createOfficialDocumentModalController({page,getSession,getApiBase,getBearer,readCloud,locate,isClean,project,onComplete,legacyDrive,notify}={}){
- let active=null;
+ let active=null,pendingInitialization=null;
  const el=id=>document.getElementById(id);
  const hint=()=>el('rOfficialDocumentAttachmentHint');
  const setHint=value=>{const h=hint();if(h)h.textContent=value;};
  const report=error=>{const d=officialAttachmentDiagnostic(error);if(typeof window!=='undefined')window.__TASUN_OFFICIAL_ATTACHMENT_READ_DIAGNOSTIC__=Object.freeze({page:page==='detail'?'detail':'register',code:d.code,statuses:Object.freeze(d.statuses),at:Date.now()});return d.code;};
- const markUnconfirmed=(c,error)=>{c.ready=false;c.enabled=false;c.protected=true;const url=el('r715DocNoUrl'),drive=el('btnR715DocNoDrive');if(url)url.readOnly=true;if(drive)drive.disabled=false;setHint('尚未確認雲端功能狀態；原超連結保留，暫不允許修改。 ('+report(error)+')');};
- const sameActor=c=>{const s=getSession();return s?.user===c.owner&&s?.role===c.role&&getApiBase()===c.apiBase&&['admin','write'].includes(s.role);};
+ const markUnconfirmed=(c,error)=>{c.ready=false;c.enabled=false;c.protected=true;c.failureCode=officialAttachmentDiagnostic(error).code;const url=el('r715DocNoUrl'),drive=el('btnR715DocNoDrive');if(url)url.readOnly=true;if(drive)drive.disabled=false;setHint('尚未確認雲端功能狀態；原超連結保留，暫不允許修改。 ('+report(error)+')');};
+ const sameActor=c=>{const s=getSession();return s?.user===c.owner&&s?.role===c.role&&getApiBase()===c.apiBase&&getBearer()===c.bearer&&['admin','write'].includes(s.role);};
  const live=c=>active===c&&c.input?.isConnected&&el('r715DocNoModal')?.classList.contains('show')&&sameActor(c);
  function close(){
   const c=active;active=null;c?.wizard?.close();
   const host=el('rOfficialDocumentAttachmentHost');if(host)host.replaceChildren();
  }
+ function initialRead(c){
+  if(!live(c))return Promise.reject(Error('ATTACHMENT_CONTEXT_CHANGED'));
+  const previous=pendingInitialization;
+  if(previous&&previous.owner===c.owner&&previous.role===c.role&&previous.apiBase===c.apiBase&&previous.bearer===c.bearer&&c.bearer)return previous.promise;
+  const entry={owner:c.owner,role:c.role,apiBase:c.apiBase,bearer:c.bearer};
+  entry.promise=Promise.resolve().then(()=>{if(!sameActor(c))throw Error('ATTACHMENT_CONTEXT_CHANGED');return readCloud();}).finally(()=>{if(pendingInitialization===entry)pendingInitialization=null;});
+  pendingInitialization=entry;
+  return entry.promise;
+ }
  function open(input){
   close();
   const s=getSession(),url=el('r715DocNoUrl'),drive=el('btnR715DocNoDrive');
-  const c={input,owner:s?.user,role:s?.role,apiBase:getApiBase(),oldUrl:String(input?.dataset?.url||''),docNo:String(input?.value||''),protected:true,enabled:false,ready:false,wizard:null};
+  const c={input,owner:s?.user,role:s?.role,apiBase:getApiBase(),bearer:getBearer(),recoveryUsed:false,oldUrl:String(input?.dataset?.url||''),docNo:String(input?.value||''),protected:true,enabled:false,ready:false,wizard:null};
   active=c;if(url)url.readOnly=true;if(drive){drive.disabled=true;drive.textContent='文件上傳';}
   setHint('正在確認文件附件功能狀態…');
-  c.load=Promise.resolve().then(()=>readCloud()).then(data=>{
+  return initialize(c);
+ }
+ function initialize(c){
+  const url=el('r715DocNoUrl'),drive=el('btnR715DocNoDrive');
+  c.load=initialRead(c).then(data=>{
    if(!live(c))return;
    const state=readOfficialDocumentAttachmentState(data);
    c.protected=state.protected;
    c.enabled=state.enabled;
-   c.ready=true;
+   c.ready=true;c.failureCode=null;
    if(url)url.readOnly=c.protected;
    if(drive)drive.disabled=false;
    setHint(c.enabled?'請先儲存文號及其他修改，再執行文件上傳。':c.protected?'文件上傳暫停；保留原超連結。':'安全附件功能尚未啟用；維持原超連結操作。');
@@ -56,7 +69,16 @@ export function createOfficialDocumentModalController({page,getSession,getApiBas
  async function start(){
   const c=active;if(!c||!live(c))return;
   if(c.wizard||c.starting)return;
-  if(!c.ready){notify('尚未確認雲端附件功能，請重新開啟文號表單。');return;}
+  if(!c.ready){
+   if(c.failureCode==='TIMEOUT'&&!c.recoveryUsed){
+    c.recoveryUsed=true;c.starting=true;
+    const drive=el('btnR715DocNoDrive');if(drive)drive.disabled=true;
+    setHint('正在重新確認文件附件功能狀態…');
+    try{await initialize(c);}finally{c.starting=false;}
+    return;
+   }
+   notify('尚未確認雲端附件功能，請重新開啟文號表單。');return;
+  }
   if(!c.protected){
    c.starting=true;
    try{
