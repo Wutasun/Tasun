@@ -159,3 +159,39 @@ test('A1-4 protection, hold, and sanitized errors preserve the link',async()=>{
   await f.controller.open(f.input);await f.controller.start();assert.equal(f.nodes.r715DocNoUrl.readOnly,true);assert.equal(f.legacy(),0);assert.equal(f.controller.canApply('different-link'),false);assert.doesNotMatch(f.nodes.rOfficialDocumentAttachmentHint.textContent,/fixture-private/);
  }
 });
+
+test('R1250 overlapping modal initialization shares only pending read',async()=>{
+ const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),fixtureLegacy);
+ await Promise.all([f.controller.open(f.input),f.controller.open(f.input)]);
+ assert.equal(f.reads(),1);
+ assert.equal(f.nodes.r715DocNoUrl.readOnly,false);
+ await f.controller.start();
+ assert.equal(f.reads(),2);
+});
+test('R1250 timeout permits one explicit safe recovery and no further reads',async()=>{
+ const timeout=Object.assign(Error('fixture timeout'),{name:'TimeoutError'});
+ const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),timeout);
+ await f.controller.open(f.input);
+ await f.controller.start();
+ await f.controller.start();
+ assert.equal(f.reads(),2);
+ assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
+ assert.equal(f.controller.canApply('old-link'),true);
+ assert.equal(f.controller.canApply('different-link'),false);
+ assert.equal(f.legacy(),0);
+});
+test('R1250 successful recovery only restores verified state, never starts upload',async()=>{
+ const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),Object.assign(Error('fixture timeout'),{name:'TimeoutError'}),fixtureLegacy);
+ await f.controller.open(f.input);
+ await f.controller.start();
+ assert.equal(f.reads(),2);
+ assert.equal(f.legacy(),0);
+ assert.equal(f.nodes.r715DocNoUrl.readOnly,false);
+});
+test('R1250 authorization failure is not retried',async()=>{
+ const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),Object.assign(Error('denied'),{status:403}),fixtureLegacy);
+ await f.controller.open(f.input);
+ await f.controller.start();
+ assert.equal(f.reads(),1);
+ assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
+});
