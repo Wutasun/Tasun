@@ -51,7 +51,7 @@ async function rpc(token,route,body,fetchImpl){
  }
  try{return await r.json();}catch{throw safeFailure('DROPBOX_RESPONSE_INVALID');}
 }
-export function createMaterialDropboxCandidate({roleRoots,allowedExtensions,maxBytes,getToken,makeFixedLengthStream=size=>new FixedLengthStream(size)}={}){
+export function createMaterialDropboxCandidate({roleRoots,allowedExtensions,maxBytes,getToken,allowExistingRestrictedLinkCreation=false,makeFixedLengthStream=size=>new FixedLengthStream(size)}={}){
  if(!roleRoots||!validPath(roleRoots.admin)||!validPath(roleRoots.write)||!within(roleRoots.write,roleRoots.admin))throw new TypeError('Explicit authorized roots required');
  const anyExtension=allowedExtensions==='*';
  if(!anyExtension&&(!Array.isArray(allowedExtensions)||!allowedExtensions.length||!allowedExtensions.every(x=>typeof x==='string'&&/^[a-z0-9]{1,12}$/.test(x))))throw new TypeError('Explicit allowed extensions required');
@@ -174,14 +174,16 @@ async function inspectDirectoryFile({role,folder,name,fetchImpl=workerFetch}){
   }catch(e){if(e?.safeCode==='DROPBOX_FOLDER_NOT_FOUND')return {ok:true,fileState:'absent'};return fail(e?.safeCode||'FILE_STATUS_UNCONFIRMED');}
  }catch(e){return fail(e?.safeCode||'FILE_STATUS_UNCONFIRMED');}
 }
-async function existingRestrictedLink(token,file,fetchImpl){
+async function restrictedLinkListing(token,file,fetchImpl){
  const listing=await rpc(token,'sharing/list_shared_links',{path:file.path_lower,direct_only:true},fetchImpl);
- if(!Array.isArray(listing?.links)||listing.has_more!==false)return null;
- return listing.links.find(m=>tag(m)==='file'&&m.id===file.id&&m.path_lower===file.path_lower&&restricted(m)&&fileUrl(m.url))||null;
+ if(!Array.isArray(listing?.links)||listing.has_more!==false)return {complete:false,link:null};
+ return {complete:true,link:listing.links.find(m=>tag(m)==='file'&&m.id===file.id&&m.path_lower===file.path_lower&&restricted(m)&&fileUrl(m.url))||null};
 }
-// Explicit recovery is read-only: never create/change sharing, upload or delete.
+async function existingRestrictedLink(token,file,fetchImpl){return (await restrictedLinkListing(token,file,fetchImpl)).link;}
+// Explicit recovery defaults to read-only. Only official-document server bindings
+// may opt into creating a no_one pointer; never change existing sharing, upload or delete.
 // Dropbox content_hash is SHA-256 of concatenated per-4MiB SHA-256 digests.
-async function adoptExistingDirectoryFile({role,folder,name,size,contentHash,preferredUrl,fetchImpl=workerFetch}){
+async function adoptExistingDirectoryFile({role,folder,name,size,contentHash,preferredUrl,recheckAuthority,fetchImpl=workerFetch}){
  if(!permittedFolder(role,folder))return fail('FOLDER_FORBIDDEN');
  if(!allowedName(name)||!validPath(folder+'/'+name)||!Number.isSafeInteger(size)||size<1||size>maxBytes||typeof contentHash!=='string'||!/^[a-f0-9]{64}$/.test(contentHash))return fail('ATTACHMENT_FILE_REQUIRED');
  const credential=await resolveOperationToken();if(!credential.ok)return credential;
@@ -194,8 +196,27 @@ async function adoptExistingDirectoryFile({role,folder,name,size,contentHash,pre
   // Prefer the already-persisted restricted link; avoid unnecessary row changes.
   const preferred=fileUrl(preferredUrl);
   if(preferred){const verified=await verifyLink({role,url:preferred,name,folder,expectedFileId:actual.id,expectedContentHash:contentHash,expectedSize:size,fetchImpl},true);if(verified.ok&&verified.contentMatched===true)return {...verified,adoptedExisting:true};}
-  const share=await existingRestrictedLink(token,actual,fetchImpl);
-  if(!share)return fail('ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
+  const listing=await restrictedLinkListing(token,actual,fetchImpl);
+  let share=listing.link;
+  if(!share){
+   if(!listing.complete||allowExistingRestrictedLinkCreation!==true)return fail('ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
+   // Recheck current file identity and content after the complete list, and
+   // fresh row/page/session authority immediately before the only mutation.
+   const current=await rpc(token,'files/get_metadata',{path:actual.path_lower},fetchImpl);
+   if(tag(current)!=='file'||current.id!==actual.id||current.path_lower!==path||current.name!==name)return fail('ATTACHMENT_EXISTING_UNVERIFIED');
+   if(current.size!==size||current.content_hash!==contentHash)return fail('ATTACHMENT_CONTENT_MISMATCH');
+   if(typeof actual.rev!=='string'||!actual.rev||current.rev!==actual.rev)return fail('ATTACHMENT_EXISTING_UNVERIFIED');
+   if(typeof recheckAuthority!=='function'||await recheckAuthority()!==true)return fail('ATTACHMENT_FORBIDDEN');
+   try{share=await rpc(token,'sharing/create_shared_link_with_settings',{path:actual.id,settings:{audience:{'.tag':'no_one'}}},fetchImpl);}
+   catch(e){
+    if(e?.safeCode!=='DROPBOX_LINK_ALREADY_EXISTS')throw e;
+    // One read-only reconciliation of a concurrent creation, never change a
+    // public link, retry creation, or fall back to a broader audience.
+    share=await existingRestrictedLink(token,actual,fetchImpl);
+   }
+   if(!share)return fail('ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
+   if(tag(share)!=='file'||share.id!==actual.id||share.path_lower!==path||share.name!==name||!restricted(share)||!fileUrl(share.url))return fail('ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
+  }
   const verified=await verifyLink({role,url:share.url,name,folder,expectedFileId:actual.id,expectedContentHash:contentHash,expectedSize:size,fetchImpl},true);
   return verified.ok&&verified.contentMatched===true?{...verified,adoptedExisting:true}:verified;
  }catch(e){return fail(e?.safeCode||'ATTACHMENT_EXISTING_UNVERIFIED');}
