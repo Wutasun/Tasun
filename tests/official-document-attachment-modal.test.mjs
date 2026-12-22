@@ -159,3 +159,66 @@ test('A1-4 protection, hold, and sanitized errors preserve the link',async()=>{
   await f.controller.open(f.input);await f.controller.start();assert.equal(f.nodes.r715DocNoUrl.readOnly,true);assert.equal(f.legacy(),0);assert.equal(f.controller.canApply('different-link'),false);assert.doesNotMatch(f.nodes.rOfficialDocumentAttachmentHint.textContent,/fixture-private/);
  }
 });
+
+
+ // R1249 timeout regression: the only retry is a fresh, read-only request.
+test('R1249 timeout recovers once, with no unlock before confirmed flags',async()=>{
+ const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),Error('TIMEOUT'),fixtureLegacy);
+ const pending=f.controller.open(f.input);
+ assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
+ assert.equal(f.controller.canApply('different-link'),false);
+ await pending;
+ assert.equal(f.reads(),2);
+ assert.equal(f.nodes.r715DocNoUrl.readOnly,false);
+ assert.equal(f.controller.canApply('different-link'),true);
+ assert.equal(f.legacy(),0);
+ await f.controller.start();
+ assert.equal(f.reads(),3);
+ assert.equal(f.legacy(),1);
+});
+test('R1249 repeated timeout and malformed retry remain fail closed',async()=>{
+ for(const second of [Error('TIMEOUT'),fixtureMissing,fixtureGood,{...fixtureLegacy,officialDocumentAttachmentWriteHold:true}]){
+  const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),Error('TIMEOUT'),second);
+  await f.controller.open(f.input);
+  assert.equal(f.reads(),2);
+  assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
+  assert.equal(f.controller.canApply('different-link'),false);
+  assert.equal(f.legacy(),0);
+ }
+});
+test('R1249 authorization and malformed responses do not retry',async()=>{
+ for(const first of [Object.assign(Error('TIMEOUT'),{status:401}),Object.assign(Error('denied'),{status:403}),Object.assign(Error('server'),{status:503}),fixtureMissing,Error('other')]){
+  const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),first,fixtureLegacy);
+  await f.controller.open(f.input);
+  assert.equal(f.reads(),1);
+  assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
+  assert.equal(f.controller.canApply('different-link'),false);
+ }
+});
+test('R1249 duplicate pending opens share one read; reopening reads afresh',async()=>{
+ const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),fixtureLegacy,fixtureGood);
+ const first=f.controller.open(f.input),second=f.controller.open(f.input);
+ assert.equal(first,second);
+ await Promise.all([first,second]);
+ assert.equal(f.reads(),1);
+ assert.equal(f.nodes.r715DocNoUrl.readOnly,false);
+ f.controller.close();
+ await f.controller.open(f.input);
+ assert.equal(f.reads(),2);
+ assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
+});
+test('R1249 closing during timeout prevents retry and stale unlock',async()=>{
+ const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),Error('TIMEOUT'),fixtureLegacy);
+ const pending=f.controller.open(f.input);
+ await Promise.resolve();
+ f.controller.close();
+ await pending;
+ assert.equal(f.reads(),1);
+ assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
+ assert.equal(f.controller.canApply('different-link'),false);
+});
+test('R1249 document pages bind modal module cache key to published build',()=>{
+ for(const path of ['汐東收發文明細表.html','汐東收發文登錄表.html']){
+  assert.ok(read(path).includes('import("./official-document-attachment-modal.mjs?v="+encodeURIComponent(BUILD))'));
+ }
+});
