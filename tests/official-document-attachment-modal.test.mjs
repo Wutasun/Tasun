@@ -116,7 +116,7 @@ function makeA14Fixture(source,initial,second=initial){
  const document={getElementById:id=>nodes[id]};
  const code=source.replace(/^import .*\n/gm,'').replace(/\bexport /g,'');
  const factory=Function('document','createOfficialAttachmentTransport','mountOfficialDocumentAttachmentWizard','resolveOfficialDocumentAttachment','resolveOfficialDocumentDirection',code+'\nreturn createOfficialDocumentModalController;')(document,...Array(4).fill(()=>{throw Error('unexpected attachment operation');}));
- const controller=factory({page:'detail',getSession:()=>({user:'fixture',role:'admin'}),getApiBase:()=>'https://fixture.invalid',getBearer:()=>'',readCloud:async()=>{const value=reads++===0?initial:second;if(value instanceof Error)throw value;return value;},locate:()=>null,isClean:()=>true,project:()=>false,onComplete:()=>{},legacyDrive:()=>{legacy++;},notify:()=>{}});
+ const controller=factory({page:'detail',getSession:()=>({user:'fixture',role:'admin'}),getApiBase:()=>'https://fixture.invalid',getBearer:()=>'fixture-bearer',readCloud:async()=>{const value=reads++===0?initial:second;if(value instanceof Error)throw value;return value;},locate:()=>null,isClean:()=>true,project:()=>false,onComplete:()=>{},legacyDrive:()=>{legacy++;},notify:()=>{}});
  return {nodes,input,controller,legacy:()=>legacy,reads:()=>reads};
 }
 const fixtureGood={ok:true,resourceKey:'official-documents',rows:[],officialDocumentAttachmentEnabled:true,officialDocumentAttachmentProtected:true,officialDocumentAttachmentWriteHold:false};
