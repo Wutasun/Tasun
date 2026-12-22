@@ -223,3 +223,67 @@ test('R1250 read role cannot initialize or apply document changes',async()=>{
  assert.equal(f.controller.canApply('old-link'),false);
  assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
 });
+
+
+// Real shared flow + presentation fixture: replacing options resets the selected
+// value just as a browser does. No live Dropbox or D1 operations.
+async function nestedFolderFixture(page,role){
+ const {createOfficialAttachmentFlow}=await import('../official-document-attachment-flow.mjs');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.listeners={};this.style={};this.value='';this.textContent='';}
+  setAttribute(k,v){this[k]=v;}
+  addEventListener(k,fn){this.listeners[k]=fn;}
+  append(...items){this.children.push(...items);}
+  appendChild(item){this.children.push(item);return item;}
+  replaceChildren(...items){this.children=[...items];if(this.tag==='select')this.value=items[0]?.value??'';}
+  querySelectorAll(){return [];}
+  remove(){}
+ }
+ const host=new Element('div'),document={createElement:tag=>new Element(tag)};
+ const source=read('official-document-attachment-wizard.mjs').replace(/^import .*\n/gm,'').replace(/\bexport /g,'');
+ const mount=Function('document','createOfficialAttachmentFlow',source+'\nreturn mountOfficialDocumentAttachmentWizard;')(document,createOfficialAttachmentFlow);
+ const root=role==='write'?'/qa/receive/write':'/qa/receive';
+ const design=root+'/設計',mid=design+'/期中',end=design+'/期末',deep=mid+'/A版';
+ const paths=new Map([[root,[design]],[design,[mid,end]],[mid,[deep]],[end,[]],[deep,[]]]);
+ const calls=[],store=new Map();
+ const base={target:{rowUid:'qa-row',stageUid:'qa-stage',stageType:'起始文件',replyUid:'',docNo:'QA-1',field:'文號',direction:'收文'},rev:1,updatedAt:2,previousAttachment:'old-link'};
+ const wizard=mount({host,project:()=>{throw Error('unexpected project');},onComplete:()=>{throw Error('unexpected completion');},flowOptions:{page,base,formId:'qa-form',getSession:()=>({user:'fixture',role}),isCurrent:()=>true,isEnabled:()=>true,storage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},locks:{request:async(k,o,fn)=>fn()},request:async(op,body)=>{
+  calls.push({op,body});
+  if(op==='capability')return {ok:true,enabled:true,user:'fixture',direction:'收文',target:base.target,rev:1,updatedAt:2,maxBytes:1024};
+  assert.equal(op,'folders');
+  const path=body.path??root;assert.ok(paths.has(path),'unexpected directory '+path);
+  return {ok:true,path,root,folders:paths.get(path).map(path=>({path,name:path.split('/').at(-1)}))};
+ }}});
+ const panel=host.children[0],controls=panel.children[3],select=controls.children.find(n=>n.tag==='select'),file=controls.children.find(n=>n.tag==='input');
+ const button=label=>controls.children.find(n=>n.textContent===label);
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));
+ await tick();
+ file.files=[{name:'qa.pdf',size:100}];file.listeners.change();
+ await button('開啟 Dropbox 2').listeners.click();await tick();
+ const pick=async path=>{select.value=path;select.listeners.change();await tick();};
+ const listed=()=>select.children.map(n=>n.value);
+ return {wizard,root,design,mid,end,deep,calls,pick,listed,button,current:()=>panel.children[2].textContent,hint:()=>panel.children[4].textContent,store,tick};
+}
+for(const [page,role] of [['detail','admin'],['register','write']]){
+ test('nested folder selection survives synchronous render and supports arbitrary depth: '+page,async()=>{
+  const f=await nestedFolderFixture(page,role);
+  assert.deepEqual(f.listed(),['',f.design]);
+  await f.pick(f.design);
+  assert.ok(f.current().endsWith(f.design));
+  assert.deepEqual(f.listed(),['',f.mid,f.end]);
+  await f.pick(f.mid);assert.ok(f.current().endsWith(f.mid));assert.deepEqual(f.listed(),['',f.deep]);
+  await f.pick(f.deep);assert.ok(f.current().endsWith(f.deep));assert.deepEqual(f.listed(),['']);
+  await f.button('返回上層').listeners.click();assert.ok(f.current().endsWith(f.mid));
+  await f.button('返回上層').listeners.click();assert.ok(f.current().endsWith(f.design));
+  await f.pick(f.end);assert.ok(f.current().endsWith(f.end));
+  await f.button('重新整理 2-3').listeners.click();assert.ok(f.current().endsWith(f.end));
+  await f.button('返回上層').listeners.click();await f.button('返回上層').listeners.click();assert.ok(f.current().endsWith(f.root));
+  assert.equal(f.button('返回上層').disabled,true);
+  const before=f.calls.length;
+  await f.pick('/outside');assert.equal(f.calls.length,before);
+  assert.ok(f.current().endsWith(f.root));
+  assert.equal(f.store.size,0);
+  assert.ok(f.calls.every(c=>['capability','folders'].includes(c.op)));
+  f.wizard.close();
+ });
+}
