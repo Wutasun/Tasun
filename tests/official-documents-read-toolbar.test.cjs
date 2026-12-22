@@ -24,3 +24,40 @@ test('A1-9 cloned menu filters disabled sources and rechecks click; repair prese
  assert.doesNotMatch(repair,/removeAttribute\("disabled"\)/);
  assert.match(detail,/it\.disabled=!ok;it\.classList\.toggle\("tasunPermissionHiddenR709",!ok\)/);
 });
+
+test('R1246 regression: explicit CSS permission locks beat generic menu layout and R641 delete restore',()=>{
+ const style=detail.slice(detail.indexOf('<style id="tasun-r709-permission-runtime-style">'),detail.indexOf('<script id="tasun-r709-permission-runtime-core">'));
+ for(const selector of ['[hidden]','[disabled]','[aria-disabled="true"]','.tasunPermissionHiddenR709'])assert.ok(style.includes('#r635FunctionMenuPanel [data-r635-function-option]'+selector));
+ assert.match(style,/display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important/);
+ const r641=detail.slice(detail.indexOf('#r638Zone3 #r635FunctionDelete:not'),detail.indexOf('#r635FunctionDelete{color:',detail.indexOf('#r638Zone3 #r635FunctionDelete:not')));
+ assert.ok(r641.includes('display:flex!important'));
+ for(const selector of r641.split('{')[0].split(',')){
+  for(const guard of [':not([hidden])',':not([disabled])',':not([aria-disabled="true"])',':not(.tasunPermissionHiddenR709)'])assert.ok(selector.includes(guard));
+ }
+});
+test('R1246 regression: real R635 refresh and R641 repair keep Read denied, preserve allowed export and restore Admin',()=>{
+ const core=detail.slice(detail.indexOf('function r635CanAddDocument()'),detail.indexOf('function setupR635FunctionMenu()'));
+ const repair=detail.slice(detail.indexOf('function ensureDeleteOption()'),detail.indexOf('function ensureR635Base()'));
+ assert.ok(core.length>0&&repair.length>0);
+ const nodes=new Map();let role='read',blocked=false,granted=true,ready=true;
+ function node(id){
+  const attrs=new Map(),classes=new Set();return {id,hidden:false,disabled:false,textContent:id,dataset:{},style:{},classList:{contains:k=>classes.has(k),add:k=>classes.add(k),toggle(k,v){v?classes.add(k):classes.delete(k);}},getAttribute:k=>attrs.get(k)||null,setAttribute:(k,v)=>attrs.set(k,v),click(){this.clicks=(this.clicks||0)+1;},addEventListener(k,f){this.handler=f;}};
+ }
+ const q=s=>nodes.get(s.replace(/^#/,'') )||null;
+ for(const id of ['btnDirectRegisterR719','btnDeleteDetail','btnExcelExport','r635FunctionAdd','r635FunctionExport','r635FunctionMenuHost'])nodes.set(id,node(id));
+ const panel={querySelector:q,insertBefore(n){nodes.set(n.id,n);},firstChild:null};nodes.set('r635FunctionMenuPanel',panel);
+ const win={get __TASUN_AUTH_BLOCKED__(){return blocked;},__TASUN_R709_ACTION_ALLOWED__:id=>id==='btnExcelExport'||(role==='admin'&&granted)};
+ const doc={getElementById:id=>nodes.get(id)||null,documentElement:{classList:{contains:()=>false}},createElement:()=>node('')};
+ const api=Function('window','document','$','q','canWrite','buttonAllowed','r719DirectRegisterDefinition','normalizeText','closeR635Dropdowns','toast','setTimeout',core+'\n'+repair+'\nreturn {refreshR635FunctionMenuLabels,ensureDeleteOption,triggerR635FunctionButton};')(win,doc,q,q,()=>role!=='read',()=>granted,()=>({}),v=>v,()=>{},()=>{},()=>{});
+ const denied=n=>{assert.equal(n.hidden,true);assert.equal(n.disabled,true);assert.equal(n.getAttribute('aria-disabled'),'true');assert.ok(n.classList.contains('tasunPermissionHiddenR709'));};
+ assert.equal(api.ensureDeleteOption(),true);
+ let del=q('#r635FunctionDelete');denied(del);denied(q('#r635FunctionAdd'));assert.equal(q('#r635FunctionExport').hidden,false);
+ del.handler({preventDefault(){},stopPropagation(){}});assert.equal(q('#btnDeleteDetail').clicks||0,0);
+ for(let i=0;i<3;i++){assert.equal(api.ensureDeleteOption(),true);denied(del);denied(q('#r635FunctionAdd'));}
+ role='admin';api.ensureDeleteOption();assert.equal(del.hidden,false);assert.equal(del.disabled,false);assert.equal(q('#r635FunctionAdd').hidden,false);
+ del.handler({preventDefault(){},stopPropagation(){}});assert.equal(q('#btnDeleteDetail').clicks,1);
+ granted=false;api.ensureDeleteOption();denied(del);denied(q('#r635FunctionAdd'));
+ role='read';granted=true;api.ensureDeleteOption();denied(del);del.handler({preventDefault(){},stopPropagation(){}});assert.equal(q('#btnDeleteDetail').clicks,1);
+ nodes.delete('btnDeleteDetail');api.refreshR635FunctionMenuLabels();denied(del);
+ delete win.__TASUN_REFRESH_R635_PERMISSIONS__;api.ensureDeleteOption();denied(del);
+});
