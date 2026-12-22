@@ -35,7 +35,7 @@ export function createOfficialDocumentAttachmentBindings({request,env,requireFre
  let services;
  try{
   const getToken=createMaterialDropboxTokenProvider({enabled:true,key,appSecret,refresh});
-  services=new Map(Object.entries(roots).map(([direction,roleRoots])=>[direction,createMaterialDropboxCandidate({roleRoots,allowedExtensions:typeof env.TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS==='string'?env.TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS.split(','):[],maxBytes,getToken})]));
+  services=new Map(Object.entries(roots).map(([direction,roleRoots])=>[direction,createMaterialDropboxCandidate({roleRoots,allowedExtensions:typeof env.TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS==='string'?env.TASUN_OFFICIAL_ATTACHMENT_EXTENSIONS.split(','):[],maxBytes,getToken,allowExistingRestrictedLinkCreation:true})]));
  }catch{return null;}
  // The route supplies direction only from authorize(), never from request body.
  const service=Object.freeze(Object.fromEntries(['listFolders','createFolder','inspectDirectoryFile','adoptExistingDirectoryFile','checkFolderDeletion','uploadDirectoryFile','verifyDirectoryLink'].map(op=>[op,({direction,...args})=>{
