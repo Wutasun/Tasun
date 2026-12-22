@@ -181,7 +181,7 @@ async function existingRestrictedLink(token,file,fetchImpl){
 }
 // Explicit recovery is read-only: never create/change sharing, upload or delete.
 // Dropbox content_hash is SHA-256 of concatenated per-4MiB SHA-256 digests.
-async function adoptExistingDirectoryFile({role,folder,name,size,contentHash,fetchImpl=workerFetch}){
+async function adoptExistingDirectoryFile({role,folder,name,size,contentHash,preferredUrl,fetchImpl=workerFetch}){
  if(!permittedFolder(role,folder))return fail('FOLDER_FORBIDDEN');
  if(!allowedName(name)||!validPath(folder+'/'+name)||!Number.isSafeInteger(size)||size<1||size>maxBytes||typeof contentHash!=='string'||!/^[a-f0-9]{64}$/.test(contentHash))return fail('ATTACHMENT_FILE_REQUIRED');
  const credential=await resolveOperationToken();if(!credential.ok)return credential;
@@ -191,6 +191,9 @@ async function adoptExistingDirectoryFile({role,folder,name,size,contentHash,fet
   const path=lower(m.path_lower+'/'+name),actual=await rpc(token,'files/get_metadata',{path:m.path_lower+'/'+name},fetchImpl);
   if(tag(actual)!=='file'||actual.path_lower!==path||actual.name!==name||typeof actual.id!=='string'||!actual.id)return fail('ATTACHMENT_EXISTING_UNVERIFIED');
   if(actual.size!==size||actual.content_hash!==contentHash)return fail('ATTACHMENT_CONTENT_MISMATCH');
+  // Prefer the already-persisted restricted link; avoid unnecessary row changes.
+  const preferred=fileUrl(preferredUrl);
+  if(preferred){const verified=await verifyLink({role,url:preferred,name,folder,expectedFileId:actual.id,expectedContentHash:contentHash,expectedSize:size,fetchImpl},true);if(verified.ok&&verified.contentMatched===true)return {...verified,adoptedExisting:true};}
   const share=await existingRestrictedLink(token,actual,fetchImpl);
   if(!share)return fail('ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
   const verified=await verifyLink({role,url:share.url,name,folder,expectedFileId:actual.id,expectedContentHash:contentHash,expectedSize:size,fetchImpl},true);
