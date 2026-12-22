@@ -165,3 +165,19 @@ test('legacy URL detection follows R766 normalization for all supported raw form
  }
  assert.doesNotThrow(()=>assertOfficialOrdinaryAttachmentUnchanged({...doc(),附件:'一般 檔案 名稱'},{...doc(),附件:'新 檔案 名稱'}));
 });
+
+
+test('adopted attachment save requires renewed content comparison before single-row mutation',async()=>{
+ const before=raw(),auth=authority(),hash='a'.repeat(64);
+ for(const matched of [true,false,undefined]){
+  const db=mockDB();let checked=0;
+  const bindings={async authorize(){return {raw:before,authority:auth,direction:'收文'};},service:{async verifyDirectoryLink(args){
+   checked++;assert.equal(args.expectedContentHash,hash);assert.equal(args.expectedSize,25);
+   return {ok:true,url:payload.nextAttachment,audience:'no_one',folder:'/qa-docs/write',contentMatched:matched};
+  }}};
+  const args={db,bindings,me:{r:'write'},page:'detail',...payload,folder:'/qa-docs/write',name:'qa.pdf',recoveryHash:hash,recoverySize:25};
+  if(matched===true){assert.equal((await saveOfficialDocumentAttachmentCandidate(args)).ok,true);assert.equal(db.batches.length,1);}
+  else{await assert.rejects(saveOfficialDocumentAttachmentCandidate(args),/OFFICIAL_ATTACHMENT_UNVERIFIED/);assert.equal(db.batches.length,0);}
+  assert.equal(checked,1);
+ }
+});

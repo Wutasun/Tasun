@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createOfficialAttachmentFlow,createOfficialAttachmentTransport} from '../official-document-attachment-flow.mjs';
+import {createOfficialAttachmentFlow,createOfficialAttachmentTransport,officialDropboxContentHash} from '../official-document-attachment-flow.mjs';
+import {createHash} from 'node:crypto';
 const target={rowUid:'row',stageUid:'stage',stageType:'起始文件',replyUid:'',docNo:'QA-001',field:'文號',direction:'收文'};
 const base={target,rev:7,updatedAt:9,previousAttachment:''};
 const url='https://www.dropbox.com/scl/fi/mock/qa.pdf?rlkey=mock';
-function fixture({uploadError=false,saveError=false,readbackError=false}={}){
+function fixture({uploadError=false,saveError=false,readbackError=false,adoptError=false,verifyRecoveryError=false}={}){
  const map=new Map(),calls=[],storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
  let session={user:'qa',role:'write'},enabled=true,live=true;
  let queue=Promise.resolve();
@@ -15,7 +16,8 @@ function fixture({uploadError=false,saveError=false,readbackError=false}={}){
   if(op==='folders')return {ok:true,path:b.path||'/qa-docs',root:'/qa-docs',folders:b.path?[]:[{path:'/qa-docs/child',name:'child'}]};
   if(op==='upload'){if(uploadError==='preflight')throw Object.assign(Error('invalid extension'),{uploadNotStarted:true});if(uploadError==='http400')throw Object.assign(Error('ambiguous'),{status:400,rejected:true});if(uploadError)throw Error('network');return {ok:true,url,audience:'no_one',folder:b.folder};}
   if(op==='status')return {ok:true,fileState:'present'};
-  if(op==='verify')return {ok:true,url,audience:'no_one',folder:b.folder};
+  if(op==='adopt-existing'){if(adoptError)throw Object.assign(Error('mismatch'),{serverCode:'ATTACHMENT_CONTENT_MISMATCH'});return {ok:true,url,audience:'no_one',folder:b.folder,adoptedExisting:true,contentMatched:true};}
+  if(op==='verify')return {ok:true,url,audience:'no_one',folder:b.folder,...(b.recoveryHash?{contentMatched:!verifyRecoveryError}:{})};
   if(op==='save'){if(saveError==='rejected')throw Object.assign(Error('rejected'),{rejected:true});if(saveError)throw Error('network');return {ok:true,uid:'row',target,attachment:url,rev:b.nextRev,updatedAt:b.nextUpdatedAt};}
   if(op==='readback'){if(readbackError)throw Error('network');return {ok:true,uid:b.base.target.rowUid,target:b.base.target,attachment:b.base.previousAttachment,rev:b.base.rev,updatedAt:b.base.updatedAt};}
   throw Error('unexpected operation');
@@ -138,4 +140,55 @@ test('direction change cannot discard unknown upload or sent write; another docu
  const other=x.create('other-document',{...changed,target:{...changed.target,stageUid:'other'}});
  assert.equal(other.state().canAbandon,false);
  await assert.rejects(other.recoverAbandoned(),/ATTACHMENT_PENDING/);
+});
+
+
+test('legacy pending upload can be explicitly adopted after reopening, with hash and no resend',async()=>{
+ const x=fixture({uploadError:true}),old=x.create();await beforeUpload(old);await assert.rejects(old.upload());old.close();
+ const f=x.create('reopened');assert.equal(f.state().canAdoptExisting,true);
+ const original=new File([new Uint8Array(25)],'qa.pdf');
+ await assert.rejects(f.adoptExisting(new File([new Uint8Array(24)],'qa.pdf')),/ATTACHMENT_FILE_REQUIRED/);
+ assert.equal(f.state().pending,'upload-pending');
+ await f.adoptExisting(original);
+ assert.equal(f.state().pending,'uploaded');assert.equal(f.state().originalPending,true);
+ const adopt=x.calls.find(c=>c.op==='adopt-existing');assert.match(adopt.b.contentHash,/^[a-f0-9]{64}$/);assert.equal(adopt.b.size,25);assert.equal(adopt.file,undefined);
+ await f.confirm();const out=await f.save();assert.equal(out.proof.attachment,url);
+ assert.equal(x.calls.filter(c=>c.op==='upload').length,1);assert.equal(x.calls.filter(c=>c.op==='save').length,1);
+ assert.equal(x.calls.find(c=>c.op==='verify').b.recoveryHash,adopt.b.contentHash);
+ assert.equal(x.calls.find(c=>c.op==='save').b.recoveryHash,adopt.b.contentHash);
+ await f.acknowledgeProjection(out);assert.equal(f.state().pending,null);
+});
+test('adoption rejects wrong document and never unlocks unknown upload',async()=>{
+ const x=fixture({uploadError:true}),f=x.create();await beforeUpload(f);await assert.rejects(f.upload());f.close();
+ const changed=x.create('changed',{...base,rev:8});
+ assert.equal(changed.state().canAdoptExisting,false);
+ await assert.rejects(changed.adoptExisting(new File([new Uint8Array(25)],'qa.pdf')),/ATTACHMENT_PENDING/);
+ assert.equal(x.calls.filter(c=>c.op==='adopt-existing').length,0);
+});
+test('matching already persisted link needs verified readback, not another D1 write',async()=>{
+ const x=fixture({uploadError:true}),f=x.create('same-link',{...base,previousAttachment:url});
+ await beforeUpload(f);await assert.rejects(f.upload());
+ await f.adoptExisting(new File([new Uint8Array(25)],'qa.pdf'));await f.confirm();
+ const out=await f.save();assert.equal(out.unchanged,true);assert.equal(x.calls.filter(c=>c.op==='save').length,0);
+ assert.equal(f.state().pending,'prepared');await f.acknowledgeProjection(out);assert.equal(f.state().pending,null);
+});
+
+
+test('Dropbox content hash is binary digest concatenation across block boundaries',async()=>{
+ const bytes=Buffer.alloc(4*1024*1024+17,0x7d);
+ const digest=b=>createHash('sha256').update(b).digest();
+ for(const size of [1,4*1024*1024,bytes.length]){
+  const selected=bytes.subarray(0,size),expected=digest(Buffer.concat([digest(selected.subarray(0,4*1024*1024)),...(size>4*1024*1024?[digest(selected.subarray(4*1024*1024))]:[])])).toString('hex');
+  assert.equal(await officialDropboxContentHash(new File([selected],'qa.pdf')),expected);
+ }
+});
+test('provider mismatch leaves unknown journal untouched and renewed content verification is mandatory',async()=>{
+ for(const opts of [{adoptError:true},{verifyRecoveryError:true}]){
+  const x=fixture({uploadError:true,...opts}),f=x.create();await beforeUpload(f);await assert.rejects(f.upload());
+  const original=new File([new Uint8Array(25)],'qa.pdf'),prior=[...x.map.values()][0];
+  if(opts.adoptError){await assert.rejects(f.adoptExisting(original));assert.equal([...x.map.values()][0],prior);}
+  else{await f.adoptExisting(original);await assert.rejects(f.confirm(),/ATTACHMENT_UNVERIFIED/);assert.equal(f.state().pending,'uploaded');}
+  await assert.rejects(f.upload(),/ATTACHMENT_PENDING/);await assert.rejects(f.save(),/ATTACHMENT_PENDING/);
+  assert.equal(x.calls.filter(c=>c.op==='upload').length,1);assert.equal(x.calls.filter(c=>c.op==='save').length,0);
+ }
 });

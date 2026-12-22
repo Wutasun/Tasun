@@ -250,3 +250,31 @@ test('OAuth failures propagate fixed categories only and never contact Dropbox d
  for(const result of await Promise.all(operations(thrown)))assert.deepEqual(result,{ok:false,error:'DROPBOX_OAUTH_UNAVAILABLE'});
  assert.equal(calls,0);
 });
+
+
+test('existing attachment adoption is read-only, verifies exact content, path, identity and restricted link',async()=>{
+ const c=createMaterialDropboxCandidate(settings),contentHash='a'.repeat(64),actual={...file(sub),size:25,content_hash:contentHash,rev:'fixture-rev'};
+ for(const mode of ['ok','mismatch','missing-hash','wrong-size','wrong-id','public','incomplete','changed-after-link']){
+  let reads=0;const calls=[];
+  const fetchImpl=async(u,o)=>{
+   const route=u.split('/').at(-1),body=JSON.parse(o.body);calls.push(route);
+   if(route==='get_metadata'){
+    if(body.path===sub)return response(folder(sub));
+    assert.equal(body.path,sub+'/'+name);reads++;
+    return response({...actual,...(mode==='mismatch'||mode==='changed-after-link'&&reads>1?{content_hash:'b'.repeat(64)}:mode==='missing-hash'?{content_hash:undefined}:mode==='wrong-size'?{size:26}:{})});
+   }
+   if(route==='list_shared_links')return response({has_more:mode==='incomplete',links:[mode==='public'?{...link(sub),link_permissions:{effective_audience:{'.tag':'public'}}}:link(sub)]});
+   if(route==='get_shared_link_metadata')return response({...link(sub),...(mode==='wrong-id'?{id:'other'}:{})});
+   throw Error('unexpected provider mutation');
+  };
+  const result=await c.adoptExistingDirectoryFile({role:'write',folder:sub,name,size:25,contentHash,fetchImpl});
+  assert.equal(result.ok,mode==='ok',mode);
+  if(mode==='ok'){assert.equal(result.adoptedExisting,true);assert.equal(result.contentMatched,true);assert.equal(result.url,url);}
+  assert.ok(calls.every(x=>['get_metadata','list_shared_links','get_shared_link_metadata'].includes(x)));
+ }
+ let calls=0;const fetchImpl=async()=>{calls++;throw Error('unexpected');};
+ for(const args of [{role:'read'},{folder:'/outside'},{name:'../qa.pdf'},{size:101},{contentHash:'invalid'}]){
+  assert.equal((await c.adoptExistingDirectoryFile({role:'write',folder:sub,name,size:25,contentHash,fetchImpl,...args})).ok,false);
+ }
+ assert.equal(calls,0);
+});

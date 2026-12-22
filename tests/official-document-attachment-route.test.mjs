@@ -76,3 +76,45 @@ test('direction is taken from exact persisted stage, rejects client override and
  assert.equal((await fixture({overrides:{TASUN_OFFICIAL_ATTACHMENT_SEND_ADMIN_ROOT:'/qa-docs',TASUN_OFFICIAL_ATTACHMENT_SEND_WRITE_ROOT:'/qa-docs/write'}}).call()).status,503);
  assert.equal(calls,0);
 });
+
+
+test('existing adoption route requires exact persisted page, direction and role scope before Dropbox',async t=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('unexpected provider request');});
+ const input={page:'detail',base,folder:'/qa-docs/write',name:'qa.pdf',size:25,contentHash:'a'.repeat(64)};
+ for(const [opts,body,status] of [
+  [{role:'read'},input,403],
+  [{fresh:false},input,401],
+  [{grants:{users:{qa:{}}}},input,403],
+  [{}, {...input,base:{...base,rev:6}},403],
+  [{}, {...input,folder:'/qa-send/write'},400],
+  [{}, {...input,contentHash:'invalid'},400]
+ ])assert.equal((await fixture(opts).call('adopt-existing',body)).status,status);
+ assert.equal(calls,0);
+});
+
+
+test('existing adoption through both page grants compares live Dropbox hash; no file or sharing mutation',async t=>{
+ const contentHash='a'.repeat(64),folder='/qa-docs/write',name='qa.pdf',path=folder+'/'+name,url='https://www.dropbox.com/scl/fi/fixture/qa.pdf?rlkey=mock';
+ const metadata={'.tag':'file',path_lower:path,name,id:'id:fixture',size:25,content_hash:contentHash};
+ const link={...metadata,url,link_permissions:{effective_audience:{'.tag':'no_one'},resolved_visibility:{'.tag':'no_one'}}};
+ let actual=metadata,calls=[];
+ t.mock.method(globalThis,'fetch',async(u,o)=>{
+  const route=String(u).split('/').at(-1);calls.push(route);
+  if(route==='token')return {ok:true,json:async()=>({access_token:'fixture-token',token_type:'bearer',expires_in:3600})};
+  const body=JSON.parse(o.body);
+  if(route==='get_metadata')return {ok:true,json:async()=>body.path===folder?{'.tag':'folder',path_lower:folder}:actual};
+  if(route==='list_shared_links')return {ok:true,json:async()=>({has_more:false,links:[link]})};
+  if(route==='get_shared_link_metadata')return {ok:true,json:async()=>link};
+  throw Error('unexpected provider mutation');
+ });
+ for(const page of ['detail','register']){
+  const f=fixture();const input={page,base,folder,name,size:25,contentHash};
+  const adopted=await f.call('adopt-existing',input);assert.equal(adopted.status,200);assert.equal(adopted.body.adoptedExisting,true);assert.equal(adopted.body.contentMatched,true);
+  assert.equal((await f.call('verify',{page,base,folder,name,url,recoveryHash:contentHash,recoverySize:25})).body.contentMatched,true);
+  actual={...metadata,content_hash:'b'.repeat(64)};
+  assert.equal((await f.call('adopt-existing',input)).body.error,'ATTACHMENT_CONTENT_MISMATCH');
+  assert.equal((await f.call('verify',{page,base,folder,name,url,recoveryHash:contentHash,recoverySize:25})).body.error,'ATTACHMENT_CONTENT_MISMATCH');
+  actual=metadata;
+ }
+ assert.ok(calls.every(x=>['token','get_metadata','list_shared_links','get_shared_link_metadata'].includes(x)));
+});
