@@ -15,6 +15,7 @@ const labels={
  'ATTACHMENT_EXISTING_LINK_UNAVAILABLE':'未找到符合限制分享要求的既有連結；不建立公開連結、不重送。',
  'ATTACHMENT_EXISTING_UNVERIFIED':'未能驗證既有檔案，保留待確認紀錄。',
  'ATTACHMENT_TIMEOUT':'雲端回應逾時；請保留待確認紀錄，勿重送。',
+ 'ATTACHMENT_LOCAL_FILE_READ_FAILED':'無法讀取原始檔案；請確認檔案已下載至本端，再選取一次。',
  'ATTACHMENT_NETWORK':'網路連線失敗；請確認網路後再查詢，勿重送。',
  'ATTACHMENT_RESPONSE_INVALID':'伺服器回應格式異常；請保留待確認紀錄。',
  'DROPBOX_AUTH_FAILED':'Dropbox 授權失效；請聯絡管理員，勿重送。',
@@ -76,7 +77,7 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
   if(closed||working)return;
   working=true;render();status('處理中…');
   try{const r=await fn();if(!closed)status(typeof success==='function'?success(r):success||'完成。');}
-  catch(e){if(!closed){const s=flow.state();const message=labels[e?.serverCode]||labels[e?.code]||'操作未完成，請保留原資料及待確認紀錄。';if(s.pending==='sent'){if(dialog.open)dialog.close();status(message+' 下一步：點選「重新核對雲端（不重送）」。');}else status(message);}}
+  catch(e){if(!closed){let s={};try{s=flow.state();}catch{}const message=labels[e?.serverCode]||labels[e?.code]||'操作未完成，請保留原資料及待確認紀錄。';if(s.pending==='sent'){if(dialog.open)dialog.close();status(message+' 下一步：點選「重新核對雲端（不重送）」。');}else status(message);}}
   finally{working=false;render();}
  }
  const choose=button('開啟本端檔案 1',()=>file.click());
@@ -90,7 +91,7 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
  const upload=button('上傳附件 3',()=>run(async()=>{
   try{const r=await flow.upload();if(r.existing){showExisting();return {existing:true};}return r;}
   catch(e){if(flow.state().canAdoptExisting){try{const r=await flow.status();if(r.fileState==='present'){showExisting();return {existing:true};}}catch{} }throw e;}
- },r=>r.existing?'發現同名文件。請在確認視窗選擇「確認」或「取消」。':'上傳及限制分享已確認。下一步：點選「確認附件 4」。'));
+ },r=>r.existing?duplicateHint():'上傳及限制分享已確認。下一步：點選「確認附件 4」。'));
  const confirm=button('確認附件 4',()=>run(()=>flow.confirm(),'連結已再次驗證。下一步：點選「儲存 5」。'));
  async function finish(result){
   // The page must apply the independently read server row to the exact
@@ -101,7 +102,7 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
   onComplete(result);close();
  }
  const save=button('儲存 5',()=>run(async()=>finish(await flow.save())));
- const inspect=button('查詢未確認檔案',()=>run(async()=>{const r=await flow.status();if(r.fileState==='present'&&flow.state().canAdoptExisting)showExisting();return r;},r=>r.fileState==='present'?'檔案存在；請選擇確認採用或取消。禁止重送。':'檔案狀態：'+String(r.fileState||'未確認')+'；不得自動重送。'));
+ const inspect=button('查詢未確認檔案',()=>run(async()=>{const r=await flow.status();if(r.fileState==='present'&&flow.state().canAdoptExisting)showExisting();return r;},r=>r.fileState==='present'?(flow.state().canAdoptExisting?duplicateHint():'檔案存在，但目前資料版本不符；請保留待確認紀錄。'):'檔案狀態：'+String(r.fileState||'未確認')+'；不得自動重送。'));
  const dialog=node('dialog',{'aria-label':'重複文件確認'});
  dialog.style.cssText='color:inherit;background:#1b211a;border:1px solid currentColor;border-radius:.8rem;padding:1rem;max-width:min(90vw,36rem);width:100%;box-sizing:border-box;';
  const dialogTitle=node('strong',{},'重複文件確認'),dialogInfo=node('div',{},''),dialogHint=node('div',{role:'status','aria-live':'polite'},'');
@@ -124,6 +125,7 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
  dialog.addEventListener('cancel',e=>{e.preventDefault();if(!working)dialogCancel.click();});
  adoptFile.addEventListener('change',()=>{chosenForAdoption=adoptFile.files?.[0]||null;dialogHint.textContent=chosenForAdoption?'已選取原始檔案。請按「確認」自動驗證及儲存。':'請選擇原始檔案。';render();});
  dialogButtons.append(dialogConfirm,dialogCancel);dialog.append(dialogTitle,dialogInfo,adoptFile,dialogHint,dialogButtons);
+ function duplicateHint(){const s=flow.state();return s.canAdoptExisting&&!s.canAdoptWithoutFile?'發現同名文件。請在確認視窗選擇原始檔案，再按「確認」；或按「取消」。':'發現同名文件。請按「確認」自動驗證及儲存，或按「取消」。';}
  function showExisting(){
   const s=flow.state();if(!(s.canAdoptExisting||s.canContinueAdoption))return;
   if(dialog.open)return;
@@ -140,6 +142,6 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
  controls.append(choose,file,drive,select,parent,create,refresh,deletion,upload,confirm,save,inspect,adopt,recover,abandon,cancel);
  panel.append(title,info,current,controls,hint,dialog);host.appendChild(panel);
  render();
- if(!authorizationStarted){authorizationStarted=true;const s=flow.state();if(s.canAdoptExisting)run(async()=>{const r=await flow.status();if(r.fileState==='present')showExisting();return r;},r=>r.fileState==='present'?'發現同名文件，請按「確認」或「取消」。':'檔案尚未確認；請保留紀錄，勿重送。');else if(s.canContinueAdoption)showExisting();else if(s.pending)status('已有待確認紀錄；請依可用按鍵復原，不得重送。');else run(()=>flow.authorize(),'已取得本筆文件上傳授權。下一步：點選「開啟本端檔案 1」。');}
+ if(!authorizationStarted){authorizationStarted=true;const s=flow.state();if(s.canAdoptExisting)run(async()=>{const r=await flow.status();if(r.fileState==='present')showExisting();return r;},r=>r.fileState==='present'?duplicateHint():'檔案尚未確認；請保留紀錄，勿重送。');else if(s.canContinueAdoption)showExisting();else if(s.pending)status('已有待確認紀錄；請依可用按鍵復原，不得重送。');else run(()=>flow.authorize(),'已取得本筆文件上傳授權。下一步：點選「開啟本端檔案 1」。');}
  return {close,render};
 }
