@@ -21,7 +21,7 @@ export function disjointDropboxRoots(first,second){
 function fileUrl(s){
  try{const u=new URL(s);return u.origin==='https://www.dropbox.com'&&!u.username&&!u.password&&!u.hash&&/^\/(?:scl\/fi|s)\/[^/]+\/[^/]+\/?$/.test(u.pathname)?u.href:'';}catch{return '';}
 }
-function restrictedAudience(m,allowResolvedOnly=false){const p=m?.link_permissions;if(!p)return false;if(p.effective_audience!==undefined)return tag(p.effective_audience)==='no_one'&&(p.resolved_visibility===undefined||tag(p.resolved_visibility)==='no_one');return allowResolvedOnly===true&&tag(p.resolved_visibility)==='no_one';}
+function restrictedAudience(m,allowResolvedOnly=false){const p=m?.link_permissions;if(!p)return false;if(allowResolvedOnly!==true)return tag(p.effective_audience)==='no_one'&&(!p.resolved_visibility||tag(p.resolved_visibility)==='no_one');if(p.effective_audience!==undefined)return tag(p.effective_audience)==='no_one'&&(p.resolved_visibility===undefined||tag(p.resolved_visibility)==='no_one');return tag(p.resolved_visibility)==='no_one';}
 function parent(path){return path.slice(0,path.lastIndexOf('/'));}
 async function rpc(token,route,body,fetchImpl){
  let r;
