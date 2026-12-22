@@ -60,7 +60,7 @@ export async function handleOfficialDocumentAttachmentCandidate({request,path,en
    return {status:200,body:result};
   }
   const role=me.r;
-  const args=op==='folders'||op==='delete-folder-check'?{role,path:body.path}:op==='create-folder'?{role,path:body.path,name:body.name}:op==='status'?{role,folder:body.folder,name:body.name}:op==='adopt-existing'?{role,folder:body.folder,name:body.name,size:body.size,contentHash:body.contentHash}:op==='verify'?{role,folder:body.folder,name:body.name,url:body.url,expectedContentHash:body.recoveryHash,expectedSize:body.recoverySize}:binary?{role,folder:body.folder,name:body.name,size:body.size,stream:request.body}:{role,folder:body.folder,name:body.name,base64:body.base64};
+  const args=op==='folders'||op==='delete-folder-check'?{role,path:body.path}:op==='create-folder'?{role,path:body.path,name:body.name}:op==='status'?{role,folder:body.folder,name:body.name}:op==='adopt-existing'?{role,folder:body.folder,name:body.name,size:body.size,contentHash:body.contentHash,preferredUrl:body.base.previousAttachment}:op==='verify'?{role,folder:body.folder,name:body.name,url:body.url,expectedContentHash:body.recoveryHash,expectedSize:body.recoverySize}:binary?{role,folder:body.folder,name:body.name,size:body.size,stream:request.body}:{role,folder:body.folder,name:body.name,base64:body.base64};
   const result=await bindings.service[operations.get(op)]({...args,direction:authorized.direction});
   if(!result||typeof result.ok!=='boolean')return fail(502,'ATTACHMENT_RESPONSE_INVALID');
   // Only known provider preflight validation rejections prove no upload began.
