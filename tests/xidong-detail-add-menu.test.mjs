@@ -11,7 +11,7 @@ test('add menu delegates only to existing authorized register navigation',()=>{
   let clicks=0,closed=0;
   const direct={classList:{contains:k=>k==='disabled'&&disabled},getAttribute:()=>null,click:()=>clicks++};
   const add={setAttribute(){},hidden:false,disabled:false};
-  const ctx={window:{__TASUN_AUTH_BLOCKED__:blocked},document:{documentElement:{classList:{contains:k=>k==='tasun-auth-pending'&&pending}}},canWrite:()=>role==='admin'||role==='write',buttonAllowed:()=>granted,r719DirectRegisterDefinition:()=>({key:'official_doc_register'}),$:k=>k==='#btnDirectRegisterR719'?direct:k==='#r635FunctionAdd'?add:null,closeR635Dropdowns:()=>closed++,toast:()=>{},setTimeout:()=>{},console};
+  const ctx={window:{__TASUN_AUTH_BLOCKED__:blocked},document:{getElementById:id=>id==='btnDirectRegisterR719'?direct:null,documentElement:{classList:{contains:k=>k==='tasun-auth-pending'&&pending}}},canWrite:()=>role==='admin'||role==='write',buttonAllowed:()=>granted,r719DirectRegisterDefinition:()=>({key:'official_doc_register'}),$:k=>k==='#btnDirectRegisterR719'?direct:k==='#r635FunctionAdd'?add:null,closeR635Dropdowns:()=>closed++,toast:()=>{},setTimeout:()=>{},console};
   vm.runInNewContext(core+'\nrefreshR635FunctionMenuLabels();triggerR635FunctionButton("btnDirectRegisterR719");',ctx);
   assert.equal(clicks,Number(expected),role+' '+granted);
   assert.equal(add.hidden,!expected);
@@ -24,7 +24,9 @@ test('desktop menu and repair contain one add entry; mobile delegates to same so
  assert.match(setup,/\{id:"r635FunctionAdd",target:"btnDirectRegisterR719",label:"新增"\}/);
  assert.match(setup,/!panel\.querySelector\("#r635FunctionAdd"\)/);
  assert.match(setup,/triggerR635FunctionButton\("btnDirectRegisterR719"\)/);
- assert.match(src,/item\.id==='r635FunctionAdd'&&\(item\.hidden\|\|item\.disabled\)/);
+ assert.match(src,/if\(!mobileAllowed\(item\)\) return;/);
+ assert.match(src,/if\(mobileAllowed\(item\)\)triggerSourceItem\(item\)/);
+ assert.match(src,/function mobileAllowed\(item\)\{[^\n]*!item\.hidden&&!item\.disabled[^\n]*aria-disabled[^\n]*tasunPermissionHiddenR709/);
  assert.match(src,/triggerSourceItem\(item\)/);
  assert.match(src,/\["add","#r635FunctionMenuPanel #r635FunctionAdd"\]/);
 });
