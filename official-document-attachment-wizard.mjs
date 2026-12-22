@@ -77,11 +77,11 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
   abandon.disabled=locked||!s.canAbandon;
   cancel.disabled=locked;
  }
- async function run(fn,success){
+ async function run(fn,success,{returnToDocumentOnFailure=false}={}){
   if(closed||working)return;
   working=true;render();status('處理中…');
   try{const r=await fn();if(!closed)status(typeof success==='function'?success(r):success||'完成。');}
-  catch(e){if(!closed){let s={};try{s=flow.state();}catch{}const message=labels[e?.serverCode]||labels[e?.code]||'操作未完成，請保留原資料及待確認紀錄。';if(s.pending==='sent'){if(dialog.open)dialog.close();status(message+' 下一步：點選「重新核對雲端（不重送）」。');}else status(message);}}
+  catch(e){if(!closed){let s={};try{s=flow.state();}catch{}const message=labels[e?.serverCode]||labels[e?.code]||'操作未完成，請保留原資料及待確認紀錄。';if(returnToDocumentOnFailure){const reason=message.replace(/請按「取消」保留紀錄[，,]?/g,'');const next=s.pending==='sent'?'儲存結果未確認；如需復原，重新開啟「文件上傳」後點選「重新核對雲端（不重送）」。':'已返回新增文號表單，原超連結及待確認紀錄保留；無須重送。';close({kind:'blocked',message:reason+' '+next});}else if(s.pending==='sent'){if(dialog.open)dialog.close();status(message+' 下一步：點選「重新核對雲端（不重送）」。');}else status(message);}}
   finally{working=false;render();}
  }
  const choose=button('開啟本端檔案 1',()=>file.click());
@@ -119,13 +119,11 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
   s=flow.state();if(s.canContinueAdoption&&s.pending==='uploaded')await flow.confirm();
   s=flow.state();if(!s.canContinueAdoption||s.pending!=='prepared')throw Object.assign(Error('ATTACHMENT_PENDING'),{code:'ATTACHMENT_PENDING'});
   await finish(await flow.save());
- }));
+ },undefined,{returnToDocumentOnFailure:true}));
  const dialogCancel=button('取消',()=>run(async()=>{
   let result=null;if(flow.state().canAdoptExisting)result=await flow.cancelExisting();
-  if(dialog.open)dialog.close();chosenForAdoption=null;adoptFile.value='';
-  if(result?.cancelled&&!flow.state().authorized)await flow.authorize();
-  return result;
- },r=>r?.cancelled?'已取消；未上傳或變更資料。可重新選擇檔案。':'已取消；原資料及待確認紀錄保留，未重送。'));
+  close({kind:'cancelled',message:result?.cancelled?'已取消，原超連結保留；未上傳或變更資料。':'已取消，原超連結及待確認紀錄保留，未重送。'});
+ },undefined,{returnToDocumentOnFailure:true}));
  dialog.addEventListener('cancel',e=>{e.preventDefault();if(!working)dialogCancel.click();});
  adoptFile.addEventListener('change',()=>{chosenForAdoption=adoptFile.files?.[0]||null;dialogHint.textContent=chosenForAdoption?'已選取原始檔案。請按「確認」自動驗證及儲存。':'請選擇原始檔案。';render();});
  dialogButtons.append(dialogConfirm,dialogCancel);dialog.append(dialogTitle,dialogInfo,adoptFile,dialogHint,dialogButtons);
@@ -141,11 +139,11 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
  const adopt=button('驗證並採用既有附件',showExisting);
  const recover=button('重新核對雲端（不重送）',()=>run(async()=>finish(await flow.recoverReadback())));
  const abandon=button('採用雲端資料（安全復原）',()=>{if(window.confirm('確定放棄尚未送出的附件變更、確定未執行的上傳或已遭伺服器拒絕的儲存？僅採用目前雲端資料，不重送、不刪除 Dropbox 檔案。'))run(async()=>finish(await flow.recoverAbandoned()));});
- function close(){if(closed)return;closed=true;if(dialog.open)dialog.close();flow.close();panel.remove();onClose?.();}
+ function close(result){if(closed)return;closed=true;if(dialog.open)dialog.close();flow.close();panel.remove();onClose?.(result);}
  const cancel=button('取消',()=>{let p;try{p=flow.state().pending;}catch{p='unknown';}if(p&&!window.confirm('已有待確認紀錄。關閉不會刪除 Dropbox 檔案，也不會重送或清除紀錄。確定關閉？'))return;close();});
  controls.append(choose,file,drive,select,parent,create,refresh,deletion,upload,confirm,save,inspect,adopt,recover,abandon,cancel);
  panel.append(title,info,current,controls,hint,dialog);host.appendChild(panel);
  render();
- if(!authorizationStarted){authorizationStarted=true;const s=flow.state();if(s.canAdoptExisting)run(async()=>{const r=await flow.status();if(r.fileState==='present')showExisting();return r;},r=>r.fileState==='present'?duplicateHint():'檔案尚未確認；請保留紀錄，勿重送。');else if(s.canContinueAdoption)showExisting();else if(s.pending)status('已有待確認紀錄；請依可用按鍵復原，不得重送。');else run(()=>flow.authorize(),'已取得本筆文件上傳授權。下一步：點選「開啟本端檔案 1」。');}
+ if(!authorizationStarted){authorizationStarted=true;const s=flow.state();if(s.canAdoptExisting)run(async()=>{const r=await flow.status();if(r.fileState==='present')showExisting();return r;},r=>r.fileState==='present'?duplicateHint():'檔案尚未確認；請保留紀錄，勿重送。');else if(s.canContinueAdoption)showExisting();else if(s.pending)status(s.pending==='sent'?'儲存結果未確認；請點選「重新核對雲端（不重送）」。':'已有待確認紀錄；請依可用按鍵復原，不得重送。');else run(()=>flow.authorize(),'已取得本筆文件上傳授權。下一步：點選「開啟本端檔案 1」。');}
  return {close,render};
 }
