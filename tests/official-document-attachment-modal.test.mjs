@@ -112,12 +112,12 @@ test('subject shortcut chooses only the exact reply and rejects stale or ambiguo
 function makeA14Fixture(source,initial,second=initial){
  const nodes={r715DocNoUrl:{value:'old-link',readOnly:false},btnR715DocNoDrive:{disabled:false},rOfficialDocumentAttachmentHint:{textContent:''},r715DocNoModal:{classList:{contains:()=>true}},rOfficialDocumentAttachmentHost:{replaceChildren(){}},r715DocNoName:{value:'QA-1'}};
  const input={isConnected:true,value:'QA-1',dataset:{url:'old-link'}};
- let legacy=0,reads=0;
+ let legacy=0,reads=0,actor={user:'fixture',role:'admin'},bearer='fixture-bearer',apiBase='https://fixture.invalid';
  const document={getElementById:id=>nodes[id]};
  const code=source.replace(/^import .*\n/gm,'').replace(/\bexport /g,'');
  const factory=Function('document','createOfficialAttachmentTransport','mountOfficialDocumentAttachmentWizard','resolveOfficialDocumentAttachment','resolveOfficialDocumentDirection',code+'\nreturn createOfficialDocumentModalController;')(document,...Array(4).fill(()=>{throw Error('unexpected attachment operation');}));
- const controller=factory({page:'detail',getSession:()=>({user:'fixture',role:'admin'}),getApiBase:()=>'https://fixture.invalid',getBearer:()=>'fixture-bearer',readCloud:async()=>{const value=reads++===0?initial:second;if(value instanceof Error)throw value;return value;},locate:()=>null,isClean:()=>true,project:()=>false,onComplete:()=>{},legacyDrive:()=>{legacy++;},notify:()=>{}});
- return {nodes,input,controller,legacy:()=>legacy,reads:()=>reads};
+ const controller=factory({page:'detail',getSession:()=>actor,getApiBase:()=>apiBase,getBearer:()=>bearer,readCloud:async()=>{const value=reads++===0?initial:second;if(value instanceof Error)throw value;return value;},locate:()=>null,isClean:()=>true,project:()=>false,onComplete:()=>{},legacyDrive:()=>{legacy++;},notify:()=>{}});
+ return {nodes,input,controller,legacy:()=>legacy,reads:()=>reads,setContext:(next)=>{actor=next.actor??actor;bearer=next.bearer??bearer;apiBase=next.apiBase??apiBase;}};
 }
 const fixtureGood={ok:true,resourceKey:'official-documents',rows:[],officialDocumentAttachmentEnabled:true,officialDocumentAttachmentProtected:true,officialDocumentAttachmentWriteHold:false};
 const fixtureLegacy={...fixtureGood,officialDocumentAttachmentEnabled:false,officialDocumentAttachmentProtected:false};
@@ -193,5 +193,33 @@ test('R1250 authorization failure is not retried',async()=>{
  await f.controller.open(f.input);
  await f.controller.start();
  assert.equal(f.reads(),1);
+ assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
+});
+
+test('R1250 pending initialization never crosses changed authorization context',async()=>{
+ for(const change of [{bearer:'fixture-new-bearer'},{actor:{user:'other',role:'admin'}},{actor:{user:'fixture',role:'write'}},{apiBase:'https://other.invalid'}]){
+  let resolveOld;
+  const old=new Promise(resolve=>{resolveOld=resolve;});
+  const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),old,fixtureGood);
+  const first=f.controller.open(f.input);
+  await Promise.resolve();
+  f.setContext(change);
+  const second=f.controller.open(f.input);
+  await second;
+  resolveOld(fixtureLegacy);
+  await first;
+  assert.equal(f.reads(),2);
+  assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
+  assert.equal(f.controller.canApply('different-link'),false);
+  assert.equal(f.legacy(),0);
+ }
+});
+test('R1250 read role cannot initialize or apply document changes',async()=>{
+ const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),fixtureLegacy);
+ f.setContext({actor:{user:'fixture',role:'read'}});
+ await f.controller.open(f.input);
+ await f.controller.start();
+ assert.equal(f.reads(),0);
+ assert.equal(f.controller.canApply('old-link'),false);
  assert.equal(f.nodes.r715DocNoUrl.readOnly,true);
 });
