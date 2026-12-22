@@ -310,7 +310,66 @@ test('official-only restricted link creation after matching hash, complete listi
   assert.equal(creates,['create','conflict-reuse','conflict-public','scope','public-response','wrong-id','wrong-path','verify-mismatch','network'].includes(mode)?1:0,mode);
   if(mode==='create'){assert.equal(result.contentMatched,true);assert.equal(result.adoptedExisting,true);assert.equal(result.url,url);assert.equal(rechecks,1);}
   if(mode==='scope')assert.equal(result.error,'DROPBOX_SCOPE_MISSING');
-  if(mode==='incomplete')assert.equal(result.error,'ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
+  if(mode==='incomplete')assert.equal(result.error,'ATTACHMENT_LINK_LIST_INCOMPLETE');
   assert.ok(calls.every(x=>['get_metadata','list_shared_links','get_shared_link_metadata','create_shared_link_with_settings'].includes(x)),mode);
+ }
+});
+
+
+// Dropbox documents alternative effective_audience / resolved_visibility fields.
+// Only actual no_one is sufficient; requested visibility never proves access.
+test('official adoption accepts actual resolved no_one when effective audience is absent, never conflicting or requested-only',async()=>{
+ const hash='a'.repeat(64),actual={...file(sub),size:25,content_hash:hash,rev:'rev-1'};
+ const noOne={'.tag':'no_one'},pub={'.tag':'public'};
+ for(const [mode,permissions,expected] of [
+  ['resolved-only',{resolved_visibility:noOne},true],
+  ['effective-only',{effective_audience:noOne},true],
+  ['both',{effective_audience:noOne,resolved_visibility:noOne},true],
+  ['conflict',{effective_audience:pub,resolved_visibility:noOne},false],
+  ['reverse-conflict',{effective_audience:noOne,resolved_visibility:pub},false],
+  ['requested-only',{requested_visibility:noOne},false],
+  ['public',{resolved_visibility:pub},false],
+  ['invalid-effective',{effective_audience:{},resolved_visibility:noOne},false],
+  ['missing',{},false]
+ ]){
+  const c=createMaterialDropboxCandidate({...settings,allowExistingRestrictedLinkCreation:true});
+  const providerLink={...link(sub),link_permissions:permissions};
+  let creates=0;
+  const fetchImpl=async(u,o)=>{
+   const route=u.split('/').at(-1),body=JSON.parse(o.body);
+   if(route==='get_metadata')return response(body.path===sub?folder(sub):actual);
+   if(route==='get_shared_link_metadata')return response(providerLink);
+   if(route==='list_shared_links')return response({has_more:false,links:[providerLink]});
+   if(route==='create_shared_link_with_settings'){creates++;return {ok:false,status:409,json:async()=>({error:{'.tag':'shared_link_already_exists'}})};}
+   throw Error('unexpected provider operation');
+  };
+  const out=await c.adoptExistingDirectoryFile({role:'write',folder:sub,name,size:25,contentHash:hash,preferredUrl:url,fetchImpl,recheckAuthority:async()=>true});
+  assert.equal(out.ok,expected,mode);
+  assert.equal(creates,expected?0:1,mode);
+  if(!expected)assert.equal(out.error,'ATTACHMENT_RESTRICTED_LINK_CONFLICT',mode);
+  assert.equal((await c.verifyDirectoryLink({role:'write',folder:sub,name,url,expectedContentHash:hash,expectedSize:25,fetchImpl})).ok,expected,mode);
+ }
+ const legacy=createMaterialDropboxCandidate(settings);
+ assert.equal((await legacy.verifyDirectoryLink({role:'write',folder:sub,name,url,fetchImpl:async u=>response(u.endsWith('/get_shared_link_metadata')?{...link(sub),link_permissions:{resolved_visibility:noOne}}:actual)})).ok,false);
+});
+test('official adoption verifies newly created resolved-only link independently and rejects invalid create response',async()=>{
+ const hash='a'.repeat(64),actual={...file(sub),size:25,content_hash:hash,rev:'rev-1'};
+ for(const mode of ['resolved-only','public','incomplete','metadata-changed']){
+  const c=createMaterialDropboxCandidate({...settings,allowExistingRestrictedLinkCreation:true});let creates=0,reads=0;
+  const providerLink={...link(sub),link_permissions:{resolved_visibility:{'.tag':mode==='public'?'public':'no_one'}}};
+  const fetchImpl=async(u,o)=>{
+   const route=u.split('/').at(-1),body=JSON.parse(o.body);
+   if(route==='get_metadata'){if(body.path===sub)return response(folder(sub));reads++;return response({...actual,...(mode==='metadata-changed'&&reads>2?{content_hash:'b'.repeat(64)}:{})});}
+   if(route==='list_shared_links')return response({has_more:mode==='incomplete',links:[]});
+   if(route==='create_shared_link_with_settings'){creates++;assert.equal(body.settings.audience['.tag'],'no_one');return response(providerLink);}
+   if(route==='get_shared_link_metadata')return response(providerLink);
+   throw Error('unexpected provider operation');
+  };
+  const out=await c.adoptExistingDirectoryFile({role:'write',folder:sub,name,size:25,contentHash:hash,fetchImpl,recheckAuthority:async()=>true});
+  assert.equal(out.ok,mode==='resolved-only',mode);
+  assert.equal(creates,mode==='incomplete'?0:1,mode);
+  if(mode==='incomplete')assert.equal(out.error,'ATTACHMENT_LINK_LIST_INCOMPLETE');
+  if(mode==='public')assert.equal(out.error,'ATTACHMENT_CREATED_LINK_UNVERIFIED');
+  if(mode==='metadata-changed')assert.equal(out.error,'ATTACHMENT_CONTENT_MISMATCH');
  }
 });
