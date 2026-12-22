@@ -61,3 +61,35 @@ test('R1246 regression: real R635 refresh and R641 repair keep Read denied, pres
  nodes.delete('btnDeleteDetail');api.refreshR635FunctionMenuLabels();denied(del);
  delete win.__TASUN_REFRESH_R635_PERMISSIONS__;api.ensureDeleteOption();denied(del);
 });
+
+test('R1247 startup regression: R635 refresh is idempotent for existing label text',()=>{
+ const core=detail.slice(detail.indexOf('function r635CanAddDocument()'),detail.indexOf('function setupR635FunctionMenu()'));
+ let mutations=0;
+ const attrs=new Map(),make=(id,label)=>{let text=label;return {id,hidden:false,disabled:false,dataset:{},classList:{contains:()=>false,toggle(){}},getAttribute:k=>attrs.get(id+k)||null,setAttribute:(k,v)=>attrs.set(id+k,v),get textContent(){return text;},set textContent(v){mutations++;text=v;}};};
+ const nodes={'btnDeleteDetail':make('btnDeleteDetail','刪除'),'r635FunctionDelete':make('r635FunctionDelete','刪除'),'btnExcelExport':make('btnExcelExport','下載EXCEL檔'),'r635FunctionExport':make('r635FunctionExport','下載EXCEL檔')};
+ const doc={getElementById:id=>nodes[id]||null,documentElement:{classList:{contains:()=>false}}};
+ const win={__TASUN_R709_ACTION_ALLOWED__:id=>id==='btnExcelExport'};
+ const refresh=Function('window','document','$','canWrite','normalizeText',core+'\nreturn refreshR635FunctionMenuLabels;')(win,doc,s=>nodes[s.slice(1)]||null,()=>false,v=>v);
+ for(let i=0;i<12;i++)refresh();
+ assert.equal(mutations,0);
+ assert.equal(nodes.r635FunctionDelete.hidden,true);
+ assert.equal(nodes.r635FunctionExport.hidden,false);
+ nodes.btnExcelExport.textContent='下載新版EXCEL檔';mutations=0;refresh();assert.equal(mutations,1);refresh();assert.equal(mutations,1);
+});
+test('R1247 startup regression: R641 mutation observer never writes menu in callback and queues at most one repair',()=>{
+ const start=detail.indexOf('function installObserver(){',detail.indexOf('<script id="tasun-official-docs-r641-zone1-search-delete-restore-fix">'));
+ const code=detail.slice(start,detail.indexOf('function registerSelfHeal(){',start));
+ let callback,opts,ready=true,repairs=0,writes=0;
+ const timers=[];
+ class Observer{constructor(fn){callback=fn;}observe(target,o){opts=o;}}
+ Function('window','document','MutationObserver','setTimeout','Date','q','layoutReady','schedule','ensureDeleteOption',
+  'let observerInstalled=false,applying=false,lastApplyAt=0;const APPLY_COOLDOWN=260;\n'+code+'\ninstallObserver();')({}, {getElementById:()=>({})},Observer,fn=>timers.push(fn),{now:()=>1000},()=>ready?{}:null,()=>ready,()=>repairs++,()=>writes++);
+ assert.ok(opts.childList&&opts.subtree);
+ for(let i=0;i<20;i++)callback([]);
+ assert.equal(writes,0);assert.equal(timers.length,0);
+ ready=false;for(let i=0;i<20;i++)callback([]);
+ assert.equal(writes,0);assert.equal(timers.length,1);timers.shift()();
+ assert.equal(repairs,1);ready=true;callback([]);assert.equal(timers.length,0);
+ const check=detail.slice(detail.indexOf('core.register(PAGE_KEY+":officialDocsR641DeleteOptionRestored"'),detail.indexOf('core.register(PAGE_KEY+":officialDocsR965StartupControlsBeforeReveal"'));
+ assert.doesNotMatch(check.split('repair:function')[0],/ensureDeleteOption\(/);
+});
