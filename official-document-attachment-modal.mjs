@@ -29,12 +29,22 @@ export function createOfficialDocumentModalController({page,getSession,getApiBas
   const host=el('rOfficialDocumentAttachmentHost');if(host)host.replaceChildren();
  }
  function open(input){
+  // Coalesce only duplicate opens of the same still-loading dialog; never cache a prior permission result.
+  if(active?.loading&&active.input===input&&live(active)&&active.oldUrl===String(input?.dataset?.url||'')&&active.docNo===String(input?.value||''))return active.load;
   close();
   const s=getSession(),url=el('r715DocNoUrl'),drive=el('btnR715DocNoDrive');
-  const c={input,owner:s?.user,role:s?.role,apiBase:getApiBase(),oldUrl:String(input?.dataset?.url||''),docNo:String(input?.value||''),protected:true,enabled:false,ready:false,wizard:null};
+  const c={input,owner:s?.user,role:s?.role,apiBase:getApiBase(),oldUrl:String(input?.dataset?.url||''),docNo:String(input?.value||''),protected:true,enabled:false,ready:false,loading:true,wizard:null};
   active=c;if(url)url.readOnly=true;if(drive){drive.disabled=true;drive.textContent='文件上傳';}
   setHint('正在確認文件附件功能狀態…');
-  c.load=Promise.resolve().then(()=>readCloud()).then(data=>{
+  c.load=Promise.resolve().then(async()=>{
+   if(!live(c))return;
+   try{return await readCloud();}catch(error){
+    // Retry only a timeout of this read-only request, never authentication, malformed flags or writes.
+    if(!live(c)||officialAttachmentDiagnostic(error).code!=='TIMEOUT')throw error;
+    setHint('雲端回應逾時，正在進行一次安全重試…');
+    return await readCloud();
+   }
+  }).then(data=>{
    if(!live(c))return;
    const state=readOfficialDocumentAttachmentState(data);
    c.protected=state.protected;
@@ -43,7 +53,7 @@ export function createOfficialDocumentModalController({page,getSession,getApiBas
    if(url)url.readOnly=c.protected;
    if(drive)drive.disabled=false;
    setHint(c.enabled?'請先儲存文號及其他修改，再執行文件上傳。':c.protected?'文件上傳暫停；保留原超連結。':'安全附件功能尚未啟用；維持原超連結操作。');
-  }).catch(error=>{if(live(c))markUnconfirmed(c,error);});
+  }).catch(error=>{if(live(c))markUnconfirmed(c,error);}).finally(()=>{c.loading=false;});
   return c.load;
  }
  function canApply(url){
