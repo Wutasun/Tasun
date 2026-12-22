@@ -65,7 +65,7 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
  const choose=button('開啟本端檔案 1',()=>file.click());
  file.addEventListener('change',()=>{try{const f=file.files?.[0];if(f){flow.selectFile(f);status('已選取檔案，尚未上傳。');}}catch(e){status(labels[e?.code]||'無法選取檔案。');}finally{file.value='';render();}});
  const drive=button('開啟 Dropbox 2',()=>run(()=>flow.openDropbox(),'已取得授權目錄。'));
- select.addEventListener('change',()=>{if(select.value)run(()=>flow.selectFolder(select.value),'已選取子目錄。');});
+ select.addEventListener('change',()=>{const path=select.value;if(path)run(()=>flow.selectFolder(path),'已選取子目錄。');});
  const parent=button('返回上層',()=>run(()=>flow.parentFolder(),'已返回上層。'));
  const create=button('新增子目錄 2-2',()=>{const name=window.prompt('請輸入子目錄名稱');if(name)run(()=>flow.createFolder(name),'子目錄已確認。');});
  const refresh=button('重新整理 2-3',()=>run(()=>flow.refreshFolders(),'目錄已更新。'));
