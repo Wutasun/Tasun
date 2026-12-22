@@ -117,7 +117,7 @@ export function createOfficialDocumentModalController({page,getSession,getApiBas
      const verifyProjection=candidate=>{try{return candidate.uid===target.rowUid&&candidate.rev===proof.rev&&candidate.updatedAt===proof.updatedAt&&resolveOfficialDocumentAttachment(candidate,target).previousAttachment===proof.attachment;}catch{return false;}};
      return project({locator,base,proof,row:verifiedRow,verifyProjection});
     },
-    onComplete:result=>{if(live(c)){notify(result.abandoned?'已採用目前雲端資料；未重送或刪除 Dropbox 檔案。':'單筆文件已儲存並完成獨立雲端讀回。');onComplete({locator,row:result.proof.row});}},
+    onComplete:result=>{if(live(c)){notify(result.abandoned?'已採用目前雲端資料；未重送或刪除 Dropbox 檔案。':result.unchanged?'既有附件及原連結已驗證，獨立雲端讀回完成；未重送、未修改資料。':'單筆文件已儲存並完成獨立雲端讀回。');onComplete({locator,row:result.proof.row});}},
     onClose:()=>{c.wizard=null;}
    });
   }catch{if(live(c))notify('未能確認原資料列、版本或附件授權。請先完成雲端同步並重新開啟表單。');}
