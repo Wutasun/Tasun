@@ -2,7 +2,7 @@
 import {createOfficialDocumentAttachmentBindings} from './official-document-attachment-bindings-candidate.mjs';
 import {saveOfficialDocumentAttachmentCandidate} from './official-document-attachment-merge-candidate.mjs';
 const prefix='/api/tasun/official-documents/attachment/';
-const operations=new Map([['capability',null],['folders','listFolders'],['create-folder','createFolder'],['status','inspectDirectoryFile'],['delete-folder-check','checkFolderDeletion'],['upload','uploadDirectoryFile'],['verify','verifyDirectoryLink'],['save',null],['readback',null]]);
+const operations=new Map([['capability',null],['folders','listFolders'],['create-folder','createFolder'],['status','inspectDirectoryFile'],['adopt-existing','adoptExistingDirectoryFile'],['delete-folder-check','checkFolderDeletion'],['upload','uploadDirectoryFile'],['verify','verifyDirectoryLink'],['save',null],['readback',null]]);
 const fail=(status,error)=>({status,body:{ok:false,error}});
 const record=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const signedEditor=m=>m&&typeof m.u==='string'&&m.u&&['admin','write'].includes(m.r)&&(m.source===undefined||m.source==='cookie')&&Number.isFinite(m.exp)&&m.exp>Date.now();
@@ -56,11 +56,11 @@ export async function handleOfficialDocumentAttachmentCandidate({request,path,en
   if(op==='readback')return {status:200,body:{ok:true,uid:authorized.row.uid,target:body.base.target,rev:authorized.row.rev,updatedAt:authorized.row.updatedAt,attachment:body.base.previousAttachment,row:authorized.row}};
   if(op==='save'){
    if(typeof body.folder!=='string'||!body.folder||typeof body.name!=='string'||!body.name||typeof body.nextAttachment!=='string')return fail(400,'BAD_INPUT');
-   const result=await saveOfficialDocumentAttachmentCandidate({db:env.DB,bindings,me,page:body.page,base:body.base,nextAttachment:body.nextAttachment,nextRev:body.nextRev,nextUpdatedAt:body.nextUpdatedAt,folder:body.folder,name:body.name});
+   const result=await saveOfficialDocumentAttachmentCandidate({db:env.DB,bindings,me,page:body.page,base:body.base,nextAttachment:body.nextAttachment,nextRev:body.nextRev,nextUpdatedAt:body.nextUpdatedAt,folder:body.folder,name:body.name,recoveryHash:body.recoveryHash,recoverySize:body.recoverySize});
    return {status:200,body:result};
   }
   const role=me.r;
-  const args=op==='folders'||op==='delete-folder-check'?{role,path:body.path}:op==='create-folder'?{role,path:body.path,name:body.name}:op==='status'?{role,folder:body.folder,name:body.name}:op==='verify'?{role,folder:body.folder,name:body.name,url:body.url}:binary?{role,folder:body.folder,name:body.name,size:body.size,stream:request.body}:{role,folder:body.folder,name:body.name,base64:body.base64};
+  const args=op==='folders'||op==='delete-folder-check'?{role,path:body.path}:op==='create-folder'?{role,path:body.path,name:body.name}:op==='status'?{role,folder:body.folder,name:body.name}:op==='adopt-existing'?{role,folder:body.folder,name:body.name,size:body.size,contentHash:body.contentHash}:op==='verify'?{role,folder:body.folder,name:body.name,url:body.url,expectedContentHash:body.recoveryHash,expectedSize:body.recoverySize}:binary?{role,folder:body.folder,name:body.name,size:body.size,stream:request.body}:{role,folder:body.folder,name:body.name,base64:body.base64};
   const result=await bindings.service[operations.get(op)]({...args,direction:authorized.direction});
   if(!result||typeof result.ok!=='boolean')return fail(502,'ATTACHMENT_RESPONSE_INVALID');
   // Only known provider preflight validation rejections prove no upload began.
