@@ -341,7 +341,7 @@ test('both attachment modal callbacks opt in only to their canonical read transp
 
 
 // Exercise the shared wizard with real flow, fake DOM and provider. No live writes.
-async function duplicateWizardFixture({page='detail',legacy=false,changeLink=false,mismatch=false}={}){
+async function duplicateWizardFixture({page='detail',legacy=false,changeLink=false,mismatch=false,conflict=false}={}){
  const {createOfficialAttachmentFlow}=await import('../official-document-attachment-flow.mjs');
  class Element{
   constructor(tag){this.tag=tag;this.children=[];this.listeners={};this.style={};this.value='';this.textContent='';this.open=false;this.shows=0;}
@@ -351,7 +351,7 @@ async function duplicateWizardFixture({page='detail',legacy=false,changeLink=fal
   appendChild(item){this.children.push(item);return item;}
   replaceChildren(...items){this.children=[...items];if(this.tag==='select')this.value=items[0]?.value??'';}
   querySelectorAll(){return [];}
-  remove(){}
+  remove(){this.removed=true;}
   showModal(){assert.equal(this.open,false);this.open=true;this.shows++;}
   close(){this.open=false;}
   click(){if(!this.disabled)return this.listeners.click?.();}
@@ -362,14 +362,14 @@ async function duplicateWizardFixture({page='detail',legacy=false,changeLink=fal
  const folder='/qa/receive',name='qa.pdf',url='https://www.dropbox.com/scl/fi/mock/qa.pdf?rlkey=fixture',chosen=new File([new Uint8Array(25)],name);
  const target={rowUid:'qa-row',stageUid:'qa-stage',stageType:'起始文件',replyUid:'',docNo:'QA-1',field:'文號',direction:'收文'};
  const base={target,rev:1,updatedAt:2,previousAttachment:changeLink?'old-link':url};
- const calls=[],store=new Map();let completed=null,projected=0;
+ const calls=[],store=new Map();let completed=null,projected=0,exit=null;
  if(legacy)store.set('tasun:official-documents:attachment-journal:v1:fixture',JSON.stringify({owner:'fixture',page,formId:'old-form',base,phase:'upload-pending',folder,name,size:25}));
- const wizard=mount({host,project:async()=>{projected++;return true;},onComplete:r=>completed=r,flowOptions:{page,base,formId:'qa-form',getSession:()=>({user:'fixture',role:page==='detail'?'admin':'write'}),isCurrent:()=>true,isEnabled:()=>true,storage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},locks:{request:async(k,o,fn)=>fn()},request:async(op,b)=>{
+ const wizard=mount({host,project:async()=>{projected++;return true;},onComplete:r=>completed=r,onClose:r=>exit=r,flowOptions:{page,base,formId:'qa-form',getSession:()=>({user:'fixture',role:page==='detail'?'admin':'write'}),isCurrent:()=>true,isEnabled:()=>true,storage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},locks:{request:async(k,o,fn)=>fn()},request:async(op,b)=>{
   calls.push({op,b});
   if(op==='capability')return {ok:true,enabled:true,user:'fixture',direction:'收文',target,rev:1,updatedAt:2,maxBytes:1024};
   if(op==='folders')return {ok:true,path:folder,root:folder,folders:[]};
   if(op==='status')return {ok:true,fileState:'present'};
-  if(op==='adopt-existing'){if(mismatch)throw Object.assign(Error('fixture'),{serverCode:'ATTACHMENT_CONTENT_MISMATCH'});return {ok:true,adoptedExisting:true,contentMatched:true,url,audience:'no_one',folder};}
+  if(op==='adopt-existing'){if(mismatch||conflict)throw Object.assign(Error('fixture'),{serverCode:conflict?'ATTACHMENT_RESTRICTED_LINK_CONFLICT':'ATTACHMENT_CONTENT_MISMATCH'});return {ok:true,adoptedExisting:true,contentMatched:true,url,audience:'no_one',folder};}
   if(op==='verify')return {ok:true,contentMatched:true,url,audience:'no_one',folder};
   if(op==='save')return {ok:true,uid:target.rowUid,target,rev:b.nextRev,updatedAt:b.nextUpdatedAt,attachment:url};
   if(op==='readback')return {ok:true,uid:target.rowUid,target,rev:b.base.rev,updatedAt:b.base.updatedAt,attachment:b.base.previousAttachment};
@@ -379,7 +379,7 @@ async function duplicateWizardFixture({page='detail',legacy=false,changeLink=fal
  const button=label=>controls.children.find(n=>n.textContent===label);
  const tick=()=>new Promise(resolve=>setImmediate(resolve));await tick();
  if(!legacy){const file=controls.children.find(n=>n.tag==='input');file.files=[chosen];file.listeners.change();await button('開啟 Dropbox 2').click();await button('上傳附件 3').click();}
- return {wizard,calls,store,dialog,dialogFile,chosen,confirm:buttons.children[0],cancel:buttons.children[1],completed:()=>completed,projected:()=>projected};
+ return {wizard,calls,store,dialog,dialogFile,chosen,panel,exit:()=>exit,confirm:buttons.children[0],cancel:buttons.children[1],completed:()=>completed,projected:()=>projected};
 }
 test('one confirmation completes duplicate workflow without another upload; both page contexts',async()=>{
  for(const page of ['detail','register'])for(const changeLink of [false,true]){
@@ -396,9 +396,27 @@ test('legacy pending needs original selection in same dialog; cancel and mismatc
  f.dialogFile.files=[f.chosen];f.dialogFile.listeners.change();assert.equal(f.confirm.disabled,false);
  await f.confirm.click();assert.equal(f.store.size,0);assert.equal(f.projected(),1);assert.equal(f.dialog.shows,1);
  for(const legacy of [false,true]){
-  const c=await duplicateWizardFixture({legacy});await c.cancel.click();assert.equal(c.dialog.open,false);assert.equal(c.store.size,legacy?1:0);
+  const c=await duplicateWizardFixture({legacy});await c.cancel.click();assert.equal(c.dialog.open,false);assert.equal(c.panel.removed,true);assert.equal(c.exit().kind,'cancelled');assert.equal(c.store.size,legacy?1:0);
   assert.equal(c.calls.some(x=>['adopt-existing','upload','save'].includes(x.op)),false);
  }
- const bad=await duplicateWizardFixture({mismatch:true});await bad.confirm.click();assert.equal(bad.dialog.open,true);assert.equal(bad.store.size,1);assert.equal(bad.projected(),0);assert.match(bad.dialog.children[3].textContent,/內容或大小不一致/);
+ const bad=await duplicateWizardFixture({mismatch:true});await bad.confirm.click();assert.equal(bad.dialog.open,false);assert.equal(bad.panel.removed,true);assert.equal(bad.store.size,1);assert.equal(bad.projected(),0);assert.equal(bad.exit().kind,'blocked');assert.match(bad.exit().message,/內容或大小不一致/);
  assert.equal(bad.calls.some(x=>['upload','save'].includes(x.op)),false);
+});
+
+
+test('restricted link conflict closes duplicate dialog and upload panel, preserves journal and never writes',async()=>{
+ for(const page of ['detail','register'])for(const legacy of [false,true]){
+  const f=await duplicateWizardFixture({page,legacy,conflict:true});
+  if(legacy){f.dialogFile.files=[f.chosen];f.dialogFile.listeners.change();}
+  const before=[...f.store.values()][0];await f.confirm.click();
+  assert.equal(f.dialog.open,false);assert.equal(f.panel.removed,true);assert.equal(f.dialog.shows,1);
+  assert.equal(f.exit().kind,'blocked');assert.match(f.exit().message,/原超連結/);
+  assert.equal([...f.store.values()][0],before);assert.equal(f.projected(),0);assert.equal(f.completed(),null);
+  assert.equal(f.calls.filter(c=>c.op==='adopt-existing').length,1);
+  assert.ok(f.calls.every(c=>!['upload','save','readback'].includes(c.op)));
+ }
+});
+test('document-number parent retains failure status after attachment panel closes',()=>{
+ const s=read('official-document-attachment-modal.mjs');
+ assert.match(s,/onClose:result=>\{c\.wizard=null;if\(result\?\.message&&live\(c\)\)\{setHint\(result\.message\);notify\(result\.message\);/);
 });
