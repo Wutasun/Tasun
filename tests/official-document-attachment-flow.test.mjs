@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 const target={rowUid:'row',stageUid:'stage',stageType:'起始文件',replyUid:'',docNo:'QA-001',field:'文號',direction:'收文'};
 const base={target,rev:7,updatedAt:9,previousAttachment:''};
 const url='https://www.dropbox.com/scl/fi/mock/qa.pdf?rlkey=mock';
-function fixture({uploadError=false,saveError=false,readbackError=false,adoptError=false,verifyRecoveryError=false}={}){
+function fixture({uploadError=false,saveError=false,readbackError=false,adoptError=false,verifyRecoveryError=false,existingBeforeUpload=false}={}){
  const map=new Map(),calls=[],storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
  let session={user:'qa',role:'write'},enabled=true,live=true;
  let queue=Promise.resolve();
@@ -15,7 +15,7 @@ function fixture({uploadError=false,saveError=false,readbackError=false,adoptErr
   if(op==='capability')return {...context,user:'qa',enabled:true,direction:'收文',maxBytes:1024,canCreateFolder:true};
   if(op==='folders')return {ok:true,path:b.path||'/qa-docs',root:'/qa-docs',folders:b.path?[]:[{path:'/qa-docs/child',name:'child'}]};
   if(op==='upload'){if(uploadError==='preflight')throw Object.assign(Error('invalid extension'),{uploadNotStarted:true});if(uploadError==='http400')throw Object.assign(Error('ambiguous'),{status:400,rejected:true});if(uploadError)throw Error('network');return {ok:true,url,audience:'no_one',folder:b.folder};}
-  if(op==='status')return {ok:true,fileState:'present'};
+  if(op==='status')return {ok:true,fileState:existingBeforeUpload||calls.some(c=>c.op==='upload')?'present':'absent'};
   if(op==='adopt-existing'){if(adoptError)throw Object.assign(Error('mismatch'),{serverCode:'ATTACHMENT_CONTENT_MISMATCH'});return {ok:true,url,audience:'no_one',folder:b.folder,adoptedExisting:true,contentMatched:true};}
   if(op==='verify')return {ok:true,url,audience:'no_one',folder:b.folder,...(b.recoveryHash?{contentMatched:!verifyRecoveryError}:{})};
   if(op==='save'){if(saveError==='rejected')throw Object.assign(Error('rejected'),{rejected:true});if(saveError)throw Error('network');return {ok:true,uid:'row',target,attachment:url,rev:b.nextRev,updatedAt:b.nextUpdatedAt};}
@@ -25,7 +25,7 @@ function fixture({uploadError=false,saveError=false,readbackError=false,adoptErr
  const create=(formId='form-1',currentBase=base)=>createOfficialAttachmentFlow({page:'detail',base:currentBase,formId,getSession:()=>session,isCurrent:()=>live,isEnabled:()=>enabled,request,storage,locks,now:()=>20});
  return {create,calls,map,changeSession:v=>session=v,disable:()=>enabled=false,closeContext:()=>live=false};
 }
-async function beforeUpload(f){await f.authorize();f.selectFile({name:'qa.pdf',size:25});await f.openDropbox();await f.selectFolder('/qa-docs/child');}
+async function beforeUpload(f){await f.authorize();f.selectFile(new File([new Uint8Array(25)],'qa.pdf'));await f.openDropbox();await f.selectFolder('/qa-docs/child');}
 test('explicit upload and verify then single save; keep journal until independent readback is projected',async()=>{
  const x=fixture(),f=x.create();await beforeUpload(f);await f.upload();assert.equal(f.state().pending,'uploaded');await f.confirm();assert.equal(f.state().pending,'prepared');
  const out=await f.save();assert.equal(out.proof.attachment,url);assert.equal(f.state().pending,'sent');
@@ -145,6 +145,7 @@ test('direction change cannot discard unknown upload or sent write; another docu
 
 test('legacy pending upload can be explicitly adopted after reopening, with hash and no resend',async()=>{
  const x=fixture({uploadError:true}),old=x.create();await beforeUpload(old);await assert.rejects(old.upload());old.close();
+ const key=[...x.map.keys()][0],legacy=JSON.parse(x.map.get(key));delete legacy.originalContentHash;x.map.set(key,JSON.stringify(legacy));
  const f=x.create('reopened');assert.equal(f.state().canAdoptExisting,true);
  const original=new File([new Uint8Array(25)],'qa.pdf');
  await assert.rejects(f.adoptExisting(new File([new Uint8Array(24)],'qa.pdf')),/ATTACHMENT_FILE_REQUIRED/);
@@ -191,4 +192,28 @@ test('provider mismatch leaves unknown journal untouched and renewed content ver
   await assert.rejects(f.upload(),/ATTACHMENT_PENDING/);await assert.rejects(f.save(),/ATTACHMENT_PENDING/);
   assert.equal(x.calls.filter(c=>c.op==='upload').length,1);assert.equal(x.calls.filter(c=>c.op==='save').length,0);
  }
+});
+
+
+test('duplicate preflight never sends a file; original content hash survives reopening',async()=>{
+ const x=fixture({existingBeforeUpload:true}),f=x.create();await beforeUpload(f);
+ const result=await f.upload();assert.equal(result.existing,true);assert.equal(f.state().canAdoptWithoutFile,true);
+ assert.equal(x.calls.filter(c=>c.op==='upload').length,0);
+ f.close();const reopened=x.create('reopened');assert.equal(reopened.state().canAdoptWithoutFile,true);
+ await reopened.adoptExisting();await reopened.confirm();const out=await reopened.save();await reopened.acknowledgeProjection(out);
+ assert.equal(reopened.state().pending,null);assert.equal(x.calls.filter(c=>c.op==='upload').length,0);assert.equal(x.calls.filter(c=>c.op==='save').length,1);
+});
+test('cancel a known preflight duplicate without upload; unknown prior upload remains locked',async()=>{
+ for(const existingBeforeUpload of [true,false]){
+  const x=fixture({existingBeforeUpload,uploadError:true}),f=x.create();await beforeUpload(f);
+  if(existingBeforeUpload)await f.upload();else await assert.rejects(f.upload());
+  await f.cancelExisting();assert.equal(f.state().pending,existingBeforeUpload?null:'upload-pending');
+  assert.equal(x.calls.filter(c=>c.op==='upload').length,existingBeforeUpload?0:1);
+  assert.equal(x.calls.filter(c=>c.op==='save').length,0);
+ }
+});
+test('persisted original hash prevents same-size different selection from adopting',async()=>{
+ const x=fixture({existingBeforeUpload:true}),f=x.create();await beforeUpload(f);await f.upload();
+ await assert.rejects(f.adoptExisting(new File([new Uint8Array(25).fill(1)],'qa.pdf')),/ATTACHMENT_CONTENT_MISMATCH/);
+ assert.equal(x.calls.filter(c=>c.op==='adopt-existing').length,0);assert.equal(f.state().pending,'upload-pending');
 });
