@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createOfficialAttachmentFlow,createOfficialAttachmentTransport} from '../official-document-attachment-flow.mjs';
+const target={rowUid:'row',stageUid:'stage',stageType:'起始文件',replyUid:'',docNo:'QA-001',field:'文號',direction:'收文'};
+const base={target,rev:7,updatedAt:9,previousAttachment:''};
+const url='https://www.dropbox.com/scl/fi/mock/qa.pdf?rlkey=mock';
+function fixture({uploadError=false,saveError=false,readbackError=false}={}){
+ const map=new Map(),calls=[],storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
+ let session={user:'qa',role:'write'},enabled=true,live=true;
+ let queue=Promise.resolve();
+ const locks={request(_k,_o,fn){const run=queue.then(fn);queue=run.catch(()=>{});return run;}};
+ async function request(op,b,file){
+  calls.push({op,b,file});const context={ok:true,target,rev:7,updatedAt:9};
+  if(op==='capability')return {...context,user:'qa',enabled:true,direction:'收文',maxBytes:1024,canCreateFolder:true};
+  if(op==='folders')return {ok:true,path:b.path||'/qa-docs',root:'/qa-docs',folders:b.path?[]:[{path:'/qa-docs/child',name:'child'}]};
+  if(op==='upload'){if(uploadError==='preflight')throw Object.assign(Error('invalid extension'),{uploadNotStarted:true});if(uploadError==='http400')throw Object.assign(Error('ambiguous'),{status:400,rejected:true});if(uploadError)throw Error('network');return {ok:true,url,audience:'no_one',folder:b.folder};}
+  if(op==='status')return {ok:true,fileState:'present'};
+  if(op==='verify')return {ok:true,url,audience:'no_one',folder:b.folder};
+  if(op==='save'){if(saveError==='rejected')throw Object.assign(Error('rejected'),{rejected:true});if(saveError)throw Error('network');return {ok:true,uid:'row',target,attachment:url,rev:b.nextRev,updatedAt:b.nextUpdatedAt};}
+  if(op==='readback'){if(readbackError)throw Error('network');return {ok:true,uid:b.base.target.rowUid,target:b.base.target,attachment:b.base.previousAttachment,rev:b.base.rev,updatedAt:b.base.updatedAt};}
+  throw Error('unexpected operation');
+ }
+ const create=(formId='form-1',currentBase=base)=>createOfficialAttachmentFlow({page:'detail',base:currentBase,formId,getSession:()=>session,isCurrent:()=>live,isEnabled:()=>enabled,request,storage,locks,now:()=>20});
+ return {create,calls,map,changeSession:v=>session=v,disable:()=>enabled=false,closeContext:()=>live=false};
+}
+async function beforeUpload(f){await f.authorize();f.selectFile({name:'qa.pdf',size:25});await f.openDropbox();await f.selectFolder('/qa-docs/child');}
+test('explicit upload and verify then single save; keep journal until independent readback is projected',async()=>{
+ const x=fixture(),f=x.create();await beforeUpload(f);await f.upload();assert.equal(f.state().pending,'uploaded');await f.confirm();assert.equal(f.state().pending,'prepared');
+ const out=await f.save();assert.equal(out.proof.attachment,url);assert.equal(f.state().pending,'sent');
+ assert.deepEqual(x.calls.filter(c=>['upload','verify','save','readback'].includes(c.op)).map(c=>c.op),['upload','verify','save','readback']);
+ await assert.rejects(f.save(),/ATTACHMENT_PENDING/);assert.equal(x.calls.filter(c=>c.op==='save').length,1);
+ await f.acknowledgeProjection(out);assert.equal(f.state().pending,null);
+});
+test('unknown upload cannot be repeated; presence never confirms upload',async()=>{
+ const x=fixture({uploadError:true}),f=x.create();await beforeUpload(f);await assert.rejects(f.upload());assert.equal(f.state().pending,'upload-pending');
+ assert.equal((await f.status()).fileState,'present');await assert.rejects(f.confirm(),/ATTACHMENT_PENDING/);await assert.rejects(f.upload(),/ATTACHMENT_PENDING/);
+ await assert.rejects(x.create('reopened').authorize(),/ATTACHMENT_PENDING/);assert.equal(x.calls.filter(c=>c.op==='upload').length,1);
+});
+test('new form cannot submit prepared journal; account change prevents any further actions',async()=>{
+ const x=fixture(),f=x.create();await beforeUpload(f);await f.upload();await f.confirm();
+ await assert.rejects(x.create('other').save(),/ATTACHMENT_PENDING/);
+ x.changeSession({user:'other',role:'write'});await assert.rejects(f.save(),/ATTACHMENT_CONTEXT_CHANGED/);
+ assert.equal(x.calls.filter(c=>c.op==='save').length,0);
+});
+test('timeout or readback failure retains sent journal, reopened form never resends',async()=>{
+ for(const options of [{saveError:true},{readbackError:true}]){
+  const x=fixture(options),f=x.create();await beforeUpload(f);await f.upload();await f.confirm();await assert.rejects(f.save());
+  assert.equal(f.state().pending,'sent');await assert.rejects(x.create('reopened').save(),/ATTACHMENT_PENDING/);
+  assert.equal(x.calls.filter(c=>c.op==='save').length,1);
+ }
+});
+test('transport sends signed bearer only to configured HTTPS API, binary metadata and no retry',async()=>{
+ const seen=[];const request=createOfficialAttachmentTransport({apiBase:'https://qa.example.test',getBearer:()=> 'mock-session',fetchImpl:async (u,o)=>{seen.push({u:String(u),o});return {ok:true,json:async()=>({ok:true})};}});
+ const file={size:25};await request('upload',{page:'detail',base,folder:'/qa-docs',name:'qa.pdf'},file);
+ assert.equal(seen[0].u,'https://qa.example.test/api/tasun/official-documents/attachment/upload');
+ assert.equal(seen[0].o.headers.Authorization,'Bearer mock-session');assert.equal(JSON.parse(decodeURIComponent(seen[0].o.headers['x-tasun-attachment-meta'])).size,25);assert.equal(seen[0].o.body,file);
+ assert.throws(()=>createOfficialAttachmentTransport({apiBase:'http://qa.example.test'}),/ATTACHMENT_API_INVALID/);
+});
+
+test('explicit recovery for unsent or rejected save adopts verified cloud data, never resends',async()=>{
+ for(const phase of ['uploaded','prepared','rejected']){
+  const x=fixture({saveError:phase==='rejected'?'rejected':false}),f=x.create();await beforeUpload(f);await f.upload();
+  if(phase!=='uploaded')await f.confirm();
+  if(phase==='rejected')await assert.rejects(f.save());
+  assert.equal(f.state().pending,phase);
+  f.close();const reopened=x.create('new-form');
+  assert.equal(reopened.state().originalPending,false);assert.equal(reopened.state().ownsPending,true);
+  const writes=x.calls.filter(c=>c.op==='save'||c.op==='upload').length;
+  const out=await reopened.recoverAbandoned();
+  assert.equal(out.abandoned,true);assert.equal(out.proof.attachment,base.previousAttachment);
+  assert.equal(reopened.state().pending,phase);
+  await reopened.acknowledgeAbandoned(out);assert.equal(reopened.state().pending,null);
+  assert.equal(x.calls.filter(c=>c.op==='save'||c.op==='upload').length,writes);
+ }
+});
+test('unknown upload or possibly committed write cannot be abandoned',async()=>{
+ for(const options of [{uploadError:true},{saveError:true}]){
+  const x=fixture(options),f=x.create();await beforeUpload(f);
+  if(options.uploadError){await assert.rejects(f.upload());assert.equal((await x.create('reopened').status()).fileState,'present');}
+  else{await f.upload();await f.confirm();await assert.rejects(f.save());}
+  await assert.rejects(x.create('reopened').recoverAbandoned(),/ATTACHMENT_PENDING/);
+  assert.ok(f.state().pending);
+ }
+});
+
+test('only explicit preflight rejection is recoverable; generic HTTP 400 remains unknown',async()=>{
+ for(const kind of ['preflight','http400']){
+  const x=fixture({uploadError:kind}),f=x.create();await beforeUpload(f);await assert.rejects(f.upload());
+  assert.equal(f.state().pending,kind==='preflight'?'upload-rejected':'upload-pending');
+  const reopened=x.create('new-form');
+  if(kind==='preflight'){const result=await reopened.recoverAbandoned();await reopened.acknowledgeAbandoned(result);assert.equal(reopened.state().pending,null);}
+  else await assert.rejects(reopened.recoverAbandoned(),/ATTACHMENT_PENDING/);
+  assert.equal(x.calls.filter(c=>c.op==='upload').length,1);assert.equal(x.calls.filter(c=>c.op==='save').length,0);
+ }
+});
+test('transport trusts explicit preflight marker only on known input rejection',async()=>{
+ for(const [status,value,expected] of [[400,{ok:false,error:'ATTACHMENT_FILE_REQUIRED',uploadNotStarted:true},true],[400,{ok:false,error:'ATTACHMENT_FILE_REQUIRED'},false],[400,{ok:false,error:'UPLOAD_FAILED_OR_CONFLICT',uploadNotStarted:true},false],[503,{ok:false,error:'ATTACHMENT_FILE_REQUIRED',uploadNotStarted:true},false]]){
+  const request=createOfficialAttachmentTransport({apiBase:'https://qa.example.test',fetchImpl:async()=>({ok:false,status,json:async()=>value})});
+  await assert.rejects(request('upload',{page:'detail',base}, {size:25}),e=>e.uploadNotStarted===expected);
+ }
+});
+
+test('direction change allows read-only abandonment, never old upload or save',async()=>{
+ const changed={...base,target:{...target,direction:'發文'},rev:30,updatedAt:31};
+ for(const phase of ['uploaded','prepared','rejected','upload-rejected']){
+  const x=fixture({saveError:phase==='rejected'?'rejected':false,uploadError:phase==='upload-rejected'?'preflight':false}),f=x.create();
+  await beforeUpload(f);
+  if(phase==='upload-rejected')await assert.rejects(f.upload());else await f.upload();
+  if(['prepared','rejected'].includes(phase))await f.confirm();
+  if(phase==='rejected')await assert.rejects(f.save());
+  f.close();
+  const reopened=x.create('changed-direction',changed);
+  assert.equal(reopened.state().ownsPending,false);
+  assert.equal(reopened.state().canAbandon,true);
+  await assert.rejects(reopened.confirm(),/ATTACHMENT_PENDING/);
+  await assert.rejects(reopened.save(),/ATTACHMENT_PENDING/);
+  const before=x.calls.length;
+  const result=await reopened.recoverAbandoned();
+  assert.deepEqual(x.calls.slice(before).map(c=>c.op),['readback']);
+  assert.deepEqual(x.calls.at(-1).b.base,changed);
+  assert.equal(result.proof.target.direction,'發文');
+  assert.equal(reopened.state().pending,phase);
+  await reopened.acknowledgeAbandoned(result);
+  assert.equal(reopened.state().pending,null);
+ }
+});
+test('direction change cannot discard unknown upload or sent write; another document cannot abandon',async()=>{
+ const changed={...base,target:{...target,direction:'發文'},rev:30,updatedAt:31};
+ for(const opts of [{uploadError:true},{saveError:true}]){
+  const x=fixture(opts),f=x.create();await beforeUpload(f);
+  if(opts.uploadError)await assert.rejects(f.upload());else{await f.upload();await f.confirm();await assert.rejects(f.save());}
+  f.close();const reopened=x.create('changed-direction',changed);
+  assert.equal(reopened.state().canAbandon,false);
+  await assert.rejects(reopened.recoverAbandoned(),/ATTACHMENT_PENDING/);
+  assert.ok(reopened.state().pending);
+ }
+ const x=fixture(),f=x.create();await beforeUpload(f);await f.upload();f.close();
+ const other=x.create('other-document',{...changed,target:{...changed.target,stageUid:'other'}});
+ assert.equal(other.state().canAbandon,false);
+ await assert.rejects(other.recoverAbandoned(),/ATTACHMENT_PENDING/);
+});

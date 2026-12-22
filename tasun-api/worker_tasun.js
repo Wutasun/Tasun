@@ -24,6 +24,7 @@ const STORE_KEYS = {
 const MATERIAL_RESOURCE_KEY = 'sxdh-material-inspection-control';
 const MATERIAL_ITEM_SEQUENCE_KEY = 'tasun:sequence:sxdh-material-inspection-control';
 const INSPECTION_RESOURCE_KEY = 'sxdh-inspection-control';
+const OFFICIAL_DOCUMENT_RESOURCE_KEY = 'official-documents';
 
 let schemaReady = false;
 
@@ -208,6 +209,15 @@ export default {
         return json(result.body,result.status,headers);
       }
 
+      // Dedicated official-document attachment operations. No Access or browser bridge fallback.
+      if (path.startsWith('/api/tasun/official-documents/attachment/')) {
+        const {handleOfficialDocumentAttachmentCandidate}=await import('./official-document-attachment-route-candidate.mjs');
+        const fresh=()=>requireSession(request,env,{allowAccessHeader:false,allowBrowserSessionBridge:false});
+        const result=await handleOfficialDocumentAttachmentCandidate({request,path,env,requireFreshSession:fresh});
+        const headers=new Headers(cors);headers.set('Cache-Control','no-store');
+        return json(result.body,result.status,headers);
+      }
+
       // Generic session for tasun protected endpoints
       const session = await requireSession(request, env, { allowAccessHeader: true });
       if (!session.ok) return json({ ok: false, error: session.error }, 401, cors);
@@ -305,7 +315,7 @@ export default {
 
         const rows = dedupeHydratedRows((rs.results || []).map(hydrateRow));
         const nextItemNumber = resourceKey === MATERIAL_RESOURCE_KEY ? await materialNextItemNumber(env, rows) : undefined;
-        return json({ ok: true, resourceKey, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1', materialItemReuseEnabled: true } : {}), ...(resourceKey === INSPECTION_RESOURCE_KEY ? { inspectionAttachmentEnabled: env.TASUN_INSPECTION_ATTACHMENT_ENABLED === '1', inspectionAttachmentWriteHold: env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD === '1' } : {}) }, 200, cors);
+        return json({ ok: true, resourceKey, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1', materialItemReuseEnabled: true } : {}), ...(resourceKey === INSPECTION_RESOURCE_KEY ? { inspectionAttachmentEnabled: env.TASUN_INSPECTION_ATTACHMENT_ENABLED === '1', inspectionAttachmentWriteHold: env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD === '1' } : {}), ...(resourceKey === OFFICIAL_DOCUMENT_RESOURCE_KEY ? { officialDocumentAttachmentEnabled: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1', officialDocumentAttachmentWriteHold: env.TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD === '1', officialDocumentAttachmentProtected: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1' || env.TASUN_OFFICIAL_ATTACHMENT_PROTECT === '1' } : {}) }, 200, cors);
       }
 
       if (path === '/api/tasun/merge') {
@@ -323,12 +333,16 @@ export default {
         if(resourceKey===INSPECTION_RESOURCE_KEY && env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD==='1'){
           return json({ok:false,error:'INSPECTION_WRITE_HOLD'},503,cors);
         }
+        if(resourceKey===OFFICIAL_DOCUMENT_RESOURCE_KEY && env.TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD==='1'){
+          return json({ok:false,error:'OFFICIAL_ATTACHMENT_WRITE_HOLD'},503,cors);
+        }
         let count = 0;
         const now = Date.now();
         let incomingRows = normalizeIncomingRows(db, resourceKey, now);
         const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY ? {} : null;
         const attachmentEnabled = env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1';
         const inspectionGuard=resourceKey===INSPECTION_RESOURCE_KEY&&env.TASUN_INSPECTION_ATTACHMENT_ENABLED==='1'?{}:null;
+        const officialGuard=resourceKey===OFFICIAL_DOCUMENT_RESOURCE_KEY&&(env.TASUN_OFFICIAL_ATTACHMENT_ENABLED==='1'||env.TASUN_OFFICIAL_ATTACHMENT_PROTECT==='1');
         const guardedRows = [];
         if (attachmentGuard) {
           const { createMaterialAttachmentBindings, createMaterialAttachmentAuthority } = await import('./material-attachment-bindings-candidate.mjs');
@@ -394,7 +408,7 @@ export default {
           delete clone._deleted;
           const data = JSON.stringify(clone);
 
-          if (attachmentGuard || inspectionGuard) {
+          if (attachmentGuard || inspectionGuard || officialGuard) {
             guardedRows.push({ resourceKey, uid, data, updatedAt, rev, deleted });
             continue;
           }
@@ -451,6 +465,36 @@ export default {
           else await writeInspectionOrdinaryCandidateBatch(args);
           count=guardedRows.length;
         }
+        if(officialGuard){
+          const {writeOfficialOrdinaryCandidateBatch}=await import('./official-document-attachment-merge-candidate.mjs');
+          // Read only the rows being merged, including tombstones; do not use the
+          // 5000-row display limit or a client-provided snapshot for CAS.
+          const snapshot=new Map(),uids=guardedRows.map(row=>row.uid);
+          if(new Set(uids).size!==uids.length)return json({ok:false,error:'OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID'},409,cors);
+          for(let start=0;start<uids.length;start+=80){
+            const batch=uids.slice(start,start+80),allowed=new Set(batch);
+            const rs=await env.DB.prepare('SELECT resourceKey,uid,data,updatedAt,rev,deleted FROM tasun_rows WHERE resourceKey=? AND uid IN ('+batch.map(()=>'?').join(',')+')').bind(OFFICIAL_DOCUMENT_RESOURCE_KEY,...batch).all();
+            if(!Array.isArray(rs?.results))return json({ok:false,error:'OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID'},503,cors);
+            for(const row of rs.results){
+              if(row.resourceKey!==OFFICIAL_DOCUMENT_RESOURCE_KEY||!allowed.has(row.uid)||snapshot.has(row.uid))return json({ok:false,error:'OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID'},503,cors);
+              snapshot.set(row.uid,row);
+            }
+          }
+          // The ordinary route already authenticated the original request before
+          // consuming its JSON body. A body-only legacy bridge cannot be parsed
+          // twice; recheck its live account instead, without extending its expiry.
+          // This compatibility path never grants attachment API authorization.
+          let fresh;
+          if(me.source==='browser-session-bridge-r146'||me.source==='browser-session-bridge-r146-fallback'){
+            const user=await getUser(env,me.u),auth=await getAuth(env,me.u);
+            fresh=isAuthorizedLoginAccount(user,auth)?{ok:true,me:{...me,r:normalizeRole(auth.role||'read')}}:{ok:false};
+          }else fresh=await requireSession(request,env,{allowAccessHeader:true});
+          const f=fresh?.me;
+          if(!fresh.ok||!f||f.u!==me.u||f.r!==me.r||f.source!==me.source||!['admin','write'].includes(f.r)||!Number.isFinite(me.exp)||!Number.isFinite(f.exp)||Math.min(me.exp,f.exp)<=Date.now())return json({ok:false,error:'FORBIDDEN'},403,cors);
+          const authority={username:f.u,role:f.r,expiresAt:Math.min(me.exp,f.exp),access:f.source==='access'};
+          const result=await writeOfficialOrdinaryCandidateBatch({db:env.DB,snapshot,rows:guardedRows,authority});
+          count=result.count;
+        }
 
         const rs = await env.DB.prepare(`
           SELECT resourceKey, uid, data, updatedAt, rev, deleted
@@ -461,7 +505,7 @@ export default {
         `).bind(resourceKey).all();
         const rows = dedupeHydratedRows((rs.results || []).map(hydrateRow));
         const nextItemNumber = resourceKey === MATERIAL_RESOURCE_KEY ? await materialNextItemNumber(env, rows) : undefined;
-        return json({ ok: true, resourceKey, count, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1', materialItemReuseEnabled: true } : {}), ...(resourceKey === INSPECTION_RESOURCE_KEY ? { inspectionAttachmentEnabled: env.TASUN_INSPECTION_ATTACHMENT_ENABLED === '1', inspectionAttachmentWriteHold: env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD === '1' } : {}) }, 200, cors);
+        return json({ ok: true, resourceKey, count, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1', materialItemReuseEnabled: true } : {}), ...(resourceKey === INSPECTION_RESOURCE_KEY ? { inspectionAttachmentEnabled: env.TASUN_INSPECTION_ATTACHMENT_ENABLED === '1', inspectionAttachmentWriteHold: env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD === '1' } : {}), ...(resourceKey === OFFICIAL_DOCUMENT_RESOURCE_KEY ? { officialDocumentAttachmentEnabled: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1', officialDocumentAttachmentWriteHold: env.TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD === '1', officialDocumentAttachmentProtected: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1' || env.TASUN_OFFICIAL_ATTACHMENT_PROTECT === '1' } : {}) }, 200, cors);
       }
 
       return json({ ok: false, error: 'NOT_FOUND', path }, 404, cors);
@@ -1763,7 +1807,7 @@ function corsHeaders(request, env) {
     .filter(Boolean);
   const isAllowed = allowList.includes(origin) || isStagingPreviewCorsOriginAllowed(origin, env);
   const allowOrigin = isAllowed ? origin : (allowList[0] || 'https://wutasun.github.io');
-  const binaryUploadHeader = isAllowed && ((env.TASUN_MATERIAL_ATTACHMENT_ENABLED==='1' && env.TASUN_MATERIAL_ATTACHMENT_POLICY==='explicit-page-grant-v1' && origin===env.TASUN_MATERIAL_ATTACHMENT_ORIGIN && new URL(request.url).pathname==='/api/tasun/material/attachment/upload')||(env.TASUN_INSPECTION_ATTACHMENT_ENABLED==='1'&&env.TASUN_INSPECTION_ATTACHMENT_POLICY==='explicit-page-grant-v1'&&origin===env.TASUN_INSPECTION_ATTACHMENT_ORIGIN&&new URL(request.url).pathname==='/api/tasun/inspection/attachment/upload')) ? ',x-tasun-attachment-meta' : '';
+  const binaryUploadHeader = isAllowed && ((env.TASUN_MATERIAL_ATTACHMENT_ENABLED==='1' && env.TASUN_MATERIAL_ATTACHMENT_POLICY==='explicit-page-grant-v1' && origin===env.TASUN_MATERIAL_ATTACHMENT_ORIGIN && new URL(request.url).pathname==='/api/tasun/material/attachment/upload')||(env.TASUN_INSPECTION_ATTACHMENT_ENABLED==='1'&&env.TASUN_INSPECTION_ATTACHMENT_POLICY==='explicit-page-grant-v1'&&origin===env.TASUN_INSPECTION_ATTACHMENT_ORIGIN&&new URL(request.url).pathname==='/api/tasun/inspection/attachment/upload')||(env.TASUN_OFFICIAL_ATTACHMENT_ENABLED==='1'&&env.TASUN_OFFICIAL_ATTACHMENT_POLICY==='explicit-page-grant-v1'&&origin===env.TASUN_OFFICIAL_ATTACHMENT_ORIGIN&&new URL(request.url).pathname==='/api/tasun/official-documents/attachment/upload')) ? ',x-tasun-attachment-meta' : '';
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Credentials': 'true',
