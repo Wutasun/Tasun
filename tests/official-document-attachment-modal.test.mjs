@@ -1,0 +1,161 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,mkdtempSync,copyFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
+for(const path of ['汐東收發文明細表.html','汐東收發文登錄表.html']){
+ test(path+' mounts shared wizard only in the R715 document-number dialog',()=>{
+  const s=read(path);
+  assert.match(s,/id="btnR715DocNoDrive" type="button">文件上傳<\/button>/);
+  assert.match(s,/id="rOfficialDocumentAttachmentHost"/);
+  assert.match(s,/r715ShowModal\("r715DocNoModal"\);rOfficialDocumentAttachmentOpen\(input\)/);
+  assert.match(s,/if\(id==="r715DocNoModal"\)rOfficialDocumentAttachmentClose\(\)/);
+  assert.match(s,/getElementById\("btnR715DocNoDrive"\)\.addEventListener\("click",rOfficialDocumentAttachmentStart\)/);
+  assert.match(s,/getElementById\("btnR715FileDrive"\)\.addEventListener\("click",r715OpenDrive\)/);
+  assert.match(s,/if\(!rOfficialDocumentAttachmentCanApply\(url\)\)return/);
+  assert.match(s,/verifyProjection\(x\)/);
+  assert.match(s,/if\(!form\|\|!\["editForm","r706StageForm"\]\.includes\(form\.id\)\)return null/);
+ });
+}
+test('wizard uses explicit ordered actions and cannot acknowledge until projection succeeds',()=>{
+ const s=read('official-document-attachment-wizard.mjs');
+ for(const label of ['開啟本端檔案 1','開啟 Dropbox 2','新增子目錄 2-2','重新整理 2-3','上傳附件 3','確認附件 4','儲存 5'])assert.ok(s.includes(label));
+ assert.match(s,/if\(await project\(result\)!==true\)throw/);
+ assert.ok(s.indexOf('await flow.acknowledgeProjection(result)')>s.indexOf('await project(result)'));
+});
+test('modal controller requires exact persisted target and never starts upload for an unsaved document',()=>{
+ const s=read('official-document-attachment-modal.mjs');
+ assert.match(s,/if\(!locator\)\{notify\(/);
+ assert.match(s,/if\(matches\.length!==1\)throw/);
+ assert.match(s,/resolveOfficialDocumentAttachment\(row,target\)/);
+ assert.match(s,/data\.officialDocumentAttachmentEnabled!==true/);
+ assert.match(s,/resolveOfficialDocumentAttachment\(candidate,target\)\.previousAttachment===proof\.attachment/);
+});
+
+test('saved registration entry reuses exact cloud row and original saved seed',()=>{
+ const s=read('汐東收發文登錄表.html');
+ assert.match(s,/id="btnOfficialSavedDocumentUpload" type="button">文件上傳/);
+ assert.match(s,/r950ShowRegisterSaveComplete\(resolved,savedSeed\)/);
+ const fn=s.slice(s.indexOf('async function rOfficialSavedDocumentUpload('),s.indexOf('function r950BindRegisterSaveComplete('));
+ assert.match(fn,/remote\[0\]\.rev!==local\[0\]\.rev/);
+ assert.match(fn,/resolveOfficialDocumentAttachment\(row,target\)/);
+ assert.match(fn,/controls\.length!==1/);
+ assert.match(fn,/r715OpenDocNoModal\(controls\[0\]\)/);
+ assert.doesNotMatch(fn,/saveRegister\(|cloudMerge\(/);
+});
+
+// Both Pages build workflows exclude tasun-api from the public site.
+test('public attachment module graph does not depend on excluded Worker source',()=>{
+ const paths=['official-document-attachment-target.mjs','official-document-attachment-modal.mjs','official-document-attachment-wizard.mjs','official-document-attachment-flow.mjs'];
+ for(const path of paths){const source=read(path);assert.doesNotMatch(source,/['"]\.\/tasun-api\//);}
+ const register=read('汐東收發文登錄表.html');assert.ok(register.includes('import("./official-document-attachment-target.mjs")'));
+ assert.match(read('tasun-api/official-document-attachment-target-candidate.mjs'),/from '\.\.\/official-document-attachment-target\.mjs'/);
+});
+
+test('published-file fixture can load the actual controller module without Worker directory',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'official-doc-pages-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ for(const name of ['official-document-attachment-target.mjs','official-document-attachment-flow.mjs','official-document-attachment-wizard.mjs','official-document-attachment-modal.mjs'])copyFileSync(new URL('../'+name,import.meta.url),join(dir,name));
+ const mod=await import(pathToFileURL(join(dir,'official-document-attachment-modal.mjs')).href);
+ assert.equal(typeof mod.createOfficialDocumentModalController,'function');
+});
+
+test('register start direction edit synchronizes only the active start mirror',()=>{
+ const s=read('汐東收發文登錄表.html');
+ const begin=s.indexOf('function rOfficialSyncStartDirection('),end=s.indexOf('async function saveEdit(',begin);
+ assert.ok(begin>=0&&end>begin);
+ const sync=Function(s.slice(begin,end)+'\nreturn rOfficialSyncStartDirection;')();
+ const start={階段類型:'起始文件',階段UID:'s1','收/發文':'收文',rev:7,updatedAt:9,文號__url:'old-link'};
+ const follow={階段類型:'監造回覆',階段UID:'s2','收/發文':'收文',rev:8,updatedAt:10};
+ const deleted={...start,階段UID:'old',deleted:true};
+ const row={'收/發文':'發文'};
+ const next=sync(row,[start,follow,deleted],20);
+ assert.deepEqual(next[0],{...start,'收/發文':'發文',rev:20,updatedAt:20});
+ assert.equal(next[1],follow);assert.equal(next[2],deleted);
+ assert.equal(start['收/發文'],'收文');
+ assert.equal(sync(row,[start,{...start,階段UID:'duplicate'}],20),null);
+ const save=s.slice(end,s.indexOf('function r706FindParentByDocNo(',end));
+ assert.match(save,/rOfficialSyncStartDirection\(row,r706StageHistory\(row,false\),now\)/);
+ assert.ok(save.indexOf('row[R706_STAGE_HISTORY_KEY]=history')<save.indexOf('r706ApplySummary(row)'));
+});
+
+test('subject modal reuses existing option authority and document upload, not a second attachment field',()=>{
+ const s=read('汐東收發文登錄表.html');
+ assert.match(s,/id="rOfficialSubjectSelect"/);
+ assert.match(s,/id="btnOfficialSubjectUpload"[^>]*>文件上傳/);
+ assert.match(s,/r715NormalizeOptionItems\(r727FieldOptions\("主旨",form,form\?\.dataset\.r706StageType\)\)/);
+ assert.match(s,/r783WriteFormField\(form,subject\?input\.name:field,nextValue,undefined/);
+ const code=s.slice(s.indexOf('function rOfficialSubjectControls('),s.indexOf('function r727ShowFieldOptionModal('));
+ assert.match(code,/doc\.closest\("\.r908ReplyEntryCard"\)===card/);
+ assert.match(code,/matches\.length===1\?matches\[0\]:null/);
+ assert.match(code,/if\(changed\|\|!locator\|\|!rOfficialSubjectFormClean\(controls\.form\)\)/);
+ assert.match(code,/r727HideFieldOptionModal\(\);r715OpenDocNoModal\(doc\)/);
+ assert.doesNotMatch(code,/saveRegister\(|cloudMerge\(|fetch\(|__url/);
+});
+test('subject shortcut chooses only the exact reply and rejects stale or ambiguous controls',()=>{
+ const s=read('汐東收發文登錄表.html');
+ const source=s.slice(s.indexOf('function rOfficialSubjectControls('),s.indexOf('function rOfficialRefreshSubjectOptions('));
+ const resolve=Function('r715FieldKey','r783FindFormControl','r909IsOwnDocumentControl',source+'\nreturn rOfficialSubjectControls;')(x=>x,(form,name)=>form.controls.find(x=>x.name===name),x=>x.dataset.r908Field==='文號'||x.name==='文號');
+ const form={id:'r706StageForm',isConnected:true,controls:[],querySelectorAll(){return this.controls;}};
+ const a={dataset:{}},b={dataset:{}};
+ const control=(name,field,card)=>({name,dataset:{r908Field:field},isConnected:true,closest(q){return q==='form'?form:card;}});
+ const subject=control('reply_b_subject','主旨',b),first=control('reply_a_no','文號',a),second=control('reply_b_no','文號',b);
+ form.controls=[subject,first,second];const ctx={field:'主旨',form,input:subject};
+ assert.equal(resolve(ctx).doc,second);
+ form.controls.push(control('other_b_no','文號',b));assert.equal(resolve(ctx).doc,null);
+ b.dataset.r908Deleted='1';assert.equal(resolve(ctx),null);delete b.dataset.r908Deleted;
+ subject.isConnected=false;assert.equal(resolve(ctx),null);
+});
+
+// A1-4 isolated regression fixtures; no real requests or data.
+function makeA14Fixture(source,initial,second=initial){
+ const nodes={r715DocNoUrl:{value:'old-link',readOnly:false},btnR715DocNoDrive:{disabled:false},rOfficialDocumentAttachmentHint:{textContent:''},r715DocNoModal:{classList:{contains:()=>true}},rOfficialDocumentAttachmentHost:{replaceChildren(){}},r715DocNoName:{value:'QA-1'}};
+ const input={isConnected:true,value:'QA-1',dataset:{url:'old-link'}};
+ let legacy=0,reads=0;
+ const document={getElementById:id=>nodes[id]};
+ const code=source.replace(/^import .*\n/gm,'').replace(/\bexport /g,'');
+ const factory=Function('document','createOfficialAttachmentTransport','mountOfficialDocumentAttachmentWizard','resolveOfficialDocumentAttachment','resolveOfficialDocumentDirection',code+'\nreturn createOfficialDocumentModalController;')(document,...Array(4).fill(()=>{throw Error('unexpected attachment operation');}));
+ const controller=factory({page:'detail',getSession:()=>({user:'fixture',role:'admin'}),getApiBase:()=>'https://fixture.invalid',getBearer:()=>'',readCloud:async()=>{const value=reads++===0?initial:second;if(value instanceof Error)throw value;return value;},locate:()=>null,isClean:()=>true,project:()=>false,onComplete:()=>{},legacyDrive:()=>{legacy++;},notify:()=>{}});
+ return {nodes,input,controller,legacy:()=>legacy,reads:()=>reads};
+}
+const fixtureGood={ok:true,resourceKey:'official-documents',rows:[],officialDocumentAttachmentEnabled:true,officialDocumentAttachmentProtected:true,officialDocumentAttachmentWriteHold:false};
+const fixtureLegacy={...fixtureGood,officialDocumentAttachmentEnabled:false,officialDocumentAttachmentProtected:false};
+const fixtureMissing={ok:true,resourceKey:'official-documents',rows:[]};
+function makeA14Read(source,calls){
+ const match=source.match(/readCloud:(async\(\)=>\{[^\n]+\}),\n\s+locate:rOfficialDocumentAttachmentLocate/);
+ if(!match)throw Error('missing callback');
+ const canonical=async(...args)=>{calls.push(args);return {data:fixtureGood};};
+ return Function('r880OptionPlainPost','r774FetchJson','cloudPostR508','cloudPayloadR508','RESOURCE_KEY','return ('+match[1]+')')(async()=>{throw Error('fixture R880 denied');},canonical,canonical,x=>x,'official-documents');
+}
+
+test('A1-4 canonical raw read for both pages even when R880 fails',async()=>{
+ for(const path of ['汐東收發文明細表.html','汐東收發文登錄表.html']){
+  const calls=[];assert.equal(await makeA14Read(read(path),calls)(),fixtureGood);assert.equal(calls.length,1);assert.ok(calls[0].includes('/api/tasun/read'));assert.ok(!calls[0].includes('/api/tasun/merge'));
+ }
+ const s=read('汐東收發文登錄表.html'),saved=s.slice(s.indexOf('async function rOfficialSavedDocumentUpload('),s.indexOf('function r950BindRegisterSaveComplete('));
+ assert.match(saved,/cloudPostR508\("\/api\/tasun\/read"/);assert.doesNotMatch(saved,/r880OptionPlainPost/);
+});
+test('A1-4 absent or malformed flags and wrong resource fail closed',async()=>{
+ for(const data of [fixtureMissing,{...fixtureGood,officialDocumentAttachmentWriteHold:undefined},{...fixtureGood,officialDocumentAttachmentEnabled:'1'},{...fixtureGood,resourceKey:'other'},{...fixtureGood,rows:null}]){
+  const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),data);
+  await f.controller.open(f.input);await f.controller.start();
+  assert.equal(f.nodes.r715DocNoUrl.readOnly,true);assert.equal(f.legacy(),0);assert.equal(f.controller.canApply('different-link'),false);assert.match(f.nodes.rOfficialDocumentAttachmentHint.textContent,/FLAGS_INVALID|INVALID_RESPONSE/);
+ }
+});
+test('A1-4 explicit legacy state requires fresh read, rejects changed state',async()=>{
+ const s=read('official-document-attachment-modal.mjs'),f=makeA14Fixture(s,fixtureLegacy);
+ await f.controller.open(f.input);await f.controller.start();assert.equal(f.legacy(),1);assert.equal(f.reads(),2);
+ const changed=makeA14Fixture(s,fixtureLegacy,fixtureGood);
+ await changed.controller.open(changed.input);await changed.controller.start();assert.equal(changed.legacy(),0);assert.equal(changed.nodes.r715DocNoUrl.readOnly,true);
+});
+test('A1-4 protection, hold, and sanitized errors preserve the link',async()=>{
+ const {officialAttachmentDiagnostic}=await import('../official-document-attachment-modal.mjs');
+ const error=Object.assign(Error('fixture-private-token'),{status:401,variantFailures:[{status:403,error:'fixture-private-body'}]});
+ assert.deepEqual(officialAttachmentDiagnostic(error),{code:'HTTP_403',statuses:[401,403]});
+ assert.equal(officialAttachmentDiagnostic(Object.assign(Error('fixture-private-token'),{name:'AbortError'})).code,'TIMEOUT');
+ for(const data of [fixtureGood,{...fixtureGood,officialDocumentAttachmentWriteHold:true},error]){
+  const f=makeA14Fixture(read('official-document-attachment-modal.mjs'),data);
+  await f.controller.open(f.input);await f.controller.start();assert.equal(f.nodes.r715DocNoUrl.readOnly,true);assert.equal(f.legacy(),0);assert.equal(f.controller.canApply('different-link'),false);assert.doesNotMatch(f.nodes.rOfficialDocumentAttachmentHint.textContent,/fixture-private/);
+ }
+});
