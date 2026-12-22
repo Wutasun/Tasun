@@ -21,14 +21,14 @@ export async function officialDropboxContentHash(file){
  const block=4*1024*1024;if(!file||!num(file.size)||file.size<1||file.size>50*1024*1024||typeof file.slice!=='function'||!globalThis.crypto?.subtle)fail('ATTACHMENT_FILE_REQUIRED');
  const digests=new Uint8Array(Math.ceil(file.size/block)*32);
  for(let start=0,i=0;start<file.size;start+=block,i++){
-  const bytes=await file.slice(start,Math.min(start+block,file.size)).arrayBuffer();
+  let bytes;try{bytes=await file.slice(start,Math.min(start+block,file.size)).arrayBuffer();}catch{fail('ATTACHMENT_LOCAL_FILE_READ_FAILED');}
   if(bytes.byteLength!==Math.min(block,file.size-start))fail('ATTACHMENT_FILE_REQUIRED');
   digests.set(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),i*32);
  }
  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',digests)),n=>n.toString(16).padStart(2,'0')).join('');
 }
-const validJournal=j=>j&&typeof j.owner==='string'&&['detail','register'].includes(j.page)&&text(j.formId)&&validBase(j.base)&&['upload-pending','upload-rejected','uploaded','prepared','sent','rejected'].includes(j.phase)&&text(j.name)&&text(j.folder)&&(j.recoveryHash===undefined||(validHash(j.recoveryHash)&&num(j.size)&&j.size>0))&&(!['uploaded','prepared','sent','rejected'].includes(j.phase)||text(j.nextAttachment))&&(!['prepared','sent','rejected'].includes(j.phase)||(num(j.nextRev)&&num(j.nextUpdatedAt)&&j.nextRev>j.base.rev&&j.nextUpdatedAt>j.base.updatedAt));
-export function createOfficialAttachmentTransport({apiBase,getBearer,fetchImpl=globalThis.fetch}={}){
+const validJournal=j=>j&&typeof j.owner==='string'&&['detail','register'].includes(j.page)&&text(j.formId)&&validBase(j.base)&&['upload-pending','upload-rejected','uploaded','prepared','sent','rejected'].includes(j.phase)&&text(j.name)&&text(j.folder)&&(j.originalContentHash===undefined||validHash(j.originalContentHash))&&(j.preflightExisting===undefined||j.preflightExisting===true)&&(j.recoveryHash===undefined||(validHash(j.recoveryHash)&&num(j.size)&&j.size>0))&&(!['uploaded','prepared','sent','rejected'].includes(j.phase)||text(j.nextAttachment))&&(!['prepared','sent','rejected'].includes(j.phase)||(num(j.nextRev)&&num(j.nextUpdatedAt)&&j.nextRev>j.base.rev&&j.nextUpdatedAt>j.base.updatedAt));
+export function createOfficialAttachmentTransport({apiBase,getBearer,fetchImpl=(input,init)=>globalThis.fetch(input,init)}={}){
  const root=new URL(apiBase);
  if(root.protocol!=='https:'||root.username||root.password||root.pathname!=='/'||root.search||root.hash)fail('ATTACHMENT_API_INVALID');
  const allowed=new Set(['capability','folders','create-folder','delete-folder-check','status','adopt-existing','upload','verify','save','readback']);
@@ -49,7 +49,7 @@ export function createOfficialAttachmentTransport({apiBase,getBearer,fetchImpl=g
    const value=await res.json();
    if(!res.ok||value?.ok!==true)throw Object.assign(new Error('ATTACHMENT_REQUEST_REJECTED'),{code:'ATTACHMENT_REQUEST_REJECTED',status:res.status,serverCode:typeof value?.error==='string'?value.error:'',rejected:[400,401,403,409].includes(res.status),uploadNotStarted:op==='upload'&&res.status===400&&value?.ok===false&&value.uploadNotStarted===true&&['ATTACHMENT_FILE_REQUIRED','FOLDER_FORBIDDEN'].includes(value.error)});
    return value;
-  }finally{clearTimeout(timer);}
+  }catch(e){if(e?.code==='ATTACHMENT_REQUEST_REJECTED')throw e;if(controller.signal.aborted||e?.name==='AbortError')fail('ATTACHMENT_TIMEOUT');if(e instanceof SyntaxError)fail('ATTACHMENT_RESPONSE_INVALID');if(e instanceof TypeError)fail('ATTACHMENT_NETWORK');throw e;}finally{clearTimeout(timer);}
  };
 }
 export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurrent,isEnabled,request,storage,locks,now=Date.now}={}){
@@ -99,7 +99,7 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
   if(root&&lower(root)!==lower(r.root))fail('ATTACHMENT_FOLDER_UNVERIFIED');
   root=r.root;folder=r.path;folders=copy(r.folders);return {root,folder,folders:copy(folders)};
  }
- function state(){const j=read();return {busy,direction:base.target.direction,ownsPending:matching(j),canAdoptExisting:canAdoptExisting(j),canAbandon:canAbandon(j),originalPending:original(j),authorized:!!cap,canCreateFolder:cap?.canCreateFolder===true,canCheckFolderDeletion:cap?.canCheckFolderDeletion===true,folder,root,folders:copy(folders),file:file?{name:file.name,size:file.size}:null,pendingFile:matching(j)?{name:j.name,size:j.size,folder:j.folder}:null,pending:read()?.phase??null};}
+ function state(){const j=read();return {busy,direction:base.target.direction,ownsPending:matching(j),canAdoptExisting:canAdoptExisting(j),canAdoptWithoutFile:canAdoptExisting(j)&&validHash(j.originalContentHash),canContinueAdoption:original(j)&&validHash(j.recoveryHash)&&['uploaded','prepared'].includes(j.phase),canAbandon:canAbandon(j),originalPending:original(j),authorized:!!cap,canCreateFolder:cap?.canCreateFolder===true,canCheckFolderDeletion:cap?.canCheckFolderDeletion===true,folder,root,folders:copy(folders),file:file?{name:file.name,size:file.size}:null,pendingFile:matching(j)?{name:j.name,size:j.size,folder:j.folder}:null,pending:read()?.phase??null};}
  return {
   state,
   authorize:()=>perform(after=>refreshCapability(after)),
@@ -113,7 +113,11 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
   upload:()=>perform(async after=>{
    if(!cap||!folder||!file)fail('ATTACHMENT_FILE_REQUIRED');await refreshCapability(after);
    if(file.size>cap.maxBytes)fail('ATTACHMENT_FILE_REQUIRED');
-   const j={owner,page,formId,base,phase:'upload-pending',folder,name:file.name,size:file.size};
+   const originalContentHash=await officialDropboxContentHash(file);after();
+   const prior=await request('status',{...context(),folder,name:file.name});after();
+   const j={owner,page,formId,base,phase:'upload-pending',folder,name:file.name,size:file.size,originalContentHash};
+   if(prior?.fileState==='present'){write({...j,preflightExisting:true});return {ok:true,existing:true};}
+   if(prior?.fileState!=='absent')fail('ATTACHMENT_EXISTING_UNVERIFIED');
    write(j); // Persist BEFORE sending; even a timeout cannot authorize another upload.
    let r;
    try{r=await request('upload',{...context(),folder,name:file.name},file);}
@@ -128,14 +132,23 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
   // with exact pending name and size, then the server checks live provider metadata.
   adoptExisting:chosen=>perform(async after=>{
    const j=read();if(!canAdoptExisting(j))fail('ATTACHMENT_PENDING');
-   if(!chosen||chosen.name!==j.name||chosen.size!==j.size)fail('ATTACHMENT_FILE_REQUIRED');
-   await refreshCapability(after);if(chosen.size>cap.maxBytes)fail('ATTACHMENT_FILE_REQUIRED');
-   const contentHash=await officialDropboxContentHash(chosen);after();
+   if(chosen&&(chosen.name!==j.name||chosen.size!==j.size))fail('ATTACHMENT_FILE_REQUIRED');
+   if(!chosen&&!validHash(j.originalContentHash))fail('ATTACHMENT_FILE_REQUIRED');
+   await refreshCapability(after);if(j.size>cap.maxBytes)fail('ATTACHMENT_FILE_REQUIRED');
+   let contentHash=j.originalContentHash;
+   if(chosen){contentHash=await officialDropboxContentHash(chosen);after();if(j.originalContentHash&&contentHash!==j.originalContentHash)fail('ATTACHMENT_CONTENT_MISMATCH');}
+   after();
    if(!same(read(),j))fail('ATTACHMENT_PENDING');
    const r=await request('adopt-existing',{...context(),folder:j.folder,name:j.name,size:j.size,contentHash});after();
    if(!same(read(),j)||!restricted(r)||r.folder.toLowerCase()!==j.folder.toLowerCase()||r.adoptedExisting!==true||r.contentMatched!==true)fail('ATTACHMENT_UNVERIFIED');
-   write({...j,formId,phase:'uploaded',nextAttachment:r.url,recoveryHash:contentHash});file=chosen;folder=j.folder;
+   write({...j,formId,phase:'uploaded',nextAttachment:r.url,recoveryHash:contentHash});if(chosen)file=chosen;folder=j.folder;
    return {ok:true,adoptedExisting:true};
+  },{allowPending:true}),
+  cancelExisting:()=>perform(async after=>{
+   const j=read();if(!canAdoptExisting(j))fail('ATTACHMENT_PENDING');after();
+   // Only the preflight path is known never to have issued an upload.
+   if(j.preflightExisting===true){clear(j);return {ok:true,cancelled:true};}
+   return {ok:true,cancelled:false};
   },{allowPending:true}),
   confirm:()=>perform(async after=>{
    const j=read();if(!original(j)||j.phase!=='uploaded')fail('ATTACHMENT_PENDING');

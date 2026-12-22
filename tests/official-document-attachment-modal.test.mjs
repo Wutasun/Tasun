@@ -338,3 +338,67 @@ test('both attachment modal callbacks opt in only to their canonical read transp
   assert.ok(calls[0].includes('/api/tasun/read'));
  }
 });
+
+
+// Exercise the shared wizard with real flow, fake DOM and provider. No live writes.
+async function duplicateWizardFixture({page='detail',legacy=false,changeLink=false,mismatch=false}={}){
+ const {createOfficialAttachmentFlow}=await import('../official-document-attachment-flow.mjs');
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.listeners={};this.style={};this.value='';this.textContent='';this.open=false;this.shows=0;}
+  setAttribute(k,v){this[k]=v;}
+  addEventListener(k,fn){this.listeners[k]=fn;}
+  append(...items){this.children.push(...items);}
+  appendChild(item){this.children.push(item);return item;}
+  replaceChildren(...items){this.children=[...items];if(this.tag==='select')this.value=items[0]?.value??'';}
+  querySelectorAll(){return [];}
+  remove(){}
+  showModal(){assert.equal(this.open,false);this.open=true;this.shows++;}
+  close(){this.open=false;}
+  click(){if(!this.disabled)return this.listeners.click?.();}
+ }
+ const document={createElement:tag=>new Element(tag)},host=new Element('div');
+ const source=read('official-document-attachment-wizard.mjs').replace(/^import .*\n/gm,'').replace(/\bexport /g,'');
+ const mount=Function('document','createOfficialAttachmentFlow',source+'\nreturn mountOfficialDocumentAttachmentWizard;')(document,createOfficialAttachmentFlow);
+ const folder='/qa/receive',name='qa.pdf',url='https://www.dropbox.com/scl/fi/mock/qa.pdf?rlkey=fixture',chosen=new File([new Uint8Array(25)],name);
+ const target={rowUid:'qa-row',stageUid:'qa-stage',stageType:'起始文件',replyUid:'',docNo:'QA-1',field:'文號',direction:'收文'};
+ const base={target,rev:1,updatedAt:2,previousAttachment:changeLink?'old-link':url};
+ const calls=[],store=new Map();let completed=null,projected=0;
+ if(legacy)store.set('tasun:official-documents:attachment-journal:v1:fixture',JSON.stringify({owner:'fixture',page,formId:'old-form',base,phase:'upload-pending',folder,name,size:25}));
+ const wizard=mount({host,project:async()=>{projected++;return true;},onComplete:r=>completed=r,flowOptions:{page,base,formId:'qa-form',getSession:()=>({user:'fixture',role:page==='detail'?'admin':'write'}),isCurrent:()=>true,isEnabled:()=>true,storage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},locks:{request:async(k,o,fn)=>fn()},request:async(op,b)=>{
+  calls.push({op,b});
+  if(op==='capability')return {ok:true,enabled:true,user:'fixture',direction:'收文',target,rev:1,updatedAt:2,maxBytes:1024};
+  if(op==='folders')return {ok:true,path:folder,root:folder,folders:[]};
+  if(op==='status')return {ok:true,fileState:'present'};
+  if(op==='adopt-existing'){if(mismatch)throw Object.assign(Error('fixture'),{serverCode:'ATTACHMENT_CONTENT_MISMATCH'});return {ok:true,adoptedExisting:true,contentMatched:true,url,audience:'no_one',folder};}
+  if(op==='verify')return {ok:true,contentMatched:true,url,audience:'no_one',folder};
+  if(op==='save')return {ok:true,uid:target.rowUid,target,rev:b.nextRev,updatedAt:b.nextUpdatedAt,attachment:url};
+  if(op==='readback')return {ok:true,uid:target.rowUid,target,rev:b.base.rev,updatedAt:b.base.updatedAt,attachment:b.base.previousAttachment};
+  throw Error('unexpected operation '+op);
+ }}});
+ const panel=host.children[0],controls=panel.children[3],dialog=panel.children[5],dialogFile=dialog.children[2],buttons=dialog.children[4];
+ const button=label=>controls.children.find(n=>n.textContent===label);
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));await tick();
+ if(!legacy){const file=controls.children.find(n=>n.tag==='input');file.files=[chosen];file.listeners.change();await button('開啟 Dropbox 2').click();await button('上傳附件 3').click();}
+ return {wizard,calls,store,dialog,dialogFile,chosen,confirm:buttons.children[0],cancel:buttons.children[1],completed:()=>completed,projected:()=>projected};
+}
+test('one confirmation completes duplicate workflow without another upload; both page contexts',async()=>{
+ for(const page of ['detail','register'])for(const changeLink of [false,true]){
+  const f=await duplicateWizardFixture({page,changeLink});
+  assert.equal(f.dialog.open,true);assert.equal(f.dialog.shows,1);assert.equal(f.dialogFile.hidden,true);assert.equal(f.confirm.disabled,false);
+  assert.equal(f.calls.some(c=>c.op==='adopt-existing'||c.op==='save'||c.op==='upload'),false);
+  await f.confirm.click();assert.equal(f.dialog.open,false);assert.equal(f.store.size,0);assert.equal(f.projected(),1);assert.ok(f.completed());
+  assert.equal(f.calls.filter(c=>c.op==='upload').length,0);assert.equal(f.calls.filter(c=>c.op==='save').length,changeLink?1:0);
+  assert.ok(f.calls.some(c=>c.op==='readback'));assert.equal(f.dialog.shows,1);
+ }
+});
+test('legacy pending needs original selection in same dialog; cancel and mismatch never write',async()=>{
+ const f=await duplicateWizardFixture({legacy:true});assert.equal(f.dialog.open,true);assert.equal(f.dialogFile.hidden,false);assert.equal(f.confirm.disabled,true);
+ f.dialogFile.files=[f.chosen];f.dialogFile.listeners.change();assert.equal(f.confirm.disabled,false);
+ await f.confirm.click();assert.equal(f.store.size,0);assert.equal(f.projected(),1);assert.equal(f.dialog.shows,1);
+ for(const legacy of [false,true]){
+  const c=await duplicateWizardFixture({legacy});await c.cancel.click();assert.equal(c.dialog.open,false);assert.equal(c.store.size,legacy?1:0);
+  assert.equal(c.calls.some(x=>['adopt-existing','upload','save'].includes(x.op)),false);
+ }
+ const bad=await duplicateWizardFixture({mismatch:true});await bad.confirm.click();assert.equal(bad.dialog.open,true);assert.equal(bad.store.size,1);assert.equal(bad.projected(),0);assert.match(bad.dialog.children[3].textContent,/內容或大小不一致/);
+ assert.equal(bad.calls.some(x=>['upload','save'].includes(x.op)),false);
+});
