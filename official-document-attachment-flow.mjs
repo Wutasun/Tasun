@@ -21,7 +21,7 @@ export async function officialDropboxContentHash(file){
  const block=4*1024*1024;if(!file||!num(file.size)||file.size<1||file.size>50*1024*1024||typeof file.slice!=='function'||!globalThis.crypto?.subtle)fail('ATTACHMENT_FILE_REQUIRED');
  const digests=new Uint8Array(Math.ceil(file.size/block)*32);
  for(let start=0,i=0;start<file.size;start+=block,i++){
-  const bytes=await file.slice(start,Math.min(start+block,file.size)).arrayBuffer();
+  let bytes;try{bytes=await file.slice(start,Math.min(start+block,file.size)).arrayBuffer();}catch{fail('ATTACHMENT_LOCAL_FILE_READ_FAILED');}
   if(bytes.byteLength!==Math.min(block,file.size-start))fail('ATTACHMENT_FILE_REQUIRED');
   digests.set(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),i*32);
  }
