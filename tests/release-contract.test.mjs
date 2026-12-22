@@ -124,3 +124,17 @@ test('normalization preserves embedded marker parser and repairs actual stamp co
  const r=f.run([],'tasun-version.json');assert.equal(r.status,0,r.stderr);
  const s=fs.readFileSync(path.join(f.dir,file),'utf8');assert.ok(s.includes(parser));assert.ok(s.includes('<!-- TASUN_REBUILD_STAMP:'+build+' -->'));
 });
+
+for(const module of ['official-document-attachment-modal.mjs','official-document-attachment-flow.mjs','official-document-attachment-wizard.mjs','official-document-attachment-target.mjs']) test('public attachment module change advances exact release: '+module,t=>{
+ const f=fixture(t);f.write(module,'export const fixture=1;\n');
+ const r=f.run([],module);assert.equal(r.status,0,r.stderr);
+ assert.equal(f.read().releaseSequence,1140,r.stdout);
+ assert.ok(f.read().release.changedCoreFiles.includes(module));assertRelease(f);
+ assert.equal(f.run(['--verify-only']).status,0);
+});
+test('attachment tests and Worker files alone do not advance public release',t=>{
+ const f=fixture(t),paths=['tests/official-document-attachment-modal.test.mjs','tasun-api/official-document-attachment-route-candidate.mjs'];
+ for(const file of paths)f.write(file,'// fixture\n');
+ const r=f.run([],paths.join('\n'));assert.equal(r.status,0,r.stderr);
+ assert.equal(f.read().version,build);assertRelease(f);
+});
