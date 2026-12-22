@@ -76,3 +76,18 @@ test('direction is taken from exact persisted stage, rejects client override and
  assert.equal((await fixture({overrides:{TASUN_OFFICIAL_ATTACHMENT_SEND_ADMIN_ROOT:'/qa-docs',TASUN_OFFICIAL_ATTACHMENT_SEND_WRITE_ROOT:'/qa-docs/write'}}).call()).status,503);
  assert.equal(calls,0);
 });
+
+
+test('existing adoption route requires exact persisted page, direction and role scope before Dropbox',async t=>{
+ let calls=0;t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('unexpected provider request');});
+ const input={page:'detail',base,folder:'/qa-docs/write',name:'qa.pdf',size:25,contentHash:'a'.repeat(64)};
+ for(const [opts,body,status] of [
+  [{role:'read'},input,403],
+  [{fresh:false},input,401],
+  [{grants:{users:{qa:{}}}},input,403],
+  [{}, {...input,base:{...base,rev:6}},403],
+  [{}, {...input,folder:'/qa-send/write'},400],
+  [{}, {...input,contentHash:'invalid'},400]
+ ])assert.equal((await fixture(opts).call('adopt-existing',body)).status,status);
+ assert.equal(calls,0);
+});
