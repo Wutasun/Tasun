@@ -21,7 +21,7 @@ export function disjointDropboxRoots(first,second){
 function fileUrl(s){
  try{const u=new URL(s);return u.origin==='https://www.dropbox.com'&&!u.username&&!u.password&&!u.hash&&/^\/(?:scl\/fi|s)\/[^/]+\/[^/]+\/?$/.test(u.pathname)?u.href:'';}catch{return '';}
 }
-function restricted(m){return tag(m?.link_permissions?.effective_audience)==='no_one'&&(!m.link_permissions.resolved_visibility||tag(m.link_permissions.resolved_visibility)==='no_one');}
+function restrictedAudience(m,allowResolvedOnly=false){const p=m?.link_permissions;if(!p)return false;if(p.effective_audience!==undefined)return tag(p.effective_audience)==='no_one'&&(p.resolved_visibility===undefined||tag(p.resolved_visibility)==='no_one');return allowResolvedOnly===true&&tag(p.resolved_visibility)==='no_one';}
 function parent(path){return path.slice(0,path.lastIndexOf('/'));}
 async function rpc(token,route,body,fetchImpl){
  let r;
@@ -57,6 +57,9 @@ export function createMaterialDropboxCandidate({roleRoots,allowedExtensions,maxB
  if(!anyExtension&&(!Array.isArray(allowedExtensions)||!allowedExtensions.length||!allowedExtensions.every(x=>typeof x==='string'&&/^[a-z0-9]{1,12}$/.test(x))))throw new TypeError('Explicit allowed extensions required');
  if(!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>Math.floor(Number.MAX_SAFE_INTEGER/4))throw new TypeError('Explicit size limit required');
  const roots=Object.freeze({admin:roleRoots.admin,write:roleRoots.write});
+ // Dropbox may return either actual effective audience or actual resolved visibility.
+ // Only the official-document opt-in accepts resolved-only no_one; reject conflicts.
+ const restricted=m=>restrictedAudience(m,allowExistingRestrictedLinkCreation===true);
  const extensions=new Set(anyExtension?[]:allowedExtensions);
  function permittedFolder(role,path){
   return (role==='admin'||role==='write')&&validPath(path)&&within(path,roots[role]);
@@ -199,7 +202,8 @@ async function adoptExistingDirectoryFile({role,folder,name,size,contentHash,pre
   const listing=await restrictedLinkListing(token,actual,fetchImpl);
   let share=listing.link;
   if(!share){
-   if(!listing.complete||allowExistingRestrictedLinkCreation!==true)return fail('ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
+   if(allowExistingRestrictedLinkCreation!==true)return fail('ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
+   if(!listing.complete)return fail('ATTACHMENT_LINK_LIST_INCOMPLETE');
    // Recheck current file identity and content after the complete list, and
    // fresh row/page/session authority immediately before the only mutation.
    const current=await rpc(token,'files/get_metadata',{path:actual.path_lower},fetchImpl);
@@ -212,10 +216,12 @@ async function adoptExistingDirectoryFile({role,folder,name,size,contentHash,pre
     if(e?.safeCode!=='DROPBOX_LINK_ALREADY_EXISTS')throw e;
     // One read-only reconciliation of a concurrent creation, never change a
     // public link, retry creation, or fall back to a broader audience.
-    share=await existingRestrictedLink(token,actual,fetchImpl);
+    const afterConflict=await restrictedLinkListing(token,actual,fetchImpl);
+    if(!afterConflict.complete)return fail('ATTACHMENT_LINK_LIST_INCOMPLETE');
+    share=afterConflict.link;
+    if(!share)return fail('ATTACHMENT_RESTRICTED_LINK_CONFLICT');
    }
-   if(!share)return fail('ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
-   if(tag(share)!=='file'||share.id!==actual.id||share.path_lower!==path||share.name!==name||!restricted(share)||!fileUrl(share.url))return fail('ATTACHMENT_EXISTING_LINK_UNAVAILABLE');
+   if(tag(share)!=='file'||share.id!==actual.id||share.path_lower!==path||share.name!==name||!restricted(share)||!fileUrl(share.url))return fail('ATTACHMENT_CREATED_LINK_UNVERIFIED');
   }
   const verified=await verifyLink({role,url:share.url,name,folder,expectedFileId:actual.id,expectedContentHash:contentHash,expectedSize:size,fetchImpl},true);
   return verified.ok&&verified.contentMatched===true?{...verified,adoptedExisting:true}:verified;
