@@ -123,7 +123,7 @@ test('existing adoption through both page grants compares live Dropbox hash; no 
 test('both official pages can create only no_one link after matching cloud content; recheck exact grant and row',async t=>{
  const hash='a'.repeat(64),folder='/qa-docs/write',name='qa.pdf',path=folder+'/'+name,url='https://www.dropbox.com/scl/fi/fixture/qa.pdf?rlkey=mock';
  const metadata={'.tag':'file',path_lower:path,name,id:'id:fixture',rev:'r1',size:25,content_hash:hash};
- const link={...metadata,url,link_permissions:{effective_audience:{'.tag':'no_one'},resolved_visibility:{'.tag':'no_one'}}};
+ const link={...metadata,url,link_permissions:{resolved_visibility:{'.tag':'no_one'}}};
  let active,mode,creates=0,calls=[];
  t.mock.method(globalThis,'fetch',async(u,o)=>{
   const route=String(u).split('/').at(-1);calls.push(route);
