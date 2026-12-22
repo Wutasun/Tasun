@@ -3429,9 +3429,9 @@ function r866CloudAbortError(code,label){const err=new Error(String(code||"R866_
 function r867RegisterOperationBudget(mode){return mode==="merge"?R867_REGISTER_MERGE_OPERATION_BUDGET_MS:R867_REGISTER_READ_OPERATION_BUDGET_MS;}
 function r867RegisterVariantTimeout(mode){return mode==="merge"?R867_REGISTER_MERGE_VARIANT_TIMEOUT_MS:R867_REGISTER_READ_VARIANT_TIMEOUT_MS;}
 function r852CloudDiagnostics(stage,detail){const list=Array.isArray(window.__TASUN_REGISTER_R852_SYNC_DIAGNOSTICS__)?window.__TASUN_REGISTER_R852_SYNC_DIAGNOSTICS__:[];list.push({stage:String(stage||""),at:Date.now(),...(detail&&typeof detail==="object"?detail:{detail:String(detail||"")})});while(list.length>24)list.shift();window.__TASUN_REGISTER_R852_SYNC_DIAGNOSTICS__=list;return list[list.length-1];}
-async function r852FetchResponseJson(url,opts={},ms=R852_OPERATION_TIMEOUT_MS,label="cloud"){
-  const ctrl=new AbortController(),id=++r852CloudFetchSequence,timeoutMs=Math.max(1200,Math.min(6500,Number(ms)||R852_OPERATION_TIMEOUT_MS));
-  r852ActiveCloudControllers.set(id,ctrl);
+async function r852FetchResponseJson(url,opts={},ms=R852_OPERATION_TIMEOUT_MS,label="cloud",attachmentRead=false){
+  const ctrl=new AbortController(),id=++r852CloudFetchSequence,timeoutMs=Math.max(1200,Math.min(attachmentRead?12000:6500,Number(ms)||R852_OPERATION_TIMEOUT_MS));
+  if(!attachmentRead)r852ActiveCloudControllers.set(id,ctrl);
   const timer=setTimeout(()=>{try{ctrl.abort(r866CloudAbortError("R852_OPERATION_TIMEOUT",label));}catch(_e){}},timeoutMs);
   try{
     const res=await fetch(url,{...opts,signal:ctrl.signal});
@@ -3439,7 +3439,7 @@ async function r852FetchResponseJson(url,opts={},ms=R852_OPERATION_TIMEOUT_MS,la
     const data=text?safeJson(text,{raw:text}):{};
     return {res,data};
   }catch(e){throw r866NormalizeCloudError(e,"R852_FETCH_FAILED:"+String(label||"cloud"));}
-  finally{clearTimeout(timer);r852ActiveCloudControllers.delete(id);}
+  finally{clearTimeout(timer);if(!attachmentRead)r852ActiveCloudControllers.delete(id);}
 }
 function r852AbortActiveCloudRequests(reason){let count=0;r852ActiveCloudControllers.forEach(ctrl=>{try{if(ctrl&&!ctrl.signal.aborted){ctrl.abort(r866CloudAbortError("R866_TERMINAL_ABORT",reason||"r852-terminal"));count++;}}catch(_e){}});r852ActiveCloudControllers.clear();window.__TASUN_REGISTER_R852_ABORTED_FETCH_COUNT__=count;return count;}
 function cloudPayloadR508(extra={}){
@@ -3475,7 +3475,7 @@ function r852CloudResponseValid(data,mode){
 }
 async function cloudPostR508(endpoint,payload,context={}){
   r852ClearDeviceCloudEndpointOverrides();
-  const ctx=context&&typeof context==="object"?context:{},url=getApiBase()+endpoint,body=JSON.stringify(cloudPayloadR508(payload||{})),token=String(getBearer()||"").replace(/^Bearer\s+/i,"").trim(),mode=/merge/i.test(endpoint)?"merge":"read",operationStartedAt=Date.now(),defaultBudget=r867RegisterOperationBudget(mode),requestedBudget=Number(ctx.operationBudgetMs||0),operationBudgetMs=requestedBudget>0?Math.max(R867_REGISTER_MIN_VARIANT_WINDOW_MS,Math.min(defaultBudget,requestedBudget)):defaultBudget,operationDeadlineAt=operationStartedAt+operationBudgetMs;
+  const ctx=context&&typeof context==="object"?context:{},url=getApiBase()+endpoint,body=JSON.stringify(cloudPayloadR508(payload||{})),token=String(getBearer()||"").replace(/^Bearer\s+/i,"").trim(),mode=/merge/i.test(endpoint)?"merge":"read",attachmentRead=ctx.officialAttachmentRead===true&&endpoint==="/api/tasun/read"&&payload?.resourceKey==="official-documents",operationStartedAt=Date.now(),defaultBudget=attachmentRead?24000:r867RegisterOperationBudget(mode),requestedBudget=Number(ctx.operationBudgetMs||0),operationBudgetMs=requestedBudget>0?Math.max(R867_REGISTER_MIN_VARIANT_WINDOW_MS,Math.min(defaultBudget,requestedBudget)):defaultBudget,operationDeadlineAt=operationStartedAt+operationBudgetMs;
   const tries=[
     {name:"bridge-plain-no-cookie",credentials:"omit",headers:{"accept":"application/json","content-type":"text/plain;charset=utf-8"}},
     {name:"bridge-plain-credentialed",credentials:"include",headers:{"accept":"application/json","content-type":"text/plain;charset=utf-8"}},
@@ -3486,14 +3486,14 @@ async function cloudPostR508(endpoint,payload,context={}){
   for(const tr of orderedTries){
     const remaining=operationDeadlineAt-Date.now();
     if(remaining<R867_REGISTER_MIN_VARIANT_WINDOW_MS){const budgetErr=r866CloudAbortError("R867_OPERATION_BUDGET_EXHAUSTED",mode+":"+tr.name);lastErr=budgetErr;failures.push({variant:tr.name,status:0,error:budgetErr.message,skipped:true});break;}
-    const perTryMs=Math.max(R867_REGISTER_MIN_VARIANT_WINDOW_MS,Math.min(r867RegisterVariantTimeout(mode),remaining));
+    const perTryMs=Math.max(R867_REGISTER_MIN_VARIANT_WINDOW_MS,Math.min(attachmentRead?12000:r867RegisterVariantTimeout(mode),remaining));
     try{
-      const packet=await r852FetchResponseJson(url,{method:"POST",credentials:tr.credentials,headers:tr.headers,body},perTryMs,mode+":"+tr.name),res=packet.res,data=packet.data;
+      const packet=await r852FetchResponseJson(url,{method:"POST",credentials:tr.credentials,headers:tr.headers,body},perTryMs,mode+":"+tr.name,attachmentRead),res=packet.res,data=packet.data;
       if(!res.ok||!r852CloudResponseValid(data,mode)){const e=new Error((data&&data.error?String(data.error)+":":"")+endpoint+":"+res.status+":"+tr.name);e.status=res.status;throw e;}
-      const out={data,rows:parseCloudRows(data),attempt:tr.name,status:res.status};
+      const out={data,rows:attachmentRead?data.rows:parseCloudRows(data),attempt:tr.name,status:res.status};
       r864RegisterWriteTransportHint(tr.name,mode);if(R867_REGISTER_PLAIN_TRANSPORTS.includes(tr.name))r942RegisterWriteRunTransportHint(tr.name,mode);r852CloudDiagnostics("transport-ok",{mode,endpoint,variant:tr.name,status:res.status,bodyDeadlineCovered:true,sharedHint:true,r867OperationBudgetMs:operationBudgetMs,r867PerTryMs:perTryMs,r867ElapsedMs:Date.now()-operationStartedAt});
       return out;
-    }catch(e){const errObj=r866NormalizeCloudError(e,"R852_"+String(mode||"cloud").toUpperCase()+"_FAILED:"+tr.name);lastErr=errObj;failures.push({variant:tr.name,status:Number(errObj.status||0)||0,error:String(errObj.message||errObj)});if(r864RegisterReadTransportHint(mode)===tr.name)r867RegisterClearTransportHint(tr.name,mode);r942RegisterClearRunTransportHint(tr.name,mode);const ambiguous=mode==="merge"&&r868RegisterIsAmbiguousWriteTimeout(errObj);r852CloudDiagnostics("r868-transport-failed",{mode,endpoint,variant:tr.name,status:Number(errObj.status||0)||0,error:String(errObj.message||errObj),bodyDeadlineCovered:true,r867OperationBudgetMs:operationBudgetMs,r867PerTryMs:perTryMs,r867RemainingMs:Math.max(0,operationDeadlineAt-Date.now()),hintDemoted:true,mergeTimeoutStopsBlindRetry:ambiguous,cacheNoStoreRetired:true});const server5xx=Number(errObj.status||0)>=500&&Number(errObj.status||0)<=599;if(server5xx){errObj.code="R931_CLOUD_SERVER_HTTP_"+String(errObj.status);errObj.r931TerminalServerResponse=true;errObj.variantFailures=failures.slice();r852AbortActiveCloudRequests(errObj.code);throw errObj;}if(ambiguous){errObj.r868AmbiguousCommit=true;errObj.variantFailures=failures.slice();errObj.requestBytes=r868RegisterUtf8Bytes(body);throw errObj;}}
+    }catch(e){const errObj=r866NormalizeCloudError(e,"R852_"+String(mode||"cloud").toUpperCase()+"_FAILED:"+tr.name);lastErr=errObj;failures.push({variant:tr.name,status:Number(errObj.status||0)||0,error:String(errObj.message||errObj)});if(attachmentRead&&[401,403].includes(Number(errObj.status))){errObj.variantFailures=failures.slice();throw errObj;}if(r864RegisterReadTransportHint(mode)===tr.name)r867RegisterClearTransportHint(tr.name,mode);r942RegisterClearRunTransportHint(tr.name,mode);const ambiguous=mode==="merge"&&r868RegisterIsAmbiguousWriteTimeout(errObj);r852CloudDiagnostics("r868-transport-failed",{mode,endpoint,variant:tr.name,status:Number(errObj.status||0)||0,error:String(errObj.message||errObj),bodyDeadlineCovered:true,r867OperationBudgetMs:operationBudgetMs,r867PerTryMs:perTryMs,r867RemainingMs:Math.max(0,operationDeadlineAt-Date.now()),hintDemoted:true,mergeTimeoutStopsBlindRetry:ambiguous,cacheNoStoreRetired:true});const server5xx=Number(errObj.status||0)>=500&&Number(errObj.status||0)<=599;if(server5xx){errObj.code="R931_CLOUD_SERVER_HTTP_"+String(errObj.status);errObj.r931TerminalServerResponse=true;errObj.variantFailures=failures.slice();if(!attachmentRead)r852AbortActiveCloudRequests(errObj.code);throw errObj;}if(ambiguous){errObj.r868AmbiguousCommit=true;errObj.variantFailures=failures.slice();errObj.requestBytes=r868RegisterUtf8Bytes(body);throw errObj;}}
   }
   const authOnly=failures.length&&failures.every(x=>x.status===401||x.status===403||/AUTH_REQUIRED|UNAUTH|FORBIDDEN|AUTH_EXPIRED/i.test(x.error));
   const err=r866NormalizeCloudError(lastErr,authOnly?"AUTH_REQUIRED":"R852_ALL_STABLE_V4_VARIANTS_FAILED");if(authOnly){err.message="AUTH_REQUIRED";err.status=401;}err.variantFailures=failures;err.operationBudgetMs=operationBudgetMs;err.operationElapsedMs=Date.now()-operationStartedAt;throw err;
@@ -6132,7 +6132,7 @@ async function rOfficialDocumentAttachmentOpen(input){
   if(epoch!==rOfficialDocumentAttachmentEpoch||r715LinkContext?.input!==input||!document.getElementById("r715DocNoModal")?.classList.contains("show"))return;
   if(!rOfficialDocumentAttachmentController)rOfficialDocumentAttachmentController=createOfficialDocumentModalController({
    page:"register",getSession:readSession,getApiBase,getBearer,
-   readCloud:async()=>{const result=await cloudPostR508("/api/tasun/read",{resourceKey:RESOURCE_KEY});return result.data;},
+   readCloud:async()=>{const result=await cloudPostR508("/api/tasun/read",{resourceKey:RESOURCE_KEY},{officialAttachmentRead:true});return result.data;},
    locate:rOfficialDocumentAttachmentLocate,isClean:rOfficialDocumentAttachmentClean,project:rOfficialDocumentAttachmentProject,
    onComplete:({locator,row})=>{
     const form=r715LinkContext?.input?.closest("form"),kind=form?.id;
