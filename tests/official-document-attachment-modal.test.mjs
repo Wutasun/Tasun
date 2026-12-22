@@ -287,3 +287,54 @@ for(const [page,role] of [['detail','admin'],['register','write']]){
   f.wizard.close();
  });
 }
+
+
+// Modal-only cloud reads must not be aborted by the unrelated synchronization
+// terminal lease, nor inherit the short interactive-sync transport deadline.
+function attachmentReadTransportFixture(page){
+ const detail=page==='detail',source=read(detail?'汐東收發文明細表.html':'汐東收發文登錄表.html');
+ const fetchName=detail?'r837FetchResponseJson':'r852FetchResponseJson',abortName=detail?'r837AbortActiveCloudRequests':'r852AbortActiveCloudRequests';
+ const mapName=detail?'r837ActiveFetchControllers':'r852ActiveCloudControllers',seqName=detail?'r837FetchSequence':'r852CloudFetchSequence';
+ const normalize=detail?'r866DetailNormalizeCloudError':'r866NormalizeCloudError',abortError=detail?'r866DetailAbortError':'r866CloudAbortError';
+ const start=source.indexOf('async function '+fetchName+'('),end=source.indexOf('\n',source.indexOf('function '+abortName+'(',start));
+ assert.ok(start>=0&&end>start);
+ const requests=[],timers=[],registry=new Map();
+ const fetch=(_url,opts)=>new Promise((resolve,reject)=>{
+  requests.push({opts,resolve});
+  opts.signal.addEventListener('abort',()=>reject(opts.signal.reason),{once:true});
+ });
+ const api=Function('fetch','setTimeout','clearTimeout','safeJson',normalize,abortError,mapName,'window','R852_OPERATION_TIMEOUT_MS',
+  'let '+seqName+'=0;\n'+source.slice(start,end)+'\nreturn {read:'+fetchName+',abort:'+abortName+'};'
+ )(fetch,(fn,ms)=>{timers.push({fn,ms});return timers.length;},()=>{},JSON.parse,e=>e,(code)=>Object.assign(Error(code),{code}),registry,{},4200);
+ return {api,requests,timers,registry};
+}
+for(const page of ['detail','register']){
+ test('attachment read survives sync terminal cancellation with a bounded independent deadline: '+page,async()=>{
+  const f=attachmentReadTransportFixture(page);
+  const normal=f.api.read('https://fixture.invalid/api/tasun/read',{method:'POST'},12000,'sync');
+  const normalRejected=assert.rejects(normal,/R866_TERMINAL_ABORT/);
+  const isolated=f.api.read('https://fixture.invalid/api/tasun/read',{method:'POST'},12000,'attachment',true);
+  const isolatedResult=isolated.catch(e=>e);
+  assert.equal(f.timers[0].ms,6500);
+  assert.equal(f.timers[1].ms,12000);
+  assert.equal(f.registry.size,1);
+  assert.equal(f.api.abort('fixture terminal'),1);
+  await normalRejected;
+  assert.equal(f.requests[1].opts.signal.aborted,false);
+  f.requests[1].resolve({ok:true,text:async()=>JSON.stringify(fixtureGood)});
+  assert.deepEqual((await isolatedResult).data,fixtureGood);
+  const timeout=f.api.read('https://fixture.invalid/api/tasun/read',{method:'POST'},999999,'attachment',true);
+  const rejected=assert.rejects(timeout,/OPERATION_TIMEOUT/);
+  assert.equal(f.timers.at(-1).ms,12000);
+  f.timers.at(-1).fn();await rejected;
+  assert.equal(f.registry.size,0);
+ });
+}
+test('both attachment modal callbacks opt in only to their canonical read transport',async()=>{
+ for(const path of ['汐東收發文明細表.html','汐東收發文登錄表.html']){
+  const calls=[];await makeA14Read(read(path),calls)();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].at(-1).officialAttachmentRead,true);
+  assert.ok(calls[0].includes('/api/tasun/read'));
+ }
+});
