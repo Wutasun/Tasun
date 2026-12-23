@@ -36,15 +36,25 @@ window.__TASUN_R709_ACTION_ALLOWED__=id=>id==="btnEditDetail"&&editGrant&&["admi
 const notices=[],writes=[];
 const r706Text=v=>v===undefined||v===null?"":String(v).trim(),r777DocKey=v=>r706Text(v).toLowerCase(),r774Boolean=v=>v===true||v===1||v==="1"||v==="true";
 const canWrite=()=>["admin","write"].includes(actor.role),readSession=()=>({...actor}),r1092ReadLocalMutation=()=>mutation,r862SyncCurrentlyPending=()=>false;
-const r701CurrentProcessingDocSource=()=>null,cloudPayloadR508=x=>x,r865PureWorkerRows=r=>r,r865PureWorkerLogicalKey=r=>r.uid;
+const r701CurrentProcessingDocSource=()=>null,cloudPayloadR508=x=>x,r865PureWorkerRows=r=>r,r865PureWorkerLogicalKey=r=>r.文號?"doc::"+r.文號.toLowerCase():"uid::"+r.uid;
 const r774FetchJson=async(method,url,body,name,mode,opts)=>{if(method!=="POST"||url!=="/api/tasun/read"||mode!=="read"||opts?.officialAttachmentRead!==true)throw Error("fixture unexpected request");const response=await fetch(url,{method,headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(!response.ok)throw Error("fixture read failed");return {data:await response.json()};};
 const toast=x=>notices.push(x),r774ClearFalseConfirmedMarkers=()=>{},r1129CancelTransientRetry=()=>{},r774SetRoundTripState=x=>{roundTrip=x;},setStatus=()=>{};
 `;
 async function run(browser,mode,viewport){
  const context=await browser.newContext({serviceWorkers:'block',acceptDownloads:true,viewport});
- let reads=0,unexpected=0,confirmations=0,dialogs=[],errors=[];
+ let reads=0,unexpected=0,confirmations=0,dialogs=[],messages=[],errors=[];
  try{
-  const baseline=structuredClone(local);
+  const baseline=structuredClone(local),cloudFixture=structuredClone(cloud),runLedger=structuredClone(ledger);
+  if(mode==='zero-candidates')Object.assign(baseline[0],cloudFixture[0]),Object.assign(baseline[1],cloudFixture[1]);
+  if(mode==='one-candidate')Object.assign(baseline[1],cloudFixture[1]);
+  if(mode==='time-only')baseline[0].rev=cloudFixture[0].rev;
+  if(mode==='duplicate-uid')cloudFixture.push(structuredClone(cloudFixture[0]));
+  if(mode==='duplicate-logical')cloudFixture.push({...structuredClone(cloudFixture[0]),uid:'duplicate-logical'});
+  if(['extra-candidate','fingerprint-collision'].includes(mode)){
+   const extra={uid:'extra',文號:'fixture-C',rev:1000,updatedAt:1000,deleted:false,主旨:'preserve extra'};
+   cloudFixture.push(extra);baseline.push({...extra,rev:1003,updatedAt:1003});
+   if(mode==='fingerprint-collision')runLedger.push(makeEntry(0,'extra'));
+  }
   if(mode==='human-edit')baseline[0].主旨='human edit';
   if(mode==='attachment-edit')baseline[0].文號URL='https://example.invalid/other';
   if(mode==='nested-edit')baseline[0].展延歷程[0].rev++;
@@ -52,14 +62,14 @@ async function run(browser,mode,viewport){
    const req=route.request(),u=new URL(req.url());
    if(u.origin===origin&&u.pathname==='/'&&req.method()==='GET')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><style>.r635LegacyActionButtons{display:none}</style><section id="detailSection"><div class="toolbar"><div class="right">'+button+'</div></div></section>'});
    if(u.origin===origin&&u.pathname==='/api/tasun/read'&&req.method()==='POST'&&req.postDataJSON().resourceKey==='official-documents'){
-    reads++;const snapshot=structuredClone(cloud);if(mode==='changed-cloud'&&reads===2)snapshot[0].rev++;
+    reads++;const snapshot=structuredClone(cloudFixture);if(mode==='changed-cloud'&&reads===2)snapshot[0].rev++;
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,resourceKey:'official-documents',rows:snapshot})});
    }
    unexpected++;return route.abort();
   });
   const page=await context.newPage();
   page.on('pageerror',e=>errors.push(e.message));
-  page.on('dialog',async dialog=>{confirmations++;dialogs.push(dialog.type());if(mode==='cancel')await dialog.dismiss();else await dialog.accept();});
+  page.on('dialog',async dialog=>{if(dialog.type()==='confirm')confirmations++;dialogs.push(dialog.type());messages.push(dialog.message());if(mode==='cancel'&&dialog.type()==='confirm')await dialog.dismiss();else await dialog.accept();});
   await page.goto(origin+'/');
   await page.addScriptTag({content:bootstrap+'\n'+helpers});
   await page.evaluate(async ({baseline,ledger,mode,attachmentKey})=>{
@@ -87,7 +97,7 @@ async function run(browser,mode,viewport){
    setupR635FunctionMenu();
    document.getElementById('r635FunctionMenuPanel').hidden=true;
    if(mode!=='no-conflict')rOfficialShowLocalRecovery();
-  },{baseline,ledger,mode,attachmentKey});
+  },{baseline,ledger:runLedger,mode,attachmentKey});
   const btn=page.locator('#r635FunctionRecovery');
   await page.locator('#btnEditFunctionMenuR635').click();
   assert.equal(await page.locator('#btnOfficialLocalRecovery').isVisible(),false,'legacy toolbar remains hidden');
@@ -103,10 +113,10 @@ async function run(browser,mode,viewport){
   }),{attachmentKey,backupPrefix});
   assert.equal(unexpected,0,'unexpected network request');
   assert.deepEqual(errors,[]);
-  assert.deepEqual(result.journal,ledger);
+  assert.deepEqual(result.journal,runLedger);
   assert.deepEqual(result.rows[1],baseline[1]);
-  if(mode==='success'){
-   assert.deepEqual(result.rows,[cloud[0],baseline[1]]);
+  if(mode==='success'||mode==='extra-candidate'){
+   assert.deepEqual(result.rows,[cloud[0],...baseline.slice(1)]);
    assert.deepEqual(result.writes,['backup','primary']);
    assert.equal(result.backups.length,1);
    assert.deepEqual(result.backups[0].originals,[baseline[0]]);
@@ -122,8 +132,19 @@ async function run(browser,mode,viewport){
    assert.deepEqual(result.writes,[]);
    assert.deepEqual(result.backups,[]);
    if(mode==='pending-attachment')assert.deepEqual(JSON.parse(result.attachment),{owner:'fixture-user',base:{target:{rowUid:'target'}}});
-   const expected={cancel:[1,1], 'changed-cloud':[2,1], 'human-edit':[1,0], 'attachment-edit':[1,0], 'nested-edit':[1,0], 'pending-attachment':[1,0],mirror:[0,0],mutation:[0,0],'read-role':[0,0],'denied-edit':[0,0],'auth-blocked':[0,0],'no-conflict':[0,0],'idb-conflict':[1,0],quota:[2,1]}[mode];
+   const expected={cancel:[1,1], 'changed-cloud':[2,1], 'human-edit':[1,0], 'attachment-edit':[1,0], 'nested-edit':[1,0], 'pending-attachment':[1,0],mirror:[0,0],mutation:[0,0],'read-role':[0,0],'denied-edit':[0,0],'auth-blocked':[0,0],'no-conflict':[0,0],'idb-conflict':[1,0],quota:[2,1],'zero-candidates':[1,0],'one-candidate':[1,0],'time-only':[1,0],'duplicate-uid':[1,0],'duplicate-logical':[1,0],'fingerprint-collision':[1,0]}[mode];
    assert.deepEqual([reads,confirmations],expected);
+   if(['zero-candidates','one-candidate','time-only','duplicate-uid','duplicate-logical','fingerprint-collision','human-edit','attachment-edit','nested-edit','pending-attachment'].includes(mode)){
+    assert.deepEqual(dialogs,['alert']);
+    assert.match(messages[0],/唯讀核對結果（未寫入）/);
+    assert.match(messages[0],/嚴格復原證明：0 筆/);
+    assert.doesNotMatch(messages[0],/fixture-A|fixture-B|https:\/\/|fixture original|fixture-user/);
+    if(mode==='zero-candidates')assert.match(messages[0],/雙版本較新：0/);
+    if(mode==='one-candidate')assert.match(messages[0],/雙版本較新：1/);
+    if(mode==='time-only')assert.match(messages[0],/僅時間較新：1/);
+    if(mode==='duplicate-uid'||mode==='duplicate-logical')assert.match(messages[0],/身分歧義：1/);
+    if(mode==='fingerprint-collision')assert.match(messages[0],/雙版本較新：3/);
+   }
   }
   console.log('PASS isolated Chromium recovery '+mode+' '+viewport.width+'x'+viewport.height+'; mock reads='+reads+'; primary writes='+result.writes.filter(x=>x==='primary').length+'; external requests=0');
  }finally{await context.close();}
@@ -131,7 +152,7 @@ async function run(browser,mode,viewport){
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try{
-  for(const mode of ['success','cancel','changed-cloud','human-edit','attachment-edit','nested-edit','pending-attachment','mirror','mutation','read-role','denied-edit','auth-blocked','no-conflict','idb-conflict','quota'])await run(browser,mode,{width:1280,height:800});
+  for(const mode of ['success','cancel','changed-cloud','human-edit','attachment-edit','nested-edit','pending-attachment','mirror','mutation','read-role','denied-edit','auth-blocked','no-conflict','idb-conflict','quota','zero-candidates','one-candidate','time-only','duplicate-uid','duplicate-logical','fingerprint-collision','extra-candidate'])await run(browser,mode,{width:1280,height:800});
   await run(browser,'success',{width:390,height:844});
  }finally{await browser.close();}
 })().catch(error=>{console.error('Isolated recovery Chromium fixture failed:',error.message);process.exitCode=1;});
