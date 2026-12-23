@@ -455,3 +455,30 @@ test('known attachment-base rejection is terminal for transport and roundtrip, n
  assert.match(src,/if\(rOfficialSyncBaseRejected\(e\)\)throw e;/);
  assert.match(src,/同步未完成\(附件基準衝突\)/);
 });
+
+
+test('accepted cloud authority with display-only alias projection uses the raw snapshot, not a fabricated merge',()=>{
+ const src=read('汐東收發文明細表.html'),start=src.indexOf('function rOfficialSyncRawAuthorityEligible('),end=src.indexOf('\nfunction r837PersistCanonicalLocalGeneration',start);
+ assert.ok(start>=0&&end>start);
+ // Model the existing cloud ownership comparator, which normalizes both
+ // display projections. Root identities/versions and tombstones remain strict.
+ const normalize=list=>list.map(r=>({...r,derived:'today',文號URL:r.文號__url})).sort((a,b)=>a.uid.localeCompare(b.uid));
+ const owns=(a,b)=>JSON.stringify(normalize(a))===JSON.stringify(normalize(b));
+ const eligible=Function('r835IsR506TestProbeRow','r835MetadataEquivalent','r774Boolean','r888CloudOwnsLocalLogicalSet',src.slice(start,end)+'\nreturn rOfficialSyncRawAuthorityEligible;')(
+  r=>r.probe===true,(a,b)=>a.uid===b.uid&&a.rev===b.rev&&a.updatedAt===b.updatedAt,v=>v===true||v===1,owns);
+ const raw=Array.from({length:32},(_,i)=>({uid:String(i),rev:1,updatedAt:2,deleted:false,文號__url:'fixture-'+i,derived:i<16?'yesterday':'today'}));
+ const local=normalize(raw);
+ assert.equal(eligible(true,local,raw,false),true);
+ assert.equal(eligible(false,local,raw,false),false);
+ assert.equal(eligible(true,local,raw,true),false);
+ assert.equal(eligible(true,local.slice(1),raw,false),false);
+ assert.equal(eligible(true,[...local,local[0]],raw,false),false);
+ for(const edit of [x=>x.rev++,x=>x.updatedAt++,x=>x.uid='other',x=>x.deleted=true,x=>x.文號__url='different',x=>x.主旨='new',x=>x.__tasunDuplicateResolutionV1=[{key:'pending'}]]){
+  const changed=structuredClone(local);edit(changed[0]);assert.equal(eligible(true,changed,raw,false),false);
+ }
+ assert.equal(raw[0].derived,'yesterday');assert.equal(Object.hasOwn(raw[0],'文號URL'),false);
+ assert.match(src,/cloudReadOnlyCandidate=rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,localPreview,remoteFirst,/);
+ assert.match(src,/const rawReadOnly=\(cloudReadOnlyCandidate&&rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,rows,remoteFirst,/);
+ assert.match(src,/cloudCoversLocal\?JSON\.parse\(JSON\.stringify\(expected\)\):expected/);
+ assert.match(src,/testGenerated\|\|rawReadOnly\?r877VerifyPureWorkerSnapshot\(expected,remoteFirst\)/);
+});
