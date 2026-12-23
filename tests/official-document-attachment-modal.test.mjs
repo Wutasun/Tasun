@@ -482,3 +482,137 @@ test('accepted cloud authority with display-only alias projection uses the raw s
  assert.match(src,/cloudCoversLocal\?JSON\.parse\(JSON\.stringify\(expected\)\):expected/);
  assert.match(src,/testGenerated\|\|rawReadOnly\?r877VerifyPureWorkerSnapshot\(expected,remoteFirst\)/);
 });
+
+
+test('computed date projection and proven current document link do not create a write; exact business fields remain protected',()=>{
+ const src=read('汐東收發文明細表.html'),start=src.indexOf('function rOfficialSyncComputedProjectionEqual('),end=src.indexOf('\nfunction r837PersistCanonicalLocalGeneration',start);
+ assert.ok(start>=0&&end>start);
+ const compare=Function('r701CurrentProcessingDocSource',src.slice(start,end)+'\nreturn rOfficialSyncComputedProjectionEqual;')((row,list)=>{
+  const record=list[0];return {record,field:'統包申請文號',value:record?.統包申請文號,url:record?.統包申請文號__url};
+ });
+ const raw=Array.from({length:32},(_,i)=>({uid:'row-'+i,rev:1,updatedAt:2,deleted:false,項次:i+1,文號:'fixture-'+i,主旨:'test',
+  '距今日天數\n(監造)':'剩2天','現行處理文號':'request-'+i,現行處理文號__url:'https://example.invalid/old',現行處理文號_url:'https://example.invalid/old',現行處理文號URL:'https://example.invalid/old',
+  文件處理歷程:[{階段UID:'stage-'+i,統包需回覆距今天數:'剩2天',監造回覆明細清單:[{回覆明細UID:'reply-'+i,統包需回覆距今天數:'剩2天'}]}],
+  展延歷程:[{展延紀錄UID:'extension-'+i,統包申請文號:'request-'+i,統包申請文號__url:'https://example.invalid/source',是否逾期:'否',監造審查天數:'2'}]}));
+ const local=structuredClone(raw);
+ for(let i=0;i<16;i++){local[i]['距今日天數\n(監造)']='剩1天';local[i].文件處理歷程[0].統包需回覆距今天數='剩1天';local[i].文件處理歷程[0].監造回覆明細清單[0].統包需回覆距今天數='剩1天';local[i].展延歷程[0].監造審查天數='3';}
+ for(const k of ['現行處理文號__url','現行處理文號_url','現行處理文號URL'])local[0][k]='https://example.invalid/source';
+ assert.equal(compare(local,raw,false),true);
+ assert.equal(compare(local,raw,true),false);
+ for(const edit of [
+  x=>x.項次=99,x=>x.rev++,x=>x.updatedAt++,x=>x.deleted=true,x=>x.主旨='edit',x=>x.文號__url='another',
+  x=>x.現行處理文號URL='unverified',x=>x.現行處理文號__manual_url='manual',x=>x.展延歷程[0].統包申請文號__url='another',
+  x=>x.文件處理歷程[0].rev=9,x=>x.文件處理歷程[0].統包需回覆期限='2026-12-31',
+  x=>x.other={統包需回覆距今天數:'not a known field'}
+ ]){const changed=structuredClone(local);edit(changed[0]);assert.equal(compare(changed,raw,false),false);}
+ assert.equal(compare(local.slice(1),raw,false),false);
+ assert.equal(compare([...local,local[0]],raw,false),false);
+ const ambiguous=structuredClone(raw);ambiguous[0].展延歷程[0].統包申請文號URL='another';
+ assert.equal(compare(local,ambiguous,false),false);
+ assert.equal(raw[0].現行處理文號URL,'https://example.invalid/old');
+ assert.equal(raw[0]['距今日天數\n(監造)'],'剩2天');
+ assert.match(src,/projectionOnly=\(rOfficialSyncSameProjection/);
+ assert.match(src,/rOfficialSyncComputedProjectionEqual\(localPreview,remoteFirst,/);
+ assert.match(src,/rOfficialSyncComputedProjectionEqual\(rows,remoteFirst,/);
+});
+
+
+test('R859 automatic replay on a protected attachment is deferred atomically, not written or acknowledged',async()=>{
+ const src=read('汐東收發文明細表.html');
+ const worker=read('tasun-api/official-document-attachment-merge-candidate.mjs');
+ const start=src.indexOf('function rOfficialDuplicateReplayAttachmentSafe('),end=src.indexOf('\nlet rOfficialDuplicateReplayBlockedRun=',start);
+ assert.ok(start>=0&&end>start);
+ const helpers=src.slice(start,end);
+ const workerRule=worker.slice(worker.indexOf('const historyKeys='),worker.indexOf('// Separate write candidate'));
+ assert.ok(helpers.includes(workerRule.replace('export function assertOfficialOrdinaryAttachmentUnchanged','function assertOfficialOrdinaryAttachmentUnchanged')));
+ const {assertOfficialOrdinaryAttachmentUnchanged:serverGuard}=await import('../tasun-api/official-document-attachment-merge-candidate.mjs');
+ const {safe,replay}=Function(helpers+'\nreturn {safe:rOfficialDuplicateReplayAttachmentSafe,replay:rOfficialTryDuplicateReplay};')();
+ const base={uid:'r859-fixture',rev:100,updatedAt:100,deleted:false,文號:'A',主旨:'fixture',展延歷程:[{展延紀錄UID:'ext',統包實際再送文號:'B',統包實際再送文號__url:'https://example.invalid/attachment',deleted:false,rev:100,updatedAt:100}]};
+ const original=structuredClone(base),entry={key:'synthetic-journal',locator:{kind:'extension'}};
+ const clear=(row,e)=>{row.展延歷程[0].統包實際再送文號='';row.展延歷程[0].統包實際再送文號__url='';row.rev=200;row.updatedAt=200;row.__tasunDuplicateResolutionV1=[e];return true;};
+ const changed=structuredClone(base);clear(changed,entry);
+ assert.throws(()=>serverGuard(base,changed),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+ assert.equal(replay(base,entry,clear),'deferred');
+ assert.deepEqual(base,original);
+ for(const mutate of [
+  r=>{r.展延歷程[0].統包實際再送文號='C';},
+  r=>{r.展延歷程[0].統包實際再送文號__url='https://example.invalid/other';},
+  r=>{r.文號URL='https://example.invalid/new';},
+  r=>{r.展延歷程[0].deleted=true;},
+  r=>{r.主旨='ordinary change';}
+ ]){
+  const next=structuredClone(original);mutate(next);
+  let accepted=true;try{serverGuard(original,next);}catch{accepted=false;}
+  assert.equal(safe(original,next),accepted);
+ }
+ const unlinked=structuredClone(original);delete unlinked.展延歷程[0].統包實際再送文號__url;
+ assert.equal(replay(unlinked,entry,clear),'changed');
+ assert.equal(unlinked.rev,200);
+ assert.equal(replay(base,entry,()=>false),'unchanged');
+ assert.match(src,/rOfficialTryDuplicateReplay\(row,entry,r859ApplyResolutionEntryToRow\)/);
+ assert.match(src,/rOfficialAssertNoDeferredReplay\(\);[\s\S]*?persistRowsToLocal\(canonical/);
+ assert.match(src,/rOfficialAssertNoDeferredReplay\(\);await cloudMerge/);
+ assert.match(src,/R859_ATTACHMENT_REPLAY_DEFERRED/);
+});
+
+
+test('R859 replay of 460 historical entries does not bump versions when the retained 128 are unchanged',()=>{
+ const src=read('汐東收發文明細表.html'),start=src.indexOf('function r859AttachRowResolution('),end=src.indexOf('\nfunction r860PurgeResolvedMirrorSources',start);
+ assert.ok(start>=0&&end>start);
+ const field='__tasunDuplicateResolutionV1',attach=Function('r859RowResolutionEntries','R859_DUPLICATE_RESOLUTION_FIELD','R859_DUPLICATE_ROW_MAX',src.slice(start,end)+'\nreturn r859AttachRowResolution;')(row=>row[field]||[],field,128);
+ const ledger=Array.from({length:460},(_,i)=>({key:'history-'+String(i).padStart(4,'0'),resolvedAt:i+1}));
+ const row={rev:1000,updatedAt:1000,[field]:ledger.slice(-128)},before=structuredClone(row),journalBefore=structuredClone(ledger);
+ for(const e of ledger.slice().reverse())if(attach(row,e)){row.rev++;row.updatedAt++;}
+ assert.deepEqual(row,before);
+ assert.deepEqual(ledger,journalBefore);
+ assert.equal(attach(row,{key:'newer',resolvedAt:461}),true);
+ assert.equal(row[field].length,128);
+ assert.equal(row[field].at(-1).key,'newer');
+ assert.equal(attach(row,{key:'newer',resolvedAt:461}),false);
+ const sameTime=ledger.map(e=>({...e,resolvedAt:100}));
+ const tied={[field]:sameTime.slice(-128)},tiedBefore=structuredClone(tied);
+ for(const e of sameTime.slice().reverse())assert.equal(attach(tied,e),false);
+ assert.deepEqual(tied,tiedBefore);
+ const startApply=src.indexOf('function r859ApplyResolutionEntryToRow('),endApply=src.indexOf('\n// Advisory front-end replay preflight',startApply);
+ assert.ok(startApply>=0&&endApply>startApply);
+ const actualApply=Function('r859NormalizeResolutionEntry','r859EntryMatchesRow','r862ResolutionMutationStamp','r859AttachRowResolution','r774Boolean','r777MutableExtensionHistory','r860PurgeResolvedMirrorSources','r777DocKey',src.slice(startApply,endApply)+'\nreturn r859ApplyResolutionEntryToRow;')(e=>e,()=>true,()=>2000,attach,v=>!!v,r=>r.展延歷程,()=>false,v=>v);
+ const target={...structuredClone(before),展延歷程:[{deleted:false,rev:1000,updatedAt:1000,統包申請文號:'fixture'}]};
+ const older={...ledger[0],docKey:'fixture',locator:{kind:'extension',index:0,field:'統包申請文號'}};
+ assert.equal(actualApply(target,older,true),true);
+ assert.equal(target.展延歷程[0].deleted,true);
+ assert.equal(target.rev,2000);
+ assert.equal(target[field].length,128);
+});
+
+
+test('local recovery proves only retained-history metadata churn, preserves edits, and backs up before a scoped session write',()=>{
+ const src=read('汐東收發文明細表.html'),start=src.indexOf('function rOfficialRecoveryStable('),end=src.indexOf('\nlet rOfficialLocalRecoveryBusy=',start);
+ assert.ok(start>=0&&end>start);
+ const stable=v=>JSON.stringify(v,Object.keys(v||{}).sort()); // fixture comparison below uses full recursive equality
+ const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+ const same=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+ const {plan,commit}=Function('rOfficialSyncComputedProjectionEqual','rOfficialDuplicateReplayAttachmentSafe','r859RowResolutionEntries','r859NormalizeResolutionEntry','r774Boolean','R859_DUPLICATE_ROW_MAX',src.slice(start,end)+'\nreturn {plan:rOfficialRecoveryPlanRow,commit:rOfficialCommitSessionRecovery};')(
+  (a,b,pending)=>!pending&&same(a,b),(a,b)=>a.文號URL===b.文號URL,row=>row.__tasunDuplicateResolutionV1||[],e=>e,v=>v===true||v===1,128);
+ const journal=Array.from({length:460},(_,i)=>({key:'fixture-'+String(i).padStart(4,'0'),rowUid:'target',resolvedAt:i+1}));
+ const cloud={uid:'target',文號:'fixture',rev:1000,updatedAt:1000,deleted:false,主旨:'original',文號URL:'https://example.invalid/original',__tasunDuplicateResolutionV1:journal.slice(-128),展延歷程:[{展延紀錄UID:'ext',rev:1000,deleted:false}]};
+ const local={...structuredClone(cloud),rev:1996,updatedAt:1996},before=structuredClone(local),originalJournal=structuredClone(journal);
+ const recovery=plan(local,cloud,journal,false);
+ assert.ok(recovery);assert.equal(recovery.passes,3);assert.deepEqual(recovery.after,cloud);assert.deepEqual(local,before);
+ for(const edit of [r=>r.主旨='human',r=>r.文號URL='https://example.invalid/other',r=>r.項次=5,r=>r.展延歷程[0].rev++,r=>r.deleted=true,r=>r.uid='other',r=>r.rev++]){const changed=structuredClone(local);edit(changed);assert.equal(plan(changed,cloud,journal,false),null);}
+ assert.equal(plan(local,cloud,journal,true),null);
+ assert.equal(plan(local,cloud,journal.slice(-128),false),null);
+ const second={uid:'other',rev:99,主旨:'keep',deleted:false},raw=JSON.stringify([second,local]);
+ const db=new Map([['primary',raw],['journal',JSON.stringify(journal)]]),events=[];
+ const store={getItem:k=>db.has(k)?db.get(k):null,setItem:(k,v)=>{events.push(k);db.set(k,v);}};
+ const args={store,key:'primary',backupKey:'backup',raw,plans:[recovery],confirmed:true,stillCurrent:()=>true};
+ assert.equal(commit({...args,confirmed:false}),null);assert.equal(commit({...args,stillCurrent:()=>false}),null);
+ assert.equal(commit({...args,raw:'[]'}),null);
+ assert.equal(commit({...args,store:{...store,setItem:()=>{throw Error('quota');}}}),null);
+ assert.deepEqual(events,[]);
+ const next=commit(args);assert.deepEqual(next,[second,cloud]);assert.deepEqual(events,['backup','primary']);
+ assert.deepEqual(JSON.parse(db.get('backup')).originals,[before]);
+ assert.deepEqual(JSON.parse(db.get('journal')),originalJournal);
+ assert.equal(commit(args),null);
+ assert.match(src,/if\(rOfficialLocalRecoveryBusy\|\|rOfficialLocalRecoveryHold\)return Promise\.resolve\(false\)/);
+ assert.match(src,/rOfficialRecoveryReadCloud\(\)[\s\S]*?window\.confirm\([\s\S]*?rOfficialRecoveryReadCloud\(\)/);
+});
