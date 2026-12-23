@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
 import {buildOfficialAttachmentWrite,assertOfficialOrdinaryAttachmentUnchanged,writeOfficialOrdinaryCandidateBatch,saveOfficialDocumentAttachmentCandidate} from '../tasun-api/official-document-attachment-merge-candidate.mjs';
 const doc=()=>({uid:'row-1',項次:2,文號:'QA-001',文號__url:'old-start',文件處理歷程:[{階段UID:'s1',階段類型:'起始文件',文號:'QA-001',文號__url:'old-start',rev:3,updatedAt:3},{階段UID:'s2',階段類型:'監造回覆',文號:'QA-002',rev:4,updatedAt:4,監造回覆明細清單:[{回覆明細UID:'r1',文號:'QA-002',文號__url:'old-one',rev:4,updatedAt:4},{回覆明細UID:'r2',文號:'QA-002',文號__url:'old-two',rev:4,updatedAt:4}]}]});
 const raw=(data=doc())=>({resourceKey:'official-documents',uid:data.uid,data:JSON.stringify(data),rev:7,updatedAt:9,deleted:0});
@@ -65,8 +66,8 @@ test('legacy multiline, flattened and compact document-number links cannot bypas
 });
 function realSqlFixture(t){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
- sqlite.exec("CREATE TABLE tasun_rows(resourceKey TEXT NOT NULL,uid TEXT NOT NULL,data TEXT NOT NULL,updatedAt INTEGER NOT NULL,rev INTEGER NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(resourceKey,uid)); CREATE TABLE tasun_users(username TEXT PRIMARY KEY,enabled INTEGER); CREATE TABLE tasun_auth(username TEXT PRIMARY KEY,role TEXT); CREATE TABLE tasun_store(id TEXT PRIMARY KEY,json TEXT); INSERT INTO tasun_users VALUES('qa',1); INSERT INTO tasun_auth VALUES('qa','write');");
- const auth=authority();sqlite.prepare("INSERT INTO tasun_store VALUES('auth-table:permMatrix',?)").run(auth.matrixJson);
+ sqlite.exec("CREATE TABLE tasun_rows(resourceKey TEXT NOT NULL,uid TEXT NOT NULL,data TEXT NOT NULL,updatedAt INTEGER NOT NULL,rev INTEGER NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(resourceKey,uid)); CREATE TABLE tasun_users(username TEXT PRIMARY KEY,enabled INTEGER); CREATE TABLE tasun_auth(username TEXT PRIMARY KEY,role TEXT); CREATE TABLE tasun_store(id TEXT PRIMARY KEY,json TEXT,updatedAt TEXT,rev TEXT); INSERT INTO tasun_users VALUES('qa',1); INSERT INTO tasun_auth VALUES('qa','write');");
+ const auth=authority();sqlite.prepare("INSERT INTO tasun_store(id,json) VALUES('auth-table:permMatrix',?)").run(auth.matrixJson);
  const insert=x=>sqlite.prepare('INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(?,?,?,?,?,?)').run(x.resourceKey,x.uid,x.data,x.updatedAt,x.rev,x.deleted);
  const read=uid=>({...sqlite.prepare("SELECT resourceKey,uid,data,updatedAt,rev,deleted FROM tasun_rows WHERE resourceKey='official-documents' AND uid=?").get(uid)});
  let beforeBatch=null;
@@ -180,4 +181,52 @@ test('adopted attachment save requires renewed content comparison before single-
   else{await assert.rejects(saveOfficialDocumentAttachmentCandidate(args),/OFFICIAL_ATTACHMENT_UNVERIFIED/);assert.equal(db.batches.length,0);}
   assert.equal(checked,1);
  }
+});
+
+
+test('official sequence candidate allocates from complete history atomically and preserves assigned items across devices and retries',async t=>{
+ const f=realSqlFixture(t),auth={...f.auth,access:false},sequence='tasun:sequence:official-documents';
+ const make=(uid,item,deleted=0)=>({...raw({uid,文號:uid,項次:item}),deleted});
+ const a=make('fixture-active-1','1'),b=make('fixture-active-3','3'),old=make('fixture-deleted-4','4',1);
+ for(const row of [a,b,old])f.insert(row);
+ f.sqlite.prepare('INSERT INTO tasun_rows VALUES(?,?,?,?,?,?)').run('other-resource','other',JSON.stringify({uid:'other',項次:999}),9,7,0);
+ f.sqlite.prepare('INSERT INTO tasun_store(id,json) VALUES(?,?)').run('tasun:sequence:sxdh-material-inspection-control','1000');
+ const write=(rows,snapshot=new Map(),authority=auth)=>writeOfficialOrdinaryCandidateBatch({db:f.db,snapshot,rows,authority,itemNumbers:true});
+ const item=uid=>JSON.parse(f.read(uid).data).項次;
+ const counter=()=>f.sqlite.prepare('SELECT json FROM tasun_store WHERE id=?').get(sequence)?.json;
+ const one=make('device-a','3'),two=make('device-b','3');
+ const results=await Promise.all([write([one]),write([two])]);
+ assert.deepEqual(results.map(x=>x.count),[1,1]);assert.deepEqual([item(one.uid),item(two.uid)],['5','6']);assert.equal(counter(),'6');
+ const current=f.read(one.uid);
+ const retry={...one,data:JSON.stringify({uid:one.uid,文號:one.uid,項次:'999',主旨:'valid edit'})};
+ assert.equal((await write([retry],new Map([[one.uid,current]]))).count,1);
+ assert.equal(item(one.uid),'5');assert.equal(JSON.parse(f.read(one.uid).data).主旨,'valid edit');assert.equal(counter(),'6');
+ const next=make('device-c',''),next2=make('device-d','');
+ assert.equal((await write([next,next2])).count,2);
+ assert.deepEqual([item(next.uid),item(next2.uid)],['7','8']);
+ assert.deepEqual(f.read(a.uid),a);assert.deepEqual(f.read(b.uid),b);assert.deepEqual(f.read(old.uid),old);
+ assert.equal(f.sqlite.prepare('SELECT json FROM tasun_store WHERE id=?').get('tasun:sequence:sxdh-material-inspection-control').json,'1000');
+});
+test('official sequence transaction rejects concurrent same UID and revoked authority without consuming numbers',async t=>{
+ const f=realSqlFixture(t),auth={...f.auth,access:false},seq='tasun:sequence:official-documents';
+ const make=(uid,item='')=>raw({uid,文號:uid,項次:item});
+ const write=(rows,snapshot=new Map())=>writeOfficialOrdinaryCandidateBatch({db:f.db,snapshot,rows,authority:auth,itemNumbers:true});
+ const counter=()=>f.sqlite.prepare('SELECT json FROM tasun_store WHERE id=?').get(seq)?.json;
+ await write([make('initial')]);assert.equal(counter(),'1');
+ const a=make('new-a'),b=make('new-b');
+ f.race(()=>f.insert({...b,data:JSON.stringify({uid:b.uid,文號:b.uid,項次:'20'})}));
+ await assert.rejects(write([a,b]),/ATTACHMENT_CONCURRENT_WRITE/);
+ assert.equal(counter(),'1');assert.equal(f.sqlite.prepare('SELECT COUNT(*) AS n FROM tasun_rows WHERE uid=?').get(a.uid).n,0);
+ f.race(()=>{});await write([a]);assert.equal(JSON.parse(f.read(a.uid).data).項次,'21');
+ f.race(()=>f.sqlite.exec("UPDATE tasun_users SET enabled=0"));
+ await assert.rejects(write([make('revoked')]),/ATTACHMENT_CONCURRENT_WRITE/);assert.equal(counter(),'21');
+ f.race(()=>{});f.sqlite.exec("UPDATE tasun_users SET enabled=1");
+ await assert.rejects(write([raw({uid:'bad-link',文號:'bad-link',文號__url:'fixture-link'})]),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);assert.equal(counter(),'21');
+ f.sqlite.prepare('UPDATE tasun_store SET json=? WHERE id=?').run('invalid',seq);
+ await assert.rejects(write([make('bad-counter')]),/ATTACHMENT_CONCURRENT_WRITE/);assert.equal(counter(),'invalid');
+});
+test('official item allocation candidate remains off unless explicitly enabled and never shares material counter',()=>{
+ const worker=readFileSync(new URL('../tasun-api/worker_tasun.js',import.meta.url),'utf8');
+ assert.match(worker,/officialItemNumbers=resourceKey===OFFICIAL_DOCUMENT_RESOURCE_KEY&&env\.TASUN_OFFICIAL_ITEM_NUMBERS==='1'/);
+ assert.match(worker,/writeOfficialOrdinaryCandidateBatch\(\{db:env\.DB,snapshot,rows:guardedRows,authority,itemNumbers:officialItemNumbers\}\)/);
 });
