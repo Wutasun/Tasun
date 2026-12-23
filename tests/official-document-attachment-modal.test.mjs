@@ -583,3 +583,36 @@ test('R859 replay of 460 historical entries does not bump versions when the reta
  assert.equal(target.rev,2000);
  assert.equal(target[field].length,128);
 });
+
+
+test('local recovery proves only retained-history metadata churn, preserves edits, and backs up before a scoped session write',()=>{
+ const src=read('汐東收發文明細表.html'),start=src.indexOf('function rOfficialRecoveryStable('),end=src.indexOf('\nlet rOfficialLocalRecoveryBusy=',start);
+ assert.ok(start>=0&&end>start);
+ const stable=v=>JSON.stringify(v,Object.keys(v||{}).sort()); // fixture comparison below uses full recursive equality
+ const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+ const same=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+ const {plan,commit}=Function('rOfficialSyncComputedProjectionEqual','rOfficialDuplicateReplayAttachmentSafe','r859RowResolutionEntries','r859NormalizeResolutionEntry','r774Boolean','R859_DUPLICATE_ROW_MAX',src.slice(start,end)+'\nreturn {plan:rOfficialRecoveryPlanRow,commit:rOfficialCommitSessionRecovery};')(
+  (a,b,pending)=>!pending&&same(a,b),(a,b)=>a.文號URL===b.文號URL,row=>row.__tasunDuplicateResolutionV1||[],e=>e,v=>v===true||v===1,128);
+ const journal=Array.from({length:460},(_,i)=>({key:'fixture-'+String(i).padStart(4,'0'),rowUid:'target',resolvedAt:i+1}));
+ const cloud={uid:'target',文號:'fixture',rev:1000,updatedAt:1000,deleted:false,主旨:'original',文號URL:'https://example.invalid/original',__tasunDuplicateResolutionV1:journal.slice(-128),展延歷程:[{展延紀錄UID:'ext',rev:1000,deleted:false}]};
+ const local={...structuredClone(cloud),rev:1996,updatedAt:1996},before=structuredClone(local),originalJournal=structuredClone(journal);
+ const recovery=plan(local,cloud,journal,false);
+ assert.ok(recovery);assert.equal(recovery.passes,3);assert.deepEqual(recovery.after,cloud);assert.deepEqual(local,before);
+ for(const edit of [r=>r.主旨='human',r=>r.文號URL='https://example.invalid/other',r=>r.項次=5,r=>r.展延歷程[0].rev++,r=>r.deleted=true,r=>r.uid='other',r=>r.rev++]){const changed=structuredClone(local);edit(changed);assert.equal(plan(changed,cloud,journal,false),null);}
+ assert.equal(plan(local,cloud,journal,true),null);
+ assert.equal(plan(local,cloud,journal.slice(-128),false),null);
+ const second={uid:'other',rev:99,主旨:'keep',deleted:false},raw=JSON.stringify([second,local]);
+ const db=new Map([['primary',raw],['journal',JSON.stringify(journal)]]),events=[];
+ const store={getItem:k=>db.has(k)?db.get(k):null,setItem:(k,v)=>{events.push(k);db.set(k,v);}};
+ const args={store,key:'primary',backupKey:'backup',raw,plans:[recovery],confirmed:true,stillCurrent:()=>true};
+ assert.equal(commit({...args,confirmed:false}),null);assert.equal(commit({...args,stillCurrent:()=>false}),null);
+ assert.equal(commit({...args,raw:'[]'}),null);
+ assert.equal(commit({...args,store:{...store,setItem:()=>{throw Error('quota');}}}),null);
+ assert.deepEqual(events,[]);
+ const next=commit(args);assert.deepEqual(next,[second,cloud]);assert.deepEqual(events,['backup','primary']);
+ assert.deepEqual(JSON.parse(db.get('backup')).originals,[before]);
+ assert.deepEqual(JSON.parse(db.get('journal')),originalJournal);
+ assert.equal(commit(args),null);
+ assert.match(src,/if\(rOfficialLocalRecoveryBusy\|\|rOfficialLocalRecoveryHold\)return Promise\.resolve\(false\)/);
+ assert.match(src,/rOfficialRecoveryReadCloud\(\)[\s\S]*?window\.confirm\([\s\S]*?rOfficialRecoveryReadCloud\(\)/);
+});
