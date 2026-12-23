@@ -4976,7 +4976,67 @@ async function rOfficialRecoveryReadCloud(){
  const response=await r774FetchJson("POST","/api/tasun/read",cloudPayloadR508({resourceKey:RESOURCE_KEY}),"r836-stable-v4-read","read",{officialAttachmentRead:true});
  const data=response.data;
  if(data?.ok!==true||data.resourceKey!==RESOURCE_KEY||!Array.isArray(data.rows))throw Error("RECOVERY_READ_UNCONFIRMED");
- return r865PureWorkerRows(data.rows,"official-local-recovery-read");
+ return data.rows; // Preserve raw UID evidence; never collapse distinct rows before recovery review.
+}
+// Review all current rows by UID, without using the sync projection as
+// stored authority. Only the uniquely identifiable historical scope may
+// proceed to the existing strict proof and explicit confirmation.
+function rOfficialRecoveryReviewScope(local,remote,ledger,owner){
+ const group=(list,key)=>{const map=new Map();for(const row of list){if(!row||typeof row!=="object"||Array.isArray(row))continue;const k=key(row);if(!k)continue;if(!map.has(k))map.set(k,[]);map.get(k).push(row);}return map;};
+ const uid=r=>typeof r.uid==="string"&&r.uid?r.uid:"",logical=r=>r865PureWorkerLogicalKey(r);
+ const lu=group(local,uid),ru=group(remote,uid),ll=group(local,logical),rl=group(remote,logical);
+ const stats={local:local.length,cloud:remote.length,matched:0,missing:0,ambiguous:0,invalid:0,deleted:0,bothNewer:0,timeOnly:0,revOnly:0,older:0,equalChanged:0,equal:0,attachment:0,content:0,pending:0};
+ const candidates=[],profiles=[];
+ for(const r of local){
+  if(!r||typeof r!=="object"||!uid(r)){stats.invalid++;continue;}
+  const matches=ru.get(r.uid)||[];
+  if(!matches.length){stats.missing++;continue;}
+  const c=matches[0];
+  if(matches.length!==1||lu.get(r.uid)?.length!==1||logical(r)!==logical(c)||ll.get(logical(r))?.length!==1||rl.get(logical(c))?.length!==1){stats.ambiguous++;continue;}
+  stats.matched++;
+  if(r774Boolean(r.deleted)||r774Boolean(c.deleted)){stats.deleted++;continue;}
+  if(![r.rev,r.updatedAt,c.rev,c.updatedAt].every(v=>Number.isSafeInteger(v)&&v>0)){stats.invalid++;continue;}
+  const td=r.updatedAt-c.updatedAt,rd=r.rev-c.rev;
+  const after={...r,rev:c.rev,updatedAt:c.updatedAt};
+  const protectedEqual=rOfficialDuplicateReplayAttachmentSafe(c,after)&&rOfficialDuplicateReplayAttachmentSafe(after,c);
+  const contentEqual=rOfficialSyncComputedProjectionEqual([after],[c],false);
+  const pending=rOfficialRecoveryAttachmentPending(owner,r.uid);
+  if(!protectedEqual)stats.attachment++;
+  if(!contentEqual)stats.content++;
+  if(pending)stats.pending++;
+  if(td>0&&rd>0)stats.bothNewer++;
+  else if(td>0)stats.timeOnly++;
+  else if(rd>0)stats.revOnly++;
+  else if(td<0||rd<0)stats.older++;
+  else if(rOfficialRecoveryStable(r)!==rOfficialRecoveryStable(c))stats.equalChanged++;
+  else stats.equal++;
+  if(td>0||rd>0){
+   const entries=ledger.filter(e=>e.rowUid===r.uid).length;
+   const item={row:r,cloud:c,entries,td,rd,pending,protectedEqual,contentEqual};
+   if(td>0&&rd>0)candidates.push(item);
+   profiles.push({entries,td,rd,pending,protectedEqual,contentEqual});
+  }
+ }
+ // The old evidence identified two newer rows with 1/+3ms and
+ // 460/+996ms. Do not treat arbitrary new candidates as authorized.
+ const a=candidates.filter(x=>x.entries===1&&x.td===3);
+ const b=candidates.filter(x=>x.entries===460&&x.td===996);
+ const scoped=a.length===1&&b.length===1?[a[0],b[0]]:[];
+ const plans=scoped.map(x=>rOfficialRecoveryPlanRow(x.row,x.cloud,ledger,x.pending)).filter(Boolean);
+ return {stats,profiles,scoped,plans,candidateCount:candidates.length,profileCount:profiles.length};
+}
+function rOfficialRecoveryScopeMessage(review){
+ const x=review.stats;
+ const lines=["本機安全復原：唯讀核對結果（未寫入）",
+  "本機／雲端原始筆數："+x.local+"／"+x.cloud+"；唯一UID配對："+x.matched,
+  "雙版本較新："+x.bothNewer+"；僅時間較新："+x.timeOnly+"；僅rev較新："+x.revOnly,
+  "版本較舊："+x.older+"；同版本內容差異："+x.equalChanged+"；完全相同："+x.equal,
+  "缺少UID對應："+x.missing+"；身分歧義："+x.ambiguous+"；無效："+x.invalid+"；刪除列："+x.deleted,
+  "附件差異："+x.attachment+"；其他內容或歷程差異："+x.content+"；附件待確認："+x.pending,
+  "原核准範圍唯一配對："+review.scoped.length+"／2；嚴格復原證明："+review.plans.length+" 筆"];
+ review.profiles.slice(0,8).forEach((p,i)=>lines.push("候選"+(i+1)+"：歷史"+p.entries+"筆，時間差"+p.td+"ms，rev差"+p.rd+"，附件"+(p.pending?"待確認":p.protectedEqual?"相符":"有差異")+"，內容"+(p.contentEqual?"相符":"有差異")));
+ if(review.profiles.length>8)lines.push("另有 "+(review.profiles.length-8)+" 筆候選未列出。");
+ return lines.join("\n");
 }
 function rOfficialShowLocalRecovery(){
  const b=document.getElementById("btnOfficialLocalRecovery");if(!b||!canWrite()||rOfficialLocalRecoveryHold)return;
@@ -4991,20 +5051,15 @@ async function rOfficialLocalRecoveryReview(){
   const actor=readSession(),raw=sessionStorage.getItem(LOCAL_KEY),local=JSON.parse(raw||"null"),ledger=r859ReadResolutionJournal(),journalStamp=rOfficialRecoveryStable(ledger);
   const current=()=>{const a=readSession();return !!actor?.user&&a?.user===actor.user&&a?.role===actor.role&&canWrite()&&window.__TASUN_R709_ACTION_ALLOWED__?.("btnEditDetail")===true&&!window.__TASUN_AUTH_BLOCKED__&&!unsaved&&!r706StageDirty&&!r1092ReadLocalMutation()&&!r862SyncCurrentlyPending()&&!r710AuthoritySyncPromise&&!document.querySelector(".modal.show,.modal.open,dialog[open]")&&rOfficialRecoveryNoAlternateStorage()&&sessionStorage.getItem(LOCAL_KEY)===raw&&rOfficialRecoveryStable(rows)===rOfficialRecoveryStable(local)&&rOfficialRecoveryStable(r859ReadResolutionJournal())===journalStamp;};
   if(!Array.isArray(local)||!current()){toast("本機狀態或其他資料副本尚待確認，未復原任何資料。");return;}
-  const remote=await rOfficialRecoveryReadCloud(),byUid=new Map(remote.map(r=>[r.uid,r]));
-  if(byUid.size!==remote.length||!current())return;
-  const candidates=local.filter(r=>{const c=byUid.get(r.uid);return c&&!r774Boolean(r.deleted)&&!r774Boolean(c.deleted)&&r.rev>c.rev&&r.updatedAt>c.updatedAt;});
-  // Scope to the two diagnosed newer rows. Any other shape is not this repair.
-  if(candidates.length!==2){toast("異常資料範圍已變更，未執行復原。");return;}
-  const counts=candidates.map(r=>ledger.filter(e=>e.rowUid===r.uid).length).sort((a,b)=>a-b);
-  if(counts[0]!==1||counts[1]!==460){toast("歷史紀錄不符合此次復原範圍，保留原資料。");return;}
-  const plans=candidates.map(r=>rOfficialRecoveryPlanRow(r,byUid.get(r.uid),ledger,rOfficialRecoveryAttachmentPending(actor.user,r.uid))).filter(Boolean);
-  if(!plans.length){toast("尚有實際內容、附件或版本差異，無可安全復原的資料。");return;}
+  const remote=await rOfficialRecoveryReadCloud();
+  if(!current())return;
+  const review=rOfficialRecoveryReviewScope(local,remote,ledger,actor.user),plans=review.plans;
+  if(!plans.length){window.alert(rOfficialRecoveryScopeMessage(review));return;}
   if(!await rOfficialRecoveryNoIdbTargets(plans.map(p=>p.before))||!current()){toast("其他本機資料副本尚待確認，未執行復原。");return;}
   const summary=plans.map(p=>String(p.before["文號"]||"未顯示文號")+"：僅復原版本資訊").join("\n");
-  if(!window.confirm("本次僅復原已證明的本機版本資訊，保留原始完整副本與全部內容。\n"+summary+"\n其餘 "+(2-plans.length)+" 筆保留原狀。確認／取消；不會寫入雲端。"))return;
-  const fresh=await rOfficialRecoveryReadCloud(),again=new Map(fresh.map(r=>[r.uid,r]));
-  if(again.size!==fresh.length||plans.some(p=>rOfficialRecoveryStable(again.get(p.before.uid))!==rOfficialRecoveryStable(p.cloud)||rOfficialRecoveryAttachmentPending(actor.user,p.before.uid))||!await rOfficialRecoveryNoIdbTargets(plans.map(p=>p.before))||!current()){toast("資料已變更，取消復原。");return;}
+  if(!window.confirm("本次僅復原原核准範圍內、已證明的本機版本資訊，保留原始完整副本與全部內容。\n"+summary+"\n其餘 "+(review.profileCount-plans.length)+" 筆候選保留原狀。確認／取消；不會寫入雲端。"))return;
+  const fresh=await rOfficialRecoveryReadCloud(),recheck=rOfficialRecoveryReviewScope(local,fresh,ledger,actor.user);
+  if(rOfficialRecoveryStable(recheck.scoped)!==rOfficialRecoveryStable(review.scoped)||rOfficialRecoveryStable(recheck.plans)!==rOfficialRecoveryStable(plans)||!await rOfficialRecoveryNoIdbTargets(plans.map(p=>p.before))||!current()){toast("資料已變更，取消復原。");return;}
   const backupKey="tasun:official-documents:local-recovery-backup:v1:"+encodeURIComponent(actor.user)+":"+Date.now();
   // Hold automatic sync for the rest of this page session. No recovery merge.
   rOfficialLocalRecoveryHold=true;
