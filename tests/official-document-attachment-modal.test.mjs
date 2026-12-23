@@ -515,3 +515,42 @@ test('computed date projection and proven current document link do not create a 
  assert.match(src,/rOfficialSyncComputedProjectionEqual\(localPreview,remoteFirst,/);
  assert.match(src,/rOfficialSyncComputedProjectionEqual\(rows,remoteFirst,/);
 });
+
+
+test('R859 automatic replay on a protected attachment is deferred atomically, not written or acknowledged',async()=>{
+ const src=read('汐東收發文明細表.html');
+ const worker=read('tasun-api/official-document-attachment-merge-candidate.mjs');
+ const start=src.indexOf('function rOfficialDuplicateReplayAttachmentSafe('),end=src.indexOf('\nlet rOfficialDuplicateReplayBlockedRun=',start);
+ assert.ok(start>=0&&end>start);
+ const helpers=src.slice(start,end);
+ const workerRule=worker.slice(worker.indexOf('const historyKeys='),worker.indexOf('// Separate write candidate'));
+ assert.ok(helpers.includes(workerRule.replace('export function assertOfficialOrdinaryAttachmentUnchanged','function assertOfficialOrdinaryAttachmentUnchanged')));
+ const {assertOfficialOrdinaryAttachmentUnchanged:serverGuard}=await import('../tasun-api/official-document-attachment-merge-candidate.mjs');
+ const {safe,replay}=Function(helpers+'\nreturn {safe:rOfficialDuplicateReplayAttachmentSafe,replay:rOfficialTryDuplicateReplay};')();
+ const base={uid:'r859-fixture',rev:100,updatedAt:100,deleted:false,文號:'A',主旨:'fixture',展延歷程:[{展延紀錄UID:'ext',統包實際再送文號:'B',統包實際再送文號__url:'https://example.invalid/attachment',deleted:false,rev:100,updatedAt:100}]};
+ const original=structuredClone(base),entry={key:'synthetic-journal',locator:{kind:'extension'}};
+ const clear=(row,e)=>{row.展延歷程[0].統包實際再送文號='';row.展延歷程[0].統包實際再送文號__url='';row.rev=200;row.updatedAt=200;row.__tasunDuplicateResolutionV1=[e];return true;};
+ const changed=structuredClone(base);clear(changed,entry);
+ assert.throws(()=>serverGuard(base,changed),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+ assert.equal(replay(base,entry,clear),'deferred');
+ assert.deepEqual(base,original);
+ for(const mutate of [
+  r=>{r.展延歷程[0].統包實際再送文號='C';},
+  r=>{r.展延歷程[0].統包實際再送文號__url='https://example.invalid/other';},
+  r=>{r.文號URL='https://example.invalid/new';},
+  r=>{r.展延歷程[0].deleted=true;},
+  r=>{r.主旨='ordinary change';}
+ ]){
+  const next=structuredClone(original);mutate(next);
+  let accepted=true;try{serverGuard(original,next);}catch{accepted=false;}
+  assert.equal(safe(original,next),accepted);
+ }
+ const unlinked=structuredClone(original);delete unlinked.展延歷程[0].統包實際再送文號__url;
+ assert.equal(replay(unlinked,entry,clear),'changed');
+ assert.equal(unlinked.rev,200);
+ assert.equal(replay(base,entry,()=>false),'unchanged');
+ assert.match(src,/rOfficialTryDuplicateReplay\(row,entry,r859ApplyResolutionEntryToRow\)/);
+ assert.match(src,/rOfficialAssertNoDeferredReplay\(\);[\s\S]*?persistRowsToLocal\(canonical/);
+ assert.match(src,/rOfficialAssertNoDeferredReplay\(\);await cloudMerge/);
+ assert.match(src,/R859_ATTACHMENT_REPLAY_DEFERRED/);
+});
