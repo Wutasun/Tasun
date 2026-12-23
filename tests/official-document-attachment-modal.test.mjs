@@ -657,3 +657,23 @@ test('prepared detail delta survives plan, cloud merge, resource merge and envel
  const second={uid:'second',文號:'fixture-C',項次:'22',rev:1000,updatedAt:1000,deleted:false,主旨:'other'};
  assert.throws(()=>factory.plan([projected,{...second,主旨:'changed'}],[raw,second],'fixture'),/DELTA_SCOPE_UNCONFIRMED/);
 });
+
+
+test('detail full and startup dedupe preserve assigned item numbers, tombstones and independent display sequence',()=>{
+ const src=read('汐東收發文明細表.html'),cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);assert.ok(i>=0&&j>i,a);return src.slice(i,j);};
+ const {dedupe,finish,display}=Function('ensureRow','r858MigrateLegacyClearedPrimaryDocNo','logicalKey','r772ChooseIncoming','r773CompareRowsDeterministic',[
+  cut('function dedupe(','\nconst R680_SENT_SUMMARY_CACHE_KEY'),
+  cut('function r711FinishDedupeMap(','\nasync function r711NormalizeRowsBudgeted'),
+  cut('function r1046DetailMotherRowSeq(','\nfunction r710AppendRenderedRow'),
+  'return {dedupe,finish:r711FinishDedupeMap,display:r1046DetailMotherRowSeq};'
+ ].join('\n'))(r=>structuredClone(r),r=>r,r=>r.uid,(old,r)=>!old||r.rev>old.rev,(a,b)=>b.rev-a.rev);
+ const old={uid:'a',項次:'17',rev:1,deleted:false},current={...old,rev:4},other={uid:'b',項次:'22',rev:3,deleted:false},tombstone={uid:'c',項次:'9',rev:2,deleted:true},blank={uid:'d',項次:'',rev:1,deleted:false};
+ const source=[old,current,other,tombstone,blank],before=structuredClone(source);
+ assert.deepEqual(dedupe(source,true),[current,other,tombstone,blank]);
+ assert.deepEqual(finish(new Map([['a',current],['b',other],['c',tombstone],['d',blank]])),[current,other,tombstone,blank]);
+ assert.deepEqual(source,before);
+ assert.deepEqual(dedupe([other],true),[other]);
+ assert.equal(display(other,0),'1');
+ assert.equal(display(other,5),'6');
+ assert.equal(other.項次,'22');
+});
