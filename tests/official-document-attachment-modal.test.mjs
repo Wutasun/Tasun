@@ -677,3 +677,34 @@ test('detail full and startup dedupe preserve assigned item numbers, tombstones 
  assert.equal(display(other,5),'6');
  assert.equal(other.項次,'22');
 });
+
+
+test('both official document pages confirm newly allocated numbers from a fresh unique UID readback',()=>{
+ for(const path of ['汐東收發文明細表.html','汐東收發文登錄表.html']){
+  const src=read(path),start=src.indexOf('let rOfficialItemCapability=false;'),end=src.indexOf('async function cloudRead(',start);
+  assert.ok(start>=0&&end>start);
+  const {uids,assertAssignment}=Function(src.slice(start,end)+'\nreturn {uids:rOfficialNewItemUids,assertAssignment:rOfficialAssertItemAssignments};')();
+  const existing={uid:'old',項次:'3',deleted:false},tombstone={uid:'history',項次:'4',deleted:true},fresh={uid:'new',項次:'',deleted:false};
+  assert.deepEqual(uids([existing,fresh],[existing,tombstone]),['new']);
+  assert.doesNotThrow(()=>assertAssignment([],null,false,'after'));
+  assert.throws(()=>assertAssignment(['new'],null,false,'before'),/OFFICIAL_ITEM_ASSIGNMENT_UNCONFIRMED/);
+  assert.doesNotThrow(()=>assertAssignment(['new'],null,true,'before'));
+  const valid={...fresh,項次:'5'},remote=[existing,tombstone,valid],before=structuredClone(remote);
+  assert.doesNotThrow(()=>assertAssignment(['new'],remote,true,'after'));
+  assert.deepEqual(remote,before);
+  for(const bad of [[],[fresh],[{...valid,項次:'0'}],[{...valid,項次:'3'},existing],[{...valid,項次:'4'},tombstone],[valid,valid],[{...valid,deleted:true}],[{...valid,uid:'other'}]])
+   assert.throws(()=>assertAssignment(['new'],bad,true,'after'),/OFFICIAL_ITEM_ASSIGNMENT_UNCONFIRMED/);
+  assert.throws(()=>assertAssignment(['new'],remote,false,'after'),/OFFICIAL_ITEM_ASSIGNMENT_UNCONFIRMED/);
+  assert.match(src,/rOfficialItemCapability=out\.data\?\.officialDocumentItemNumbers===true/);
+  assert.match(src,/rOfficialAssertItemAssignments\(newItemUids,null,rOfficialItemCapability,"before"\)[\s\S]*?await cloudMerge/);
+  assert.match(src,/rOfficialAssertItemAssignments\(newItemUids,[^;]+rOfficialItemCapability,"after"\)/);
+  assert.match(src,/data\["項次"\]="";const row=\{\.\.\.data,uid:uuid\(\)/);
+ }
+ const src=read('汐東收發文登錄表.html'),a=src.indexOf('function dedupe('),b=src.indexOf('\nfunction parseCloudRows',a);
+ assert.ok(a>=0&&b>a);
+ const dedupe=Function('r858MigrateLegacyClearedPrimaryDocNo','ensureRow','logicalKey','r858TimeMs','norm',src.slice(a,b)+'\nreturn dedupe;')(r=>r,r=>structuredClone(r),r=>r.uid,v=>Number(v||0),v=>String(v??''));
+ const records=[{uid:'a',項次:'17',rev:3,updatedAt:3,deleted:false},{uid:'b',項次:'22',rev:2,updatedAt:2,deleted:false},{uid:'c',項次:'9',rev:1,updatedAt:1,deleted:true}];
+ assert.deepEqual(dedupe(records),records);
+ assert.match(src,/active\.forEach\(\(row,index\)=>\{const renderRow=\{\.\.\.row,"項次":String\(index\+1\)\}/);
+ assert.doesNotMatch(src,/active\.forEach\(\(row,index\)=>\{row\["項次"\]=/);
+});
