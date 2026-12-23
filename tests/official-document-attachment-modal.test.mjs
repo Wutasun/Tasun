@@ -616,3 +616,44 @@ test('local recovery proves only retained-history metadata churn, preserves edit
  assert.match(src,/if\(rOfficialLocalRecoveryBusy\|\|rOfficialLocalRecoveryHold\)return Promise\.resolve\(false\)/);
  assert.match(src,/rOfficialRecoveryReadCloud\(\)[\s\S]*?window\.confirm\([\s\S]*?rOfficialRecoveryReadCloud\(\)/);
 });
+
+
+test('prepared detail delta survives plan, cloud merge, resource merge and envelope without reprojecting or renumbering',async()=>{
+ const src=read('汐東收發文明細表.html');
+ const cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);assert.ok(i>=0&&j>i,a);return src.slice(i,j);};
+ const factory=Function([
+  'const RESOURCE_KEY="official-documents",PAGE_KEY="fixture",PAGE_FILE="fixture.html",DB_NAME="fixture",TABLE_ID="fixture";',
+  'const window={},unsaved=false,rOfficialLocalRecoveryBusy=false,rOfficialLocalRecoveryHold=false,R868_DETAIL_MERGE_CHUNK_ROWS=64;let r774LastReadMeta=null;const sent=[];',
+  'const normalizeText=v=>String(v??""),logicalKey=r=>"doc::"+r.文號,r865PureWorkerLogicalKey=logicalKey,r865PureWorkerRows=r=>r,r774Boolean=Boolean,r865ComparableBusinessSignature=r=>JSON.stringify(r),r835MetadataEquivalent=(a,b)=>a.uid===b.uid&&a.rev===b.rev&&a.updatedAt===b.updatedAt;',
+  'const r1092ReadLocalMutation=()=>null,r792RecordSyncDiagnostic=()=>{},r774ClearDeviceCloudEndpointOverrides=()=>{},rOfficialAssertNoDeferredReplay=()=>{},r792OrderProtocolIds=r=>r,r792ProtocolByIds=(a,b)=>a.filter(x=>b.includes(x.id)),r868DetailMergeChunks=r=>r.length?[r]:[],r868DetailUtf8Bytes=v=>JSON.stringify(v).length,r792AssertRun=()=>{},r774BridgeBody=x=>x,getApiBase=()=>"fixture",r774ActiveCount=r=>r.length;',
+  'const r792PrepareSyncRows=()=>{throw Error("delta was reprojected")},r792FetchRawSpec=async(spec,mode)=>{sent.push({spec,mode});return {data:{ok:true},rows:[],status:200,attempt:"fixture",variant:"fixture"};};',
+  'const r701CurrentProcessingDocSource=(r,h)=>({record:h[0],field:"統包申請文號",value:h[0].統包申請文號,url:h[0].統包申請文號URL});',
+  cut('function rOfficialSyncComputedProjectionEqual(','\n// R1258 local-only recovery'),
+  cut('function rOfficialDuplicateReplayAttachmentSafe(','\nfunction rOfficialTryDuplicateReplay'),
+  cut('const rOfficialPreparedDeltaRows=new WeakSet();','\nfunction r836SemanticDatasetDigest'),
+  cut('function r792ProtocolSpecs(','\nfunction r792ProtocolByIds'),
+  cut('async function r774MergeResource(','\nconst r772ReadResource='),
+  cut('async function cloudMerge(','\n\nconst R774_SYNC_RECEIPT_KEY'),
+  'return {plan:r837BuildMergePlan,merge:cloudMerge,exact:rOfficialExactDeltaRows,classify:rOfficialClassifyTransportPair,sent};'
+ ].join('\n'))();
+ const raw={uid:'target',文號:'fixture-A',項次:'17',rev:1000,updatedAt:1000,deleted:false,主旨:'original',現行處理文號:'fixture-B',展延歷程:[{展延紀錄UID:'ext',統包申請文號:'fixture-B',統包申請文號URL:'https://example.invalid/fixture.pdf',rev:1000,updatedAt:1000,deleted:false}]};
+ const projected=structuredClone(raw);
+ for(const k of ['現行處理文號__url','現行處理文號_url','現行處理文號URL'])projected[k]=raw.展延歷程[0].統包申請文號URL;
+ assert.equal(factory.classify(projected,raw,false),'projection');
+ const view=factory.plan([projected],[raw],'fixture');assert.equal(view.rows.length,0);assert.equal(view.reasons.projection,1);assert.equal(factory.sent.length,0);
+ const edit={...structuredClone(raw),主旨:'valid edit',rev:1001,updatedAt:1001},before=structuredClone(edit);
+ assert.equal(factory.classify(edit,raw,true),'business');
+ const plan=factory.plan([edit],[raw],'fixture');assert.equal(plan.rows.length,1);
+ await factory.merge(plan.rows,['stable-v4'],{});
+ assert.equal(factory.sent.length,1);assert.equal(factory.sent[0].mode,'merge');
+ assert.deepEqual(factory.sent[0].spec.body.payload.db,[before]);
+ assert.equal(factory.sent[0].spec.body.payload.db[0].項次,'17');
+ assert.deepEqual(edit,before);
+ const wrong=structuredClone(edit);wrong.展延歷程[0].統包申請文號URL='https://example.invalid/changed.pdf';
+ assert.equal(factory.classify(wrong,raw,true),'attachment');
+ assert.throws(()=>factory.plan([wrong],[raw],'fixture'),/OFFICIAL_ATTACHMENT_BASE_REQUIRED/);
+ assert.throws(()=>factory.plan([edit,edit],[raw],'fixture'),/AMBIGUOUS/);
+ assert.equal(factory.sent.length,1);
+ const second={uid:'second',文號:'fixture-C',項次:'22',rev:1000,updatedAt:1000,deleted:false,主旨:'other'};
+ assert.throws(()=>factory.plan([projected,{...second,主旨:'changed'}],[raw,second],'fixture'),/DELTA_SCOPE_UNCONFIRMED/);
+});
