@@ -478,7 +478,7 @@ test('accepted cloud authority with display-only alias projection uses the raw s
  }
  assert.equal(raw[0].derived,'yesterday');assert.equal(Object.hasOwn(raw[0],'文號URL'),false);
  assert.match(src,/cloudReadOnlyCandidate=rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,localPreview,remoteFirst,/);
- assert.match(src,/const rawReadOnly=cloudReadOnlyCandidate&&rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,rows,remoteFirst,/);
+ assert.match(src,/const rawReadOnly=\(cloudReadOnlyCandidate&&rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,rows,remoteFirst,/);
  assert.match(src,/cloudCoversLocal\?JSON\.parse\(JSON\.stringify\(expected\)\):expected/);
  assert.match(src,/testGenerated\|\|rawReadOnly\?r877VerifyPureWorkerSnapshot\(expected,remoteFirst\)/);
 });
