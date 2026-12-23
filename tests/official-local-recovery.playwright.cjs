@@ -14,7 +14,8 @@ const helpers=[
  cut('function rOfficialDuplicateReplayAttachmentSafe(','\nfunction rOfficialTryDuplicateReplay'),
  cut('function r859ResolutionIndex(','\nfunction r859ResolutionEntryFromOccurrence'),
  cut('function r859ReadResolutionJournal(','\nfunction r859WriteResolutionJournal'),
- cut('function r859RowResolutionEntries(','\nfunction r859CollectResolutionEntries')
+ cut('function r859RowResolutionEntries(','\nfunction r859CollectResolutionEntries'),
+ cut('function r635ActionAllowed(','\nfunction preserveR636CommandNodesBeforeR635Render')
 ].join('\n');
 const button=src.match(/<button\b[^>]*id="btnOfficialLocalRecovery"[^>]*>[\s\S]*?<\/button>/)?.[0];
 assert.ok(button);
@@ -28,7 +29,10 @@ const ledger=[...entries].reverse().concat([makeEntry(0,'other')]);
 const cloud=[{uid:'target',文號:'fixture-A',rev:1000,updatedAt:1000,deleted:false,主旨:'fixture original',文號URL:'https://example.invalid/attachment',__tasunDuplicateResolutionV1:entries.slice(-128),展延歷程:[{展延紀錄UID:'ext',rev:1000,deleted:false}]},{uid:'other',文號:'fixture-B',rev:1000,updatedAt:1000,deleted:false,主旨:'keep this row',__tasunDuplicateResolutionV1:[ledger.at(-1)]}];
 const local=structuredClone(cloud);local[0].rev=local[0].updatedAt=1996;local[1].rev=local[1].updatedAt=1003;
 const bootstrap=String.raw`const LOCAL_KEY="tasun_official_documents_rows_v1",LOCAL_MIRROR_KEYS=[LOCAL_KEY,"fixture-mirror"],DB_NAME="fixture-recovery-db",R891_IDB_STORE="rows",RESOURCE_KEY="official-documents",R859_DUPLICATE_ROW_MAX=128,R859_DUPLICATE_JOURNAL_MAX=1024,R859_DUPLICATE_RESOLUTION_FIELD="__tasunDuplicateResolutionV1",R859_DUPLICATE_JOURNAL_KEY="tasun_duplicate_resolution_journal_v1";
-let rows=[],unsaved=false,r706StageDirty=false,r710AuthoritySyncPromise=null,actor={user:"fixture-user",role:"write"},mutation=null,roundTrip=null;
+let rows=[],unsaved=false,r706StageDirty=false,r710AuthoritySyncPromise=null,actor={user:"fixture-user",role:"write"},mutation=null,roundTrip=null,editGrant=true;
+const $=s=>document.querySelector(s),normalizeText=v=>String(v??"").trim(),r635CanAddDocument=()=>false,closeR635Dropdowns=()=>{},ensureR635DropdownOutsideListener=()=>{};
+function makeR635DropdownButton(id,label){const b=document.createElement("button");b.id=id;b.textContent=label;b.onclick=()=>{const panel=document.getElementById("r635FunctionMenuPanel");panel.hidden=!panel.hidden;};return b;}
+window.__TASUN_R709_ACTION_ALLOWED__=id=>id==="btnEditDetail"&&editGrant&&["admin","write"].includes(actor.role);
 const notices=[],writes=[];
 const r706Text=v=>v===undefined||v===null?"":String(v).trim(),r777DocKey=v=>r706Text(v).toLowerCase(),r774Boolean=v=>v===true||v===1||v==="1"||v==="true";
 const canWrite=()=>["admin","write"].includes(actor.role),readSession=()=>({...actor}),r1092ReadLocalMutation=()=>mutation,r862SyncCurrentlyPending=()=>false;
@@ -46,7 +50,7 @@ async function run(browser,mode,viewport){
   if(mode==='nested-edit')baseline[0].展延歷程[0].rev++;
   await context.route('**/*',async route=>{
    const req=route.request(),u=new URL(req.url());
-   if(u.origin===origin&&u.pathname==='/'&&req.method()==='GET')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8">'+button});
+   if(u.origin===origin&&u.pathname==='/'&&req.method()==='GET')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><style>.r635LegacyActionButtons{display:none}</style><section id="detailSection"><div class="toolbar"><div class="right">'+button+'</div></div></section>'});
    if(u.origin===origin&&u.pathname==='/api/tasun/read'&&req.method()==='POST'&&req.postDataJSON().resourceKey==='official-documents'){
     reads++;const snapshot=structuredClone(cloud);if(mode==='changed-cloud'&&reads===2)snapshot[0].rev++;
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,resourceKey:'official-documents',rows:snapshot})});
@@ -66,6 +70,8 @@ async function run(browser,mode,viewport){
    if(mode==='mirror')localStorage.setItem('fixture-mirror','[]');
    if(mode==='mutation')mutation={uid:'target'};
    if(mode==='read-role')actor.role='read';
+   if(mode==='denied-edit')editGrant=false;
+   if(mode==='auth-blocked')window.__TASUN_AUTH_BLOCKED__=true;
    if(mode==='idb-conflict')await new Promise((resolve,reject)=>{
     const req=indexedDB.open(DB_NAME,1);
     req.onupgradeneeded=()=>req.result.createObjectStore(R891_IDB_STORE,{keyPath:'uid'});
@@ -78,10 +84,14 @@ async function run(browser,mode,viewport){
     if(this===sessionStorage)writes.push(k.startsWith('tasun:official-documents:local-recovery-backup:')?'backup':k===LOCAL_KEY?'primary':'other');
     return set.call(this,k,v);
    };
-   rOfficialShowLocalRecovery();
+   setupR635FunctionMenu();
+   document.getElementById('r635FunctionMenuPanel').hidden=true;
+   if(mode!=='no-conflict')rOfficialShowLocalRecovery();
   },{baseline,ledger,mode,attachmentKey});
-  const btn=page.locator('#btnOfficialLocalRecovery');
-  if(mode==='read-role'){
+  const btn=page.locator('#r635FunctionRecovery');
+  await page.locator('#btnEditFunctionMenuR635').click();
+  assert.equal(await page.locator('#btnOfficialLocalRecovery').isVisible(),false,'legacy toolbar remains hidden');
+  if(['read-role','denied-edit','auth-blocked','no-conflict'].includes(mode)){
    assert.equal(await btn.isVisible(),false);
    await page.evaluate(()=>rOfficialLocalRecoveryReview());
   }else{
@@ -104,6 +114,7 @@ async function run(browser,mode,viewport){
    assert.equal(result.hold,true);
    assert.equal(result.roundTrip.verified,false);
    assert.equal(reads,2);assert.deepEqual(dialogs,['confirm']);
+   await page.waitForFunction(()=>document.getElementById('r635FunctionRecovery').textContent==='下載復原備份');
    const [download]=await Promise.all([page.waitForEvent('download'),btn.click()]);
    assert.deepEqual(JSON.parse(fs.readFileSync(await download.path(),'utf8')),result.backups[0]);
   }else{
@@ -111,7 +122,7 @@ async function run(browser,mode,viewport){
    assert.deepEqual(result.writes,[]);
    assert.deepEqual(result.backups,[]);
    if(mode==='pending-attachment')assert.deepEqual(JSON.parse(result.attachment),{owner:'fixture-user',base:{target:{rowUid:'target'}}});
-   const expected={cancel:[1,1], 'changed-cloud':[2,1], 'human-edit':[1,0], 'attachment-edit':[1,0], 'nested-edit':[1,0], 'pending-attachment':[1,0],mirror:[0,0],mutation:[0,0],'read-role':[0,0],'idb-conflict':[1,0],quota:[2,1]}[mode];
+   const expected={cancel:[1,1], 'changed-cloud':[2,1], 'human-edit':[1,0], 'attachment-edit':[1,0], 'nested-edit':[1,0], 'pending-attachment':[1,0],mirror:[0,0],mutation:[0,0],'read-role':[0,0],'denied-edit':[0,0],'auth-blocked':[0,0],'no-conflict':[0,0],'idb-conflict':[1,0],quota:[2,1]}[mode];
    assert.deepEqual([reads,confirmations],expected);
   }
   console.log('PASS isolated Chromium recovery '+mode+' '+viewport.width+'x'+viewport.height+'; mock reads='+reads+'; primary writes='+result.writes.filter(x=>x==='primary').length+'; external requests=0');
@@ -120,7 +131,7 @@ async function run(browser,mode,viewport){
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try{
-  for(const mode of ['success','cancel','changed-cloud','human-edit','attachment-edit','nested-edit','pending-attachment','mirror','mutation','read-role','idb-conflict','quota'])await run(browser,mode,{width:1280,height:800});
+  for(const mode of ['success','cancel','changed-cloud','human-edit','attachment-edit','nested-edit','pending-attachment','mirror','mutation','read-role','denied-edit','auth-blocked','no-conflict','idb-conflict','quota'])await run(browser,mode,{width:1280,height:800});
   await run(browser,'success',{width:390,height:844});
  }finally{await browser.close();}
 })().catch(error=>{console.error('Isolated recovery Chromium fixture failed:',error.message);process.exitCode=1;});
