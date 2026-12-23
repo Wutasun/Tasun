@@ -482,3 +482,36 @@ test('accepted cloud authority with display-only alias projection uses the raw s
  assert.match(src,/cloudCoversLocal\?JSON\.parse\(JSON\.stringify\(expected\)\):expected/);
  assert.match(src,/testGenerated\|\|rawReadOnly\?r877VerifyPureWorkerSnapshot\(expected,remoteFirst\)/);
 });
+
+
+test('computed date projection and proven current document link do not create a write; exact business fields remain protected',()=>{
+ const src=read('汐東收發文明細表.html'),start=src.indexOf('function rOfficialSyncComputedProjectionEqual('),end=src.indexOf('\nfunction r837PersistCanonicalLocalGeneration',start);
+ assert.ok(start>=0&&end>start);
+ const compare=Function('r701CurrentProcessingDocSource',src.slice(start,end)+'\nreturn rOfficialSyncComputedProjectionEqual;')((row,list)=>{
+  const record=list[0];return {record,field:'統包申請文號',value:record?.統包申請文號,url:record?.統包申請文號__url};
+ });
+ const raw=Array.from({length:32},(_,i)=>({uid:'row-'+i,rev:1,updatedAt:2,deleted:false,項次:i+1,文號:'fixture-'+i,主旨:'test',
+  '距今日天數\n(監造)':'剩2天','現行處理文號':'request-'+i,現行處理文號__url:'https://example.invalid/old',現行處理文號_url:'https://example.invalid/old',現行處理文號URL:'https://example.invalid/old',
+  文件處理歷程:[{階段UID:'stage-'+i,統包需回覆距今天數:'剩2天',監造回覆明細清單:[{回覆明細UID:'reply-'+i,統包需回覆距今天數:'剩2天'}]}],
+  展延歷程:[{展延紀錄UID:'extension-'+i,統包申請文號:'request-'+i,統包申請文號__url:'https://example.invalid/source',是否逾期:'否',監造審查天數:'2'}]}));
+ const local=structuredClone(raw);
+ for(let i=0;i<16;i++){local[i]['距今日天數\n(監造)']='剩1天';local[i].文件處理歷程[0].統包需回覆距今天數='剩1天';local[i].文件處理歷程[0].監造回覆明細清單[0].統包需回覆距今天數='剩1天';local[i].展延歷程[0].監造審查天數='3';}
+ for(const k of ['現行處理文號__url','現行處理文號_url','現行處理文號URL'])local[0][k]='https://example.invalid/source';
+ assert.equal(compare(local,raw,false),true);
+ assert.equal(compare(local,raw,true),false);
+ for(const edit of [
+  x=>x.項次=99,x=>x.rev++,x=>x.updatedAt++,x=>x.deleted=true,x=>x.主旨='edit',x=>x.文號__url='another',
+  x=>x.現行處理文號URL='unverified',x=>x.現行處理文號__manual_url='manual',x=>x.展延歷程[0].統包申請文號__url='another',
+  x=>x.文件處理歷程[0].rev=9,x=>x.文件處理歷程[0].統包需回覆期限='2026-12-31',
+  x=>x.other={統包需回覆距今天數:'not a known field'}
+ ]){const changed=structuredClone(local);edit(changed[0]);assert.equal(compare(changed,raw,false),false);}
+ assert.equal(compare(local.slice(1),raw,false),false);
+ assert.equal(compare([...local,local[0]],raw,false),false);
+ const ambiguous=structuredClone(raw);ambiguous[0].展延歷程[0].統包申請文號URL='another';
+ assert.equal(compare(local,ambiguous,false),false);
+ assert.equal(raw[0].現行處理文號URL,'https://example.invalid/old');
+ assert.equal(raw[0]['距今日天數\n(監造)'],'剩2天');
+ assert.match(src,/projectionOnly=\(rOfficialSyncSameProjection/);
+ assert.match(src,/rOfficialSyncComputedProjectionEqual\(localPreview,remoteFirst,/);
+ assert.match(src,/rOfficialSyncComputedProjectionEqual\(rows,remoteFirst,/);
+});
