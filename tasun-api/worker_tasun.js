@@ -325,7 +325,7 @@ export default {
 
         const rows = dedupeHydratedRows((rs.results || []).map(hydrateRow));
         const nextItemNumber = resourceKey === MATERIAL_RESOURCE_KEY ? await materialNextItemNumber(env, rows) : undefined;
-        return json({ ok: true, resourceKey, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1', materialItemReuseEnabled: true } : {}), ...(resourceKey === INSPECTION_RESOURCE_KEY ? { inspectionAttachmentEnabled: env.TASUN_INSPECTION_ATTACHMENT_ENABLED === '1', inspectionAttachmentWriteHold: env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD === '1' } : {}), ...(resourceKey === OFFICIAL_DOCUMENT_RESOURCE_KEY ? { officialDocumentAttachmentEnabled: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1', officialDocumentAttachmentWriteHold: env.TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD === '1', officialDocumentAttachmentProtected: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1' || env.TASUN_OFFICIAL_ATTACHMENT_PROTECT === '1' } : {}) }, 200, cors);
+        return json({ ok: true, resourceKey, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1', materialItemReuseEnabled: true } : {}), ...(resourceKey === INSPECTION_RESOURCE_KEY ? { inspectionAttachmentEnabled: env.TASUN_INSPECTION_ATTACHMENT_ENABLED === '1', inspectionAttachmentWriteHold: env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD === '1' } : {}), ...(resourceKey === OFFICIAL_DOCUMENT_RESOURCE_KEY ? { officialDocumentItemNumbers: env.TASUN_OFFICIAL_ITEM_NUMBERS === '1', officialDocumentAttachmentEnabled: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1', officialDocumentAttachmentWriteHold: env.TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD === '1', officialDocumentAttachmentProtected: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1' || env.TASUN_OFFICIAL_ATTACHMENT_PROTECT === '1' } : {}) }, 200, cors);
       }
 
       if (path === '/api/tasun/merge') {
@@ -352,7 +352,8 @@ export default {
         const attachmentGuard = resourceKey === MATERIAL_RESOURCE_KEY ? {} : null;
         const attachmentEnabled = env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1';
         const inspectionGuard=resourceKey===INSPECTION_RESOURCE_KEY&&env.TASUN_INSPECTION_ATTACHMENT_ENABLED==='1'?{}:null;
-        const officialGuard=resourceKey===OFFICIAL_DOCUMENT_RESOURCE_KEY&&(env.TASUN_OFFICIAL_ATTACHMENT_ENABLED==='1'||env.TASUN_OFFICIAL_ATTACHMENT_PROTECT==='1');
+        const officialItemNumbers=resourceKey===OFFICIAL_DOCUMENT_RESOURCE_KEY&&env.TASUN_OFFICIAL_ITEM_NUMBERS==='1';
+        const officialGuard=resourceKey===OFFICIAL_DOCUMENT_RESOURCE_KEY&&(env.TASUN_OFFICIAL_ATTACHMENT_ENABLED==='1'||env.TASUN_OFFICIAL_ATTACHMENT_PROTECT==='1'||officialItemNumbers);
         const guardedRows = [];
         if (attachmentGuard) {
           const { createMaterialAttachmentBindings, createMaterialAttachmentAuthority } = await import('./material-attachment-bindings-candidate.mjs');
@@ -502,7 +503,7 @@ export default {
           const f=fresh?.me;
           if(!fresh.ok||!f||f.u!==me.u||f.r!==me.r||f.source!==me.source||!['admin','write'].includes(f.r)||!Number.isFinite(me.exp)||!Number.isFinite(f.exp)||Math.min(me.exp,f.exp)<=Date.now())return json({ok:false,error:'FORBIDDEN'},403,cors);
           const authority={username:f.u,role:f.r,expiresAt:Math.min(me.exp,f.exp),access:f.source==='access'};
-          const result=await writeOfficialOrdinaryCandidateBatch({db:env.DB,snapshot,rows:guardedRows,authority});
+          const result=await writeOfficialOrdinaryCandidateBatch({db:env.DB,snapshot,rows:guardedRows,authority,itemNumbers:officialItemNumbers});
           count=result.count;
         }
 
@@ -515,7 +516,7 @@ export default {
         `).bind(resourceKey).all();
         const rows = dedupeHydratedRows((rs.results || []).map(hydrateRow));
         const nextItemNumber = resourceKey === MATERIAL_RESOURCE_KEY ? await materialNextItemNumber(env, rows) : undefined;
-        return json({ ok: true, resourceKey, count, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1', materialItemReuseEnabled: true } : {}), ...(resourceKey === INSPECTION_RESOURCE_KEY ? { inspectionAttachmentEnabled: env.TASUN_INSPECTION_ATTACHMENT_ENABLED === '1', inspectionAttachmentWriteHold: env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD === '1' } : {}), ...(resourceKey === OFFICIAL_DOCUMENT_RESOURCE_KEY ? { officialDocumentAttachmentEnabled: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1', officialDocumentAttachmentWriteHold: env.TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD === '1', officialDocumentAttachmentProtected: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1' || env.TASUN_OFFICIAL_ATTACHMENT_PROTECT === '1' } : {}) }, 200, cors);
+        return json({ ok: true, resourceKey, count, rows, ...(nextItemNumber ? { nextItemNumber } : {}), ...(resourceKey === MATERIAL_RESOURCE_KEY ? { materialAttachmentEnabled: env.TASUN_MATERIAL_ATTACHMENT_ENABLED === '1', materialItemReuseEnabled: true } : {}), ...(resourceKey === INSPECTION_RESOURCE_KEY ? { inspectionAttachmentEnabled: env.TASUN_INSPECTION_ATTACHMENT_ENABLED === '1', inspectionAttachmentWriteHold: env.TASUN_INSPECTION_ATTACHMENT_WRITE_HOLD === '1' } : {}), ...(resourceKey === OFFICIAL_DOCUMENT_RESOURCE_KEY ? { officialDocumentItemNumbers: env.TASUN_OFFICIAL_ITEM_NUMBERS === '1', officialDocumentAttachmentEnabled: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1', officialDocumentAttachmentWriteHold: env.TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD === '1', officialDocumentAttachmentProtected: env.TASUN_OFFICIAL_ATTACHMENT_ENABLED === '1' || env.TASUN_OFFICIAL_ATTACHMENT_PROTECT === '1' } : {}) }, 200, cors);
       }
 
       return json({ ok: false, error: 'NOT_FOUND', path }, 404, cors);
