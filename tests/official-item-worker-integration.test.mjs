@@ -20,7 +20,7 @@ test('official item candidate: actual Worker HTTP contract across detail/registe
   async batch(statements){sql.exec('BEGIN');try{const out=statements.map(s=>s.run());sql.exec('COMMIT');return out;}catch(e){sql.exec('ROLLBACK');throw e;}}
  };
  const origin='https://fixture.invalid', api='https://worker.fixture.invalid', resourceKey='official-documents', sequence='tasun:sequence:official-documents';
- const env={DB,AUTH_SECRET:'fictional-test-only-auth-secret',CORS_ALLOW_ORIGINS:origin,TASUN_OFFICIAL_ATTACHMENT_PROTECT:'1'};
+ const env={DB,AUTH_SECRET:'fictional-test-only-auth-secret-not-for-deployment',CORS_ALLOW_ORIGINS:origin,TASUN_OFFICIAL_ATTACHMENT_PROTECT:'1'};
  async function call(path,body,token,status=200){
   const res=await worker.fetch(new Request(api+path,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)}),env);
   const data=await res.json();assert.equal(res.status,status,path+': '+String(data.error||'')+' '+String(data.detail||''));return data;
