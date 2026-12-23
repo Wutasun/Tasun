@@ -48,6 +48,12 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Generate and verify a disposable release for PR 243
+        if: ${{ github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' }}
+        run: |
+          TASUN_CHANGED_FILES=publish-version_tasun_project_autoscan.mjs node publish-version_tasun_project_autoscan.mjs
+          node publish-version_tasun_project_autoscan.mjs --verify-only
+
       - name: Run existing regression checks
         run: node --test tests/*.test.*
 
@@ -106,6 +112,39 @@ jobs:
           if staging not in Path('dist/tasun-resources.json').read_text(encoding='utf-8'):
               raise SystemExit('Staging resource API base was not applied')
           print(f'Redirected production Worker references in {changed} static files; no production Worker host remains.')
+          PY
+
+      - name: Verify exact Staging artifact after endpoint rewrite
+        if: ${{ github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Reuse the existing publisher in the disposable dist directory.
+          # Metadata-only input preserves its generated build identity while
+          # recalculating the actual four-page artifact digests after remapping.
+          mkdir -p dist/.github/workflows
+          cp .github/workflows/release-version.yml dist/.github/workflows/release-version.yml
+          (
+            cd dist
+            TASUN_CHANGED_FILES=tasun-version.json node publish-version_tasun_project_autoscan.mjs
+            node publish-version_tasun_project_autoscan.mjs --verify-only
+          )
+          rm -f dist/.github/workflows/release-version.yml
+          rmdir dist/.github/workflows dist/.github
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          root = Path('dist')
+          manifest = json.loads((root / 'tasun-version.json').read_text(encoding='utf-8'))
+          generated = json.loads(Path('tasun-version.json').read_text(encoding='utf-8'))
+          assert manifest['version'] == generated['version']
+          assert manifest['releaseSequence'] == generated['releaseSequence']
+          for f in root.rglob('*'):
+              if f.is_file():
+                  assert b'tasun-worker.wutasun.workers.dev' not in f.read_bytes(), str(f)
+          assert not (root / '.github').exists()
+          assert not (root / 'tasun-api').exists()
+          print('Verified remapped disposable Staging artifact; no production Worker host or workflow directory.')
           PY
 
       - name: Verify the selected Pages deployment remains a preview
