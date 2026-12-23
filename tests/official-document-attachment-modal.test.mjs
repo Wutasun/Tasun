@@ -554,3 +554,32 @@ test('R859 automatic replay on a protected attachment is deferred atomically, no
  assert.match(src,/rOfficialAssertNoDeferredReplay\(\);await cloudMerge/);
  assert.match(src,/R859_ATTACHMENT_REPLAY_DEFERRED/);
 });
+
+
+test('R859 replay of 460 historical entries does not bump versions when the retained 128 are unchanged',()=>{
+ const src=read('汐東收發文明細表.html'),start=src.indexOf('function r859AttachRowResolution('),end=src.indexOf('\nfunction r860PurgeResolvedMirrorSources',start);
+ assert.ok(start>=0&&end>start);
+ const field='__tasunDuplicateResolutionV1',attach=Function('r859RowResolutionEntries','R859_DUPLICATE_RESOLUTION_FIELD','R859_DUPLICATE_ROW_MAX',src.slice(start,end)+'\nreturn r859AttachRowResolution;')(row=>row[field]||[],field,128);
+ const ledger=Array.from({length:460},(_,i)=>({key:'history-'+String(i).padStart(4,'0'),resolvedAt:i+1}));
+ const row={rev:1000,updatedAt:1000,[field]:ledger.slice(-128)},before=structuredClone(row),journalBefore=structuredClone(ledger);
+ for(const e of ledger.slice().reverse())if(attach(row,e)){row.rev++;row.updatedAt++;}
+ assert.deepEqual(row,before);
+ assert.deepEqual(ledger,journalBefore);
+ assert.equal(attach(row,{key:'newer',resolvedAt:461}),true);
+ assert.equal(row[field].length,128);
+ assert.equal(row[field].at(-1).key,'newer');
+ assert.equal(attach(row,{key:'newer',resolvedAt:461}),false);
+ const sameTime=ledger.map(e=>({...e,resolvedAt:100}));
+ const tied={[field]:sameTime.slice(-128)},tiedBefore=structuredClone(tied);
+ for(const e of sameTime.slice().reverse())assert.equal(attach(tied,e),false);
+ assert.deepEqual(tied,tiedBefore);
+ const startApply=src.indexOf('function r859ApplyResolutionEntryToRow('),endApply=src.indexOf('\n// Advisory front-end replay preflight',startApply);
+ assert.ok(startApply>=0&&endApply>startApply);
+ const actualApply=Function('r859NormalizeResolutionEntry','r859EntryMatchesRow','r862ResolutionMutationStamp','r859AttachRowResolution','r774Boolean','r777MutableExtensionHistory','r860PurgeResolvedMirrorSources','r777DocKey',src.slice(startApply,endApply)+'\nreturn r859ApplyResolutionEntryToRow;')(e=>e,()=>true,()=>2000,attach,v=>!!v,r=>r.展延歷程,()=>false,v=>v);
+ const target={...structuredClone(before),展延歷程:[{deleted:false,rev:1000,updatedAt:1000,統包申請文號:'fixture'}]};
+ const older={...ledger[0],docKey:'fixture',locator:{kind:'extension',index:0,field:'統包申請文號'}};
+ assert.equal(actualApply(target,older,true),true);
+ assert.equal(target.展延歷程[0].deleted,true);
+ assert.equal(target.rev,2000);
+ assert.equal(target[field].length,128);
+});
