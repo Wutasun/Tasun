@@ -420,3 +420,38 @@ test('document-number parent retains failure status after attachment panel close
  const s=read('official-document-attachment-modal.mjs');
  assert.match(s,/onClose:result=>\{c\.wizard=null;if\(result\?\.message&&live\(c\)\)\{setHint\(result\.message\);notify\(result\.message\);/);
 });
+
+
+// R1256: a read-only view projection must not be sent as an attachment write.
+test('detail sync recognizes only exact, unmodified cloud display projection',()=>{
+ const src=read('汐東收發文明細表.html'),start=src.indexOf('function rOfficialSyncSameProjection('),end=src.indexOf('\nfunction r837PersistCanonicalLocalGeneration',start);
+ assert.ok(start>=0&&end>start);
+ const compare=Function('r792PrepareSyncRows','r774Boolean','r835MetadataEquivalent','RESOURCE_KEY',src.slice(start,end)+'\nreturn rOfficialSyncSameProjection;')(
+  (rows,reason,key,opts)=>{assert.equal(opts.cloudRemote,true);return rows.map(r=>({...r,文號URL:r.文號__url,derived:'today'}));},
+  v=>v===true||v===1,(a,b)=>a.uid===b.uid&&a.rev===b.rev&&a.updatedAt===b.updatedAt,'official-documents');
+ const remote=[{uid:'a',rev:1,updatedAt:2,deleted:false,文號__url:'fixture-link',主旨:'fixture'},{uid:'b',rev:1,updatedAt:2,deleted:true,文號__url:'old-link'}];
+ const local=remote.map(r=>({...r,文號URL:r.文號__url,derived:'today'}));
+ assert.equal(compare(local,remote,false),true);
+ assert.equal(compare(local,remote,true),false);
+ assert.equal(compare(local.slice(0,1),remote,false),false);
+ for(const edit of [x=>x.文號URL='different',x=>x.主旨='edit',x=>x.rev++,x=>x.deleted=true,x=>x.uid='new',x=>x.項次=8]){
+  const modified=structuredClone(local);edit(modified[0]);assert.equal(compare(modified,remote,false),false);
+ }
+ assert.equal(compare(local,[...remote,remote[0]],false),false);
+ assert.equal(compare([],[],false),false);
+ assert.equal(Object.hasOwn(remote[0],'文號URL'),false);
+ assert.match(src,/rawReadOnlyAuthority:true/);
+ assert.match(src,/selected\.rawReadOnlyAuthority===true/);
+});
+test('known attachment-base rejection is terminal for transport and roundtrip, not a retryable network error',()=>{
+ const src=read('汐東收發文明細表.html');
+ const start=src.indexOf('function rOfficialSyncBaseRejected('),end=src.indexOf('\nfunction r868DetailUtf8Bytes',start);
+ assert.ok(start>=0&&end>start);
+ const isRejected=Function(src.slice(start,end)+'\nreturn rOfficialSyncBaseRejected;')();
+ assert.equal(isRejected(Object.assign(Error('OFFICIAL_ATTACHMENT_BASE_REQUIRED:/api/tasun/merge:409'),{status:409})),true);
+ assert.equal(isRejected(Object.assign(Error('OFFICIAL_ATTACHMENT_BASE_REQUIRED'),{status:500})),false);
+ assert.equal(isRejected(Object.assign(Error('OTHER_CONFLICT'),{status:409})),false);
+ assert.match(src,/mode==="merge"&&rOfficialSyncBaseRejected\(errObj\)/);
+ assert.match(src,/if\(rOfficialSyncBaseRejected\(e\)\)throw e;/);
+ assert.match(src,/同步未完成\(附件基準衝突\)/);
+});
