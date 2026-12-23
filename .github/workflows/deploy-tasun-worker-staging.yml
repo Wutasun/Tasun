@@ -8,6 +8,15 @@ on:
         required: true
         default: false
         type: boolean
+      expected_sha:
+        description: "PR #243: exact approved candidate commit SHA"
+        required: false
+        type: string
+      confirm_isolation:
+        description: "PR #243: independently verified Staging bindings, test accounts/data and rollback baseline"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -26,6 +35,8 @@ jobs:
         shell: bash
         env:
           CONFIRM_STAGING: ${{ github.event.inputs.confirm_staging }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CONFIRM_ISOLATION: ${{ inputs.confirm_isolation }}
         run: |
           set -euo pipefail
           echo "Dispatch event: $GITHUB_EVENT_NAME"
@@ -37,6 +48,10 @@ jobs:
           fi
           case "$GITHUB_REF" in
             refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203) ;;
+            refs/heads/fix/detail-sync-transport-projection-r1261)
+              if [[ "$CONFIRM_ISOLATION" != "true" || ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ || "$EXPECTED_SHA" != "$GITHUB_SHA" ]]; then
+                echo "::error::PR #243 requires independently verified isolation and exact approved SHA."; exit 1
+              fi ;;
             *) echo "::error::Selected branch is not authorized for Staging deployment."; exit 1 ;;
           esac
           if [[ "$CONFIRM_STAGING" != "true" ]]; then
@@ -57,6 +72,19 @@ jobs:
           test -f "$config"
           grep -Fxq 'name = "tasun-worker-staging"' "$config"
           grep -Fxq 'database_id = "ca30bb1d-314a-44e3-b889-08b30a0eba27"' "$config"
+          if [[ "$GITHUB_REF" = "refs/heads/fix/detail-sync-transport-projection-r1261" ]]; then
+            grep -Fxq 'TASUN_OFFICIAL_ITEM_NUMBERS = "1"' "$config"
+            python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          s = tomllib.loads(Path("tasun-api/wrangler.staging.toml").read_text())
+          p = tomllib.loads(Path("tasun-api/wrangler.toml").read_text())
+          assert s["name"] == "tasun-worker-staging" and p["name"] == "tasun-worker"
+          assert len(s["d1_databases"]) == 1 and s["d1_databases"][0]["binding"] == "DB"
+          assert s["d1_databases"][0]["database_id"] not in {d["database_id"] for d in p["d1_databases"]}
+          assert s["vars"]["TASUN_OFFICIAL_ITEM_NUMBERS"] == "1"
+          PY
+          fi
           if [[ -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
             echo "::error::Repository variable CLOUDFLARE_ACCOUNT_ID is missing."
             exit 1
