@@ -31,3 +31,5 @@ test('one distinct supervisor reply gives eight events; duplicate legacy reply i
  for(const fn of [statsEvents,managerEvents]){const events=fn(rows);assert.deepEqual(totals(events),[8,6,2]);assert.equal(events.filter(e=>e.__tasunDocumentEventDocNo==='REPLY-1').length,1);}
  assert.equal(rows.length,7);
 });
+
+test('manager header contains no literal backslash-n between comments',()=>assert.ok(!manager.includes('-->\\n<!-- R1067：')));
