@@ -10,6 +10,15 @@ on:
         required: true
         default: false
         type: boolean
+      expected_sha:
+        description: "PR #243: exact approved candidate commit SHA"
+        required: false
+        type: string
+      confirm_isolation:
+        description: "PR #243: independently verified isolation and matching Staging Worker deployment"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -20,7 +29,7 @@ concurrency:
 
 jobs:
   deploy-staging-preview:
-    if: ${{ github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging) }}
+    if: ${{ (github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || (github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' && github.event_name == 'workflow_dispatch' && inputs.confirm_staging && inputs.confirm_isolation) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -44,9 +53,18 @@ jobs:
 
       - name: Verify deployment scope
         shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = "refs/heads/fix/staging-auth-release-gate-20261203"
+          case "$GITHUB_REF" in
+            refs/heads/fix/staging-auth-release-gate-20261203) ;;
+            refs/heads/fix/detail-sync-transport-projection-r1261)
+              test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+              [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" = "$GITHUB_SHA" ]]
+              grep -Fxq 'TASUN_OFFICIAL_ITEM_NUMBERS = "1"' tasun-api/wrangler.staging.toml ;;
+            *) exit 1 ;;
+          esac
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           grep -Fxq 'name = "tasun-worker-staging"' tasun-api/wrangler.staging.toml
