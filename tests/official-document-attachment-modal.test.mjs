@@ -659,11 +659,12 @@ test('prepared detail delta survives plan, cloud merge, resource merge and envel
 });
 
 
-test('detail full and startup dedupe preserve assigned item numbers, tombstones and independent display sequence',()=>{
+test('detail full and startup dedupe preserve assigned item numbers, tombstones and original stored item display',()=>{
  const src=read('汐東收發文明細表.html'),cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);assert.ok(i>=0&&j>i,a);return src.slice(i,j);};
  const {dedupe,finish,display}=Function('ensureRow','r858MigrateLegacyClearedPrimaryDocNo','logicalKey','r772ChooseIncoming','r773CompareRowsDeterministic',[
   cut('function dedupe(','\nconst R680_SENT_SUMMARY_CACHE_KEY'),
   cut('function r711FinishDedupeMap(','\nasync function r711NormalizeRowsBudgeted'),
+  cut('function rOfficialItemText(','\nfunction rOfficialItemNumber('),
   cut('function r1046DetailMotherRowSeq(','\nfunction r710AppendRenderedRow'),
   'return {dedupe,finish:r711FinishDedupeMap,display:r1046DetailMotherRowSeq};'
  ].join('\n'))(r=>structuredClone(r),r=>r,r=>r.uid,(old,r)=>!old||r.rev>old.rev,(a,b)=>b.rev-a.rev);
@@ -673,8 +674,10 @@ test('detail full and startup dedupe preserve assigned item numbers, tombstones 
  assert.deepEqual(finish(new Map([['a',current],['b',other],['c',tombstone],['d',blank]])),[current,other,tombstone,blank]);
  assert.deepEqual(source,before);
  assert.deepEqual(dedupe([other],true),[other]);
- assert.equal(display(other,0),'1');
- assert.equal(display(other,5),'6');
+ assert.equal(display(other,0),'22');
+ assert.equal(display(other,5),'22');
+ assert.equal(display(blank,0),'');
+ assert.equal(display(tombstone,0),'9');
  assert.equal(other.項次,'22');
 });
 
@@ -705,6 +708,6 @@ test('both official document pages confirm newly allocated numbers from a fresh 
  const dedupe=Function('r858MigrateLegacyClearedPrimaryDocNo','ensureRow','logicalKey','r858TimeMs','norm',src.slice(a,b)+'\nreturn dedupe;')(r=>r,r=>structuredClone(r),r=>r.uid,v=>Number(v||0),v=>String(v??''));
  const records=[{uid:'a',項次:'17',rev:3,updatedAt:3,deleted:false},{uid:'b',項次:'22',rev:2,updatedAt:2,deleted:false},{uid:'c',項次:'9',rev:1,updatedAt:1,deleted:true}];
  assert.deepEqual(dedupe(records),records);
- assert.match(src,/active\.forEach\(\(row,index\)=>\{const renderRow=\{\.\.\.row,"項次":String\(index\+1\)\}/);
+ assert.match(src,/active\.forEach\(\(row,index\)=>\{const renderRow=\{\.\.\.row,"項次":rOfficialItemText\(row\)\}/);
  assert.doesNotMatch(src,/active\.forEach\(\(row,index\)=>\{row\["項次"\]=/);
 });
