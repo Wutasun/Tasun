@@ -70,7 +70,34 @@ test('official item candidate: actual Worker HTTP contract across detail/registe
  assert.deepEqual(raw(old.uid),beforeBad);assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM tasun_rows WHERE uid=?').get('should-not-exist').n,0);
  await merge([fixture('reader-denied','')],reader,detailKey,403);assert.equal(counter(),'8');
  assert.deepEqual(raw(dead.uid),deadRaw);assert.equal(JSON.parse(oldRaw.data).項次,'3');
+ // Recovery: disable numbering without dropping independently enabled attachment protection.
+ const preservedUids=['first','existing','deleted','device-a','device-b','import-a','import-b'];
+ const preserved=preservedUids.map(raw);
+ env.TASUN_OFFICIAL_ITEM_NUMBERS='0';
+ const disabled=await read(detail,detailKey);
+ assert.equal(disabled.officialDocumentItemNumbers,false);
+ assert.equal(disabled.officialDocumentAttachmentProtected,true);
+ assert.equal(counter(),'8');
+ await merge([{...edited,文號__url:'https://fixture.invalid/rollback-replacement.pdf',rev:103,updatedAt:103}],admin,detailKey,409);
+ assert.deepEqual(preservedUids.map(raw),preserved);
+ assert.equal(counter(),'8');
+ // Simulate an old client's historical allocation during the disabled interval.
+ // Seed only the isolated SQL fixture; this is not a claim that disabled writes are safe.
+ seed(fixture('rollback-history','12',{deleted:true}));
+ const rollbackHistory=raw('rollback-history');
+ env.TASUN_OFFICIAL_ITEM_NUMBERS='1';
+ assert.equal((await read(register,registerKey)).officialDocumentItemNumbers,true);
+ assert.equal(counter(),'8');
+ const resumed=fixture('resumed-after-rollback','1');
+ await merge([resumed],register,registerKey);
+ const resumedRead=await read(detail,detailKey);
+ assert.equal(String(resumedRead.rows.find(x=>x.uid===resumed.uid).項次),'13');
+ assert.equal(counter(),'13');
+ assert.deepEqual(preservedUids.map(raw),preserved);
+ assert.deepEqual(raw('rollback-history'),rollbackHistory);
+ await merge([resumed],detail,detailKey);
+ assert.equal(counter(),'13');
  env.TASUN_OFFICIAL_ATTACHMENT_WRITE_HOLD='1';
  await merge([fixture('held','')],detail,detailKey,503);
- assert.equal(counter(),'8');assert.equal((await read(detail,detailKey)).officialDocumentItemNumbers,true);
+ assert.equal(counter(),'13');assert.equal((await read(detail,detailKey)).officialDocumentItemNumbers,true);
 });
