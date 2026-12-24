@@ -8214,18 +8214,77 @@ function buildImportRowsFromSheet(rows2d){
   if(!isNative&&!isUid&&!isLegacy){nativeCols.forEach((c,idx)=>{if(headerNorm[idx]!==normalizeHeaderName(c.label))errors.push("第 "+(idx+1)+" 欄應為「"+c.label.replace(/\n/g," ")+"」。");});return{ok:false,errors:errors.slice(0,30)};}
   const imported=[],offset=isUid?2:1;for(let ri=1;ri<rows2d.length;ri++){const values=rows2d[ri]||[];if(values.every(v=>!norm(v)))continue;if(normalizeHeaderName(values[0])===normalizeHeaderName("說明"))continue;const obj={};if(isUid)obj.uid=norm(values[1]);if(isLegacy){legacyNames.filter(c=>c!=="項次").forEach((name,idx)=>{const canonical=LEGACY_FIELD_MAP[name]||name.replace(" (監造)","\n(監造)").replace("展延距今日 天數","展延距今日\n天數");obj[canonical]=normalizeText(values[idx+1]);});}else COLUMNS.filter(c=>c!=="項次").forEach((c,idx)=>{obj[c]=normalizeText(values[idx+offset]);});DATE_FIELDS.forEach(k=>{obj[k]=parseExcelDateValue(obj[k]);if(obj[k]&&!/^\d{4}-\d{2}-\d{2}$/.test(obj[k]))errors.push("第 "+(ri+1)+" 列「"+k.replace(/\n/g,"")+"」格式錯誤，請改為 YYYY-MM-DD。");});REQUIRED_FIELDS.forEach(k=>{if(!norm(obj[k]))errors.push("第 "+(ri+1)+" 列「"+k.replace(/\n/g,"")+"」不得為空。");});imported.push(obj);}if(errors.length)return{ok:false,errors:errors.slice(0,30)};return{ok:true,rows:imported};
 }
-function mergeImportedRows(importedRows){
-  const byUid=new Map();
-  dedupe(rows).forEach(r=>{if(r&&r.uid) byUid.set(r.uid,ensureRow(r));});
-  importedRows.forEach(item=>{
-    let uid=norm(item.uid);
-    const base=uid?byUid.get(uid):null;
-    if(!uid) uid=uuid();
-    const now=Date.now();
-    const row=ensureRow({...base,...item,uid:uid,pk:uid,updatedAt:now,rev:Number(base&&base.rev||0)+1||now,deleted:false,tableId:TABLE_ID,dbName:DB_NAME,resourceKey:RESOURCE_KEY});
-    byUid.set(uid,row);
+// R1262 import preservation: plan all changes before replacing the live generation.
+const rOfficialImportProjection = new WeakMap();
+function rOfficialPlanExcelImport(existing, imported, now=Date.now()){
+  const clone=x=>JSON.parse(JSON.stringify(x));
+  const reject=msg=>{throw Error("Excel資料保護："+msg);};
+  const key=x=>normalizeText(x&&x["文號"]).toLowerCase();
+  const text=x=>normalizeText(x);
+  const byDoc=new Map(),byUid=new Map(),seenDoc=new Set(),seenUid=new Set();
+  const result=existing.slice(),positions=new Map();
+  existing.forEach((row,i)=>{
+    if(!row||typeof row!=="object"||!row.uid||byUid.has(row.uid))reject("既有UID不唯一");
+    byUid.set(row.uid,row);positions.set(row.uid,i);
+    const doc=key(row);if(doc){if(byDoc.has(doc))reject("既有文號不唯一");byDoc.set(doc,row);}
   });
-  rows=dedupe(Array.from(byUid.values()));
+  for(const item of imported){
+    const doc=key(item),uid=item&&item.uid,meta=rOfficialImportProjection.get(item);
+    if(!doc||seenDoc.has(doc)||(uid&&seenUid.has(uid)))reject("匯入文號或UID重複");
+    seenDoc.add(doc);if(uid)seenUid.add(uid);
+    const base=byDoc.get(doc),uidMatch=uid&&byUid.get(uid);
+    if(uidMatch&&uidMatch!==base)reject("文號與UID對應衝突");
+    if(base&&base.deleted)reject("已刪除文號不得由Excel復原");
+    if(!base){
+      const fresh=clone(item);fresh.uid=uid||uuid();
+      if(byUid.has(fresh.uid)||result.some(r=>r.uid===fresh.uid))reject("新增UID重複");
+      fresh.pk=fresh.uid;fresh["項次"]="";fresh.updatedAt=now;fresh.rev=now;fresh.deleted=false;
+      if(Array.isArray(fresh[R706_STAGE_HISTORY_KEY]))fresh[R706_STAGE_HISTORY_KEY].filter(s=>s["階段類型"]===R706_STAGE_START).forEach(s=>s["項次"]="");
+      result.push(ensureRow(fresh));continue;
+    }
+    if(!meta)reject("既有文號請使用目前下載格式，舊格式不可覆寫");
+    const projected=ensureRow(clone(base)),stages=r706ActiveStages(projected);
+    // Stage export is a lossy projection (including multiple replies); do not reconstruct existing history.
+    for(const block of meta.blocks){
+      const matches=stages.filter(s=>s["階段類型"]===block.type&&Number(s["同類次數"])===block.count);
+      for(const [field,value] of block.values){
+        if(!text(value)||R706_COMPUTED_FIELDS.has(field))continue;
+        if(matches.length!==1)reject("新增或不明回覆階段請由編輯視窗操作");
+        const stage=matches[0],expected=block.type===R706_STAGE_SUPERVISOR
+          ?r908SupervisorReplies(stage).map(entry=>entry[field]||"").join("\\n")
+          :(stage[field]||"");
+        if(text(value)!==text(expected))reject("既有回覆或展延歷程差異請由編輯視窗操作");
+      }
+    }
+    const next=clone(base),changes=[];
+    for(const [field,value] of meta.base){
+      if(!R706_BASE_FIELDS.includes(field)||!text(value)||R706_COMPUTED_FIELDS.has(field)||field==="文號")continue;
+      if(text(value)===text(projected[field]))continue;
+      if(field==="展延日期")reject("展延日期請由原展延功能修改");
+      const alias=R954_START_EDIT_ALIAS_PAIRS.find(pair=>pair[0]===field);
+      if(r706Url(projected,field)||(alias&&r706Url(projected,alias[1])))reject("含連結的欄位請由編輯視窗修改");
+      changes.push([field,value,alias]);
+    }
+    if(!changes.length)continue;
+    const history=next[R706_STAGE_HISTORY_KEY];
+    if(!Array.isArray(history))reject("既有起始歷程格式待確認，請使用編輯視窗");
+    const starts=history.filter(s=>s&&!s.deleted&&s["階段類型"]===R706_STAGE_START);
+    if(starts.length!==1||!starts[0]["階段UID"])reject("起始階段識別不唯一");
+    const start=starts[0];
+    for(const [field,value,alias] of changes){
+      if(r706Url(start,field)||(alias&&r706Url(start,alias[1])))reject("含階段連結的欄位請由編輯視窗修改");
+      next[field]=value;start[field]=value;
+      if(alias){next[alias[1]]=value;start[alias[1]]=value;}
+    }
+    const bump=r=>Math.max(now,Number(r.rev||0)+1,Number(r.updatedAt||0)+1);
+    next.rev=next.updatedAt=bump(next);
+    start.rev=start.updatedAt=bump(start);
+    result[positions.get(base.uid)]=next;
+  }
+  return result;
+}
+function mergeImportedRows(importedRows){
+  rows=rOfficialPlanExcelImport(rows,importedRows);
 }
 function handleExcelImport(file){
   if(!file) return;
@@ -8234,18 +8293,19 @@ function handleExcelImport(file){
     const reader=new FileReader();
     reader.onload=async function(evt){
       try{
-        await authoritySync("excel-import-before");
+        if(await authoritySync("excel-import-before")!==true){toast("雲端未確認，停止Excel匯入");return;}
+        if(!canWrite()){toast("目前權限不可上傳 Excel。");return;}
         const wb=XLSX.read(evt.target.result,{type:"array"});
         const ws=wb.Sheets[wb.SheetNames[0]];
         const rows2d=XLSX.utils.sheet_to_json(ws,{header:1,raw:false,defval:""});
         const parsed=buildImportRowsFromSheet(rows2d);
         if(!parsed.ok){showExcelImportError(parsed.errors||["格式錯誤"]);return;}
         mergeImportedRows(parsed.rows||[]);
-        saveLocal(false);
+        saveLocal();
         renderAll();
-        await authoritySync("excel-import");
-        toast("Excel 上傳完成");
-      }catch(err){console.warn(err);showExcelImportError(["檔案無法解析，請確認是由本頁下載的 Excel 檔。"]);}finally{if($("#excelFileInput")) $("#excelFileInput").value="";}
+        if(await authoritySync("excel-import")===true)toast("Excel 上傳完成");
+        else toast("Excel同步未確認，請勿重複上傳");
+      }catch(err){console.warn(err);showExcelImportError([String(err&&err.message||"").startsWith("Excel資料保護：")?err.message:"檔案無法解析，請確認是由本頁下載的 Excel 檔。"]);}finally{if($("#excelFileInput")) $("#excelFileInput").value="";}
     };
     reader.readAsArrayBuffer(file);
   }).catch(()=>{alert("Excel 套件載入失敗，請確認網路連線後再試。"); if($("#excelFileInput")) $("#excelFileInput").value="";});
@@ -11341,7 +11401,7 @@ buildImportRowsFromSheet=function(rows2d){if(!Array.isArray(rows2d)||rows2d.leng
  else if(matches(legacyBaseFields)){sourceBaseFields=legacyBaseFields;sourceBaseCount=legacyBaseFields.length;format="r777-xlsx-dynamic-from-old39";}
  if(r706Text(top[0])!==R706_STAGE_START||normalizeHeaderName(head[0])!==normalizeHeaderName("項次")||!sourceBaseFields)return r706LegacyImport(rows2d);
  const starts=r777StageBlockStarts(top,sourceBaseCount),blocks=[];starts.forEach((col,index)=>{const title=r706Text(top[col]),type=/統包/.test(title)?R706_STAGE_CONTRACTOR:R706_STAGE_SUPERVISOR,count=Number((title.match(/\((\d+)\)/)||[])[1]||blocks.filter(block=>block.type===type).length+1),end=index+1<starts.length?starts[index+1]:head.length,sourceFields=head.slice(col,end),targetFields=r802ImportStageFields(type,end-col,sourceFields),sourceMap=r777HeaderIndexMap(sourceFields);blocks.push({col,end,type,count,targetFields,sourceMap});});
- const imported=[];for(let i=2;i<rows2d.length;i++){const source=rows2d[i]||[];if(source.every(value=>!r706Text(value)))continue;const row={};sourceBaseFields.forEach((field,col)=>{if(field==="文件用途")return;row[field]=R706_DATE_FIELDS.has(field)?parseExcelDateValue(source[col]):r706Text(source[col]);});R706_BASE_FIELDS.forEach(field=>{if(row[field]===undefined)row[field]="";});if(!r706Text(row["文號"]))continue;const now=Date.now();Object.assign(row,{uid:uuid(),updatedAt:now,rev:now,deleted:false,tableId:TABLE_ID,dbName:DB_NAME,resourceKey:RESOURCE_KEY});const stages=[r706NormalizeStage({"階段類型":R706_STAGE_START,"文號":row["文號"],"主旨":row["主旨"]},0,row)];blocks.forEach(block=>{const data={"階段類型":block.type,"來源文號":r706Text(stages[stages.length-1]["文號"]||row["文號"])};block.targetFields.forEach((field,j)=>{const normalized=normalizeHeaderName(r802DisplayFieldLabel(block.type,field)),sourceOffset=block.sourceMap.has(normalized)?block.sourceMap.get(normalized):j,value=source[block.col+sourceOffset];data[field]=R706_DATE_FIELDS.has(field)?parseExcelDateValue(value):r706Text(value);});if(r706Text(data["文號"]))stages.push(r706NormalizeStage(data,stages.length,row));});row[R706_STAGE_HISTORY_KEY]=stages;imported.push(ensureRow(r706ApplySummary(row)));}return imported.length?{ok:true,rows:imported,format}:{ok:false,errors:["找不到可匯入的起始文件文號。"]};};
+ const imported=[];for(let i=2;i<rows2d.length;i++){const source=rows2d[i]||[];if(source.every(value=>!r706Text(value)))continue;const row={};sourceBaseFields.forEach((field,col)=>{if(field==="文件用途")return;row[field]=R706_DATE_FIELDS.has(field)?parseExcelDateValue(source[col]):r706Text(source[col]);});R706_BASE_FIELDS.forEach(field=>{if(row[field]===undefined)row[field]="";});if(!r706Text(row["文號"]))continue;const now=Date.now();Object.assign(row,{uid:uuid(),updatedAt:now,rev:now,deleted:false,tableId:TABLE_ID,dbName:DB_NAME,resourceKey:RESOURCE_KEY});const stages=[r706NormalizeStage({"階段類型":R706_STAGE_START,"文號":row["文號"],"主旨":row["主旨"]},0,row)];blocks.forEach(block=>{const data={"階段類型":block.type,"來源文號":r706Text(stages[stages.length-1]["文號"]||row["文號"])};block.targetFields.forEach((field,j)=>{const normalized=normalizeHeaderName(r802DisplayFieldLabel(block.type,field)),sourceOffset=block.sourceMap.has(normalized)?block.sourceMap.get(normalized):j,value=source[block.col+sourceOffset];data[field]=R706_DATE_FIELDS.has(field)?parseExcelDateValue(value):r706Text(value);});if(r706Text(data["文號"]))stages.push(r706NormalizeStage(data,stages.length,row));});row[R706_STAGE_HISTORY_KEY]=stages;const prepared=ensureRow(r706ApplySummary(row));rOfficialImportProjection.set(prepared,{base:sourceBaseFields.map((field,col)=>[field,R706_DATE_FIELDS.has(field)?parseExcelDateValue(source[col]):r706Text(source[col])]),blocks:blocks.map(block=>({type:block.type,count:block.count,values:block.targetFields.map((field,j)=>{const label=normalizeHeaderName(r802DisplayFieldLabel(block.type,field)),offset=block.sourceMap.has(label)?block.sourceMap.get(label):j;return [field,R706_DATE_FIELDS.has(field)?parseExcelDateValue(source[block.col+offset]):r706Text(source[block.col+offset])];})}))});imported.push(prepared);}return imported.length?{ok:true,rows:imported,format}:{ok:false,errors:["找不到可匯入的起始文件文號。"]};};
 function r777SlotOffsets(slots){let cursor=R706_BASE_COLUMN_COUNT;return(slots||[]).map(slot=>{const start=cursor;cursor+=slot.fields.length;return{slot,start,end:cursor-1};});}
 exportExcelFile=function(){ensureXLSXLoaded().then(function(){const list=rOfficialItemOrder(r706ActiveRows()),slots=r706StageSlots(list),offsets=r777SlotOffsets(slots),total=R706_BASE_COLUMN_COUNT+slots.reduce((sum,slot)=>sum+slot.fields.length,0),top=Array(total).fill(""),head=R706_BASE_FIELDS.map(field=>r802DisplayFieldLabel(R706_STAGE_START,field));top[0]=R706_STAGE_START;offsets.forEach(({slot,start})=>{top[start]=slot.type+"("+slot.count+")";head.push(...slot.fields.map(field=>r802DisplayFieldLabel(slot.type,field)));});const aoa=[top,head];list.forEach((row,index)=>{r706ApplySummary(row);const values=R706_BASE_FIELDS.map(field=>field==="項次"?rOfficialItemExcel(row):(row[field]||""));slots.forEach(slot=>{const stage=r706ActiveStages(row).find(item=>item["階段類型"]===slot.type&&Number(item["同類次數"])===slot.count);slot.fields.forEach(field=>values.push(stage?(slot.type===R706_STAGE_SUPERVISOR?r908SupervisorReplies(stage).map(entry=>entry[field]||"").join("\\n"):(stage[field]||"")):""));});aoa.push(values);});if(!list.length)aoa.push(Array(head.length).fill(""));const ws=XLSX.utils.aoa_to_sheet(aoa);ws["!merges"]=[{s:{r:0,c:0},e:{r:0,c:R706_BASE_COLUMN_COUNT-1}}];offsets.forEach(({start,end})=>ws["!merges"].push({s:{r:0,c:start},e:{r:0,c:end}}));list.forEach((row,rowIndex)=>{const setLink=(column,url)=>{if(column<0||!url)return;const address=XLSX.utils.encode_cell({r:rowIndex+2,c:column}),cell=ws[address]||(ws[address]={t:"s",v:""});cell.l={Target:url,Tooltip:"開啟文件"};};setLink(R706_BASE_FIELDS.indexOf("文號"),r706Url(row,"文號"));setLink(R706_BASE_FIELDS.indexOf("文件編號\n(來文)"),r706Url(row,"文件編號\n(來文)"));setLink(R706_BASE_FIELDS.indexOf("文件名稱\n(來文)"),r706Url(row,"文件名稱\n(來文)"));offsets.forEach(({slot,start})=>{const stage=r706ActiveStages(row).find(item=>item["階段類型"]===slot.type&&Number(item["同類次數"])===slot.count);if(!stage)return;setLink(start+slot.fields.indexOf("文號"),slot.type===R706_STAGE_SUPERVISOR?r706Url(r908SupervisorReplies(stage)[0]||stage,"文號"):r706Url(stage,"文號"));if(slot.type===R706_STAGE_CONTRACTOR){setLink(start+slot.fields.indexOf("文件編號\n(來文)"),r706Url(stage,"文件編號\n(來文)"));setLink(start+slot.fields.indexOf("文件名稱\n(來文)"),r706Url(stage,"文件名稱\n(來文)"));}});});ws["!cols"]=head.map(text=>({wch:/主旨|文件名稱|備註/.test(text)?34:/文號|文件編號/.test(text)?22:/日期|期限|狀況|處理情形|展延/.test(text)?16:12}));const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,ws,"汐東收發文明細表");XLSX.writeFile(book,"汐東收發文明細表_"+today()+".xlsx");toast("已依 R802 起始文件及動態階段格式下載 Excel。");}).catch(()=>alert("Excel 套件載入失敗，請確認網路連線後再試。"));};
 function r712ModuleDomReady(){
