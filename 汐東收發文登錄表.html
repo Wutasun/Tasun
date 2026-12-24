@@ -3502,6 +3502,7 @@ async function cloudPostR508(endpoint,payload,context={}){
 let r900RegisterRawCloudRows=[];function r1006ReleaseRegisterRawCloudRows(reason){r900RegisterRawCloudRows=[];window.__TASUN_R1006_REGISTER_READBACK_RELEASE__={reason:String(reason||"release"),at:Date.now()};return true;}
 // New item numbers are assigned by the server, never by the displayed index.
 let rOfficialItemCapability=false;
+let rB2RawParentOwners=new Map();
 function rOfficialNewItemUids(candidate,baseline){
  const known=new Set((Array.isArray(baseline)?baseline:[]).map(r=>r?.uid));
  return [...new Set((Array.isArray(candidate)?candidate:[]).filter(r=>r&&typeof r.uid==="string"&&r.uid&&!r.deleted&&!known.has(r.uid)).map(r=>r.uid))];
@@ -3520,7 +3521,7 @@ function rOfficialAssertItemAssignments(uids,raw,enabled,phase){
 }
 async function cloudRead(context={}){
   const out=await cloudPostR508("/api/tasun/read",{resourceKey:RESOURCE_KEY,pageKey:PAGE_KEY,pageFile:PAGE_FILE,dbName:DB_NAME,tableId:TABLE_ID,sessionBridge:"1"},context);
-  rOfficialItemCapability=out.data?.officialDocumentItemNumbers===true;const rawRows=Array.isArray(out.rows)?out.rows:[];r1006ReleaseRegisterRawCloudRows("before-new-readback");r900RegisterRawCloudRows=rawRows;window.__TASUN_R860_REGISTER_RAW_CLOUD_READBACK__={rowCount:rawRows.length,attempt:out.attempt,status:out.status,at:Date.now()};
+  rOfficialItemCapability=out.data?.officialDocumentItemNumbers===true;const rawRows=Array.isArray(out.rows)?out.rows:[];rB2CaptureParentOwners(rawRows);r1006ReleaseRegisterRawCloudRows("before-new-readback");r900RegisterRawCloudRows=rawRows;window.__TASUN_R860_REGISTER_RAW_CLOUD_READBACK__={rowCount:rawRows.length,attempt:out.attempt,status:out.status,at:Date.now()};
   window.__TASUN_OFFICIAL_DOCS_LAST_CLOUD_READ_ATTEMPT_R508__=out.attempt;window.__TASUN_OFFICIAL_DOCS_LAST_CLOUD_READ_STATUS_R508__=out.status;window.__TASUN_REGISTER_R852_LAST_READ__={attempt:out.attempt,status:out.status,rows:out.rows.length,rawRows:rawRows.length,at:Date.now()};return out.rows;
 }
 async function cloudMerge(list,context={}){
@@ -4299,15 +4300,16 @@ function nextRegisterSeq(){
   return rOfficialNextItemPreview(rows);
 }
 function r1046ParentRowSeqByDocNo(docNo){
-  const docNos=typeof r806ParentDocNos==="function"?r806ParentDocNos(docNo):String(docNo??"").split(/[;；,，|\n\r]+/).map(r706Text).filter(Boolean);if(!docNos.length)return"";
+  const docNos=typeof r806ParentDocNos==="function"?r806ParentDocNos(docNo):String(docNo??"").split(/[;；,，|\n\r]+/).map(r706Text).filter(Boolean);if(!docNos.length||docNos.some(rB2ParentAmbiguous))return"";
   const active=r611ActiveUniqueRowsForSeq(),byUid=new Map(),byLogical=new Map();
   active.forEach((row,index)=>{const uid=r706Text(row&&row.uid||row&&row.pk);if(uid&&!byUid.has(uid))byUid.set(uid,{row,index});const key=logicalKey(row);if(key&&!byLogical.has(key))byLogical.set(key,{row,index});});
   const events=typeof r897DocumentEvents==="function"?r897DocumentEvents():[];
+  if(docNos.some(doc=>new Set(events.filter(event=>r715ValueKey(event?.docNo)===r715ValueKey(doc)).map(event=>r706Text(event.parentUid)).filter(Boolean)).size>1))return"";
   const seqOf=hit=>{if(!hit||!hit.row)return"";return rOfficialItemText(hit.row);}; // Stored mother item only.
   for(const parentDocNo of docNos){
     const key=r715ValueKey(parentDocNo);if(!key)continue;
     const direct=typeof r706FindParentByDocNo==="function"?r706FindParentByDocNo(parentDocNo):null;
-    if(direct){const uid=r706Text(direct.uid||direct.pk),hit=(uid&&byUid.get(uid))||byLogical.get(logicalKey(direct));const seq=seqOf(hit);if(seq)return seq;}
+    if(direct){const seq=seqOf({row:direct});if(seq)return seq;}
     for(const event of events){if(r715ValueKey(event&&event.docNo)!==key)continue;const parentUid=r706Text(event&&event.parentUid),hit=parentUid?byUid.get(parentUid):null,seq=seqOf(hit);if(seq)return seq;}
   }
   return"";
@@ -5317,12 +5319,57 @@ function rOfficialSyncStartDirection(row,history,now){
  return history.map(stage=>stage!==starts[0]||stage["收/發文"]===direction?stage:{...stage,"收/發文":direction,updatedAt:Math.max(Number(stage.updatedAt||0)+1,now),rev:Math.max(Number(stage.rev||0)+1,now)});
 }
 async function saveEdit(){if(!canWrite()||!editingUid)return false;const form=$("#editForm"),data=r706Collect(form),idx=rows.findIndex(r=>r.uid===editingUid);if(idx<0)return false;for(const field of R706_REQUIRED_BASE){if(!r706Text(data[field])){toast("請填寫必要欄位：『"+field.replace(/\n/g,"")+"』。");return false;}}const now=Date.now(),row={...rows[idx]};R706_BASE_FIELDS.forEach(k=>{if(!R706_COMPUTED_FIELDS.has(k))row[k]=data[k]||"";});if(["收文","發文"].includes(row["收/發文"])){const history=rOfficialSyncStartDirection(row,r706StageHistory(row,false),now);if(!history){toast("起始文件方向無法唯一核對，請先確認文件歷程。");return false;}row[R706_STAGE_HISTORY_KEY]=history;}["文號","文件編號\n(來文)","文件名稱\n(來文)"].forEach(k=>r706SetUrl(row,k,r706Url(data,k)||r706Url(row,k)));row.updatedAt=now;row.rev=Math.max(Number(row.rev||0)+1,now);rows[idx]=ensureRow(r706ApplySummary(row));rows=dedupe(rows);saveLocal();forceCloseEditR619();renderAll();await authoritySync("r706-base-edit");toast("起始文件修改已儲存並同步。");return true;};
-function r706FindParentByDocNo(docNo){const key=r706Text(docNo).toLocaleLowerCase("zh-Hant");if(!key)return null;return r706ActiveRows().find(row=>r706Text(row["文號"]).toLocaleLowerCase("zh-Hant")===key||r706ActiveStages(row).some(stage=>r908StageMatchesDoc(stage,docNo)))||null;}
+// PR243 B2: separate document existence from unique parent selection. No row writes.
+function rB2ParentKey(value){return r706Text(value).toLocaleLowerCase("zh-Hant");}
+function rB2OwnerIdentity(row){return String(row?.uid||row?.pk||"").trim()||row;}
+function rB2CollectParentOwners(list){
+ const owners=new Map(),deleted=x=>x===true||x===1||/^(1|true|yes|y|是|刪除|已刪除)$/i.test(String(x??"").trim());
+ const array=x=>{if(typeof x==="string")try{x=JSON.parse(x);}catch(_e){return [];}return Array.isArray(x)?x:[];};
+ for(const row of Array.isArray(list)?list:[]){
+  if(!row||deleted(row.deleted))continue;
+  // An anonymous row is never silently equated with a different row.
+  const uid=String(row.uid||row.pk||"").trim()||Symbol("unknown-owner");
+  const add=value=>{const key=rB2ParentKey(value);if(!key)return;let set=owners.get(key);if(!set)owners.set(key,set=new Set());set.add(uid);};
+  add(row["文號"]);
+  for(const stage of array(row["文件處理歷程"])){
+   if(!stage||deleted(stage.deleted))continue;
+   add(stage["文號"]);
+   for(const reply of array(stage["監造回覆明細清單"]))if(reply&&!deleted(reply.deleted))add(reply["文號"]);
+  }
+  // Legacy projections can also be selectable in the register.
+  for(const field of ["回覆文號\n(監造)","回覆文號 (監造)","回覆文號(監造)","回覆文號"])add(row[field]);
+  for(const rec of array(row["展延歷程"]))if(rec&&!deleted(rec.deleted)){
+   add(rec["統包申請文號"]);add(rec["統包實際再送文號"]);add(rec["監造回覆文號"]);
+  }
+ }
+ return owners;
+}
+function rB2CaptureParentOwners(list){rB2RawParentOwners=rB2CollectParentOwners(list);}
+function rB2KnownParentOwners(key,local){return new Set([...(rB2RawParentOwners.get(key)||[]),...(local.get(key)||[])]);}
+function rB2KnownParentAmbiguous(value,local){return rB2KnownParentOwners(rB2ParentKey(value),local).size>1;}
+function rB2ParentEvidence(docNo){
+ const key=rB2ParentKey(docNo);if(!key)return{exists:false,ambiguous:false,row:null};
+ const owners=rB2KnownParentOwners(key,rB2CollectParentOwners(rows));
+ if(owners.size>1)return{exists:true,ambiguous:true,row:null};
+ const matches=new Map();
+ for(const row of r706ActiveRows()){
+  if(rB2ParentKey(row["文號"])!==key&&!r706ActiveStages(row).some(stage=>r908StageMatchesDoc(stage,docNo)))continue;
+  const identity=rB2OwnerIdentity(row);matches.set(identity,row);
+  // Missing identity is unsafe; do not convert it to a logical document key.
+  if(typeof identity!=="string")return{exists:true,ambiguous:true,row:null};
+  owners.add(identity);
+ }
+ const ambiguous=owners.size>1;
+ return{exists:owners.size>0||matches.size>0,ambiguous,row:!ambiguous&&matches.size===1?matches.values().next().value:null};
+}
+function rB2ParentAmbiguous(docNo){return rB2ParentEvidence(docNo).ambiguous;}
+function rB2HasDocumentNo(docNo){return rB2ParentEvidence(docNo).exists;}
+function r706FindParentByDocNo(docNo){return rB2ParentEvidence(docNo).row;}
 function r908LatestDocNos(row){const list=r706ActiveStages(row),last=list[list.length-1];return last&&last["階段類型"]===R706_STAGE_SUPERVISOR?r908SupervisorDocNos(last):[r706Text(last&&last["文號"]||row&&row["文號"])].filter(Boolean);}
 function r706LatestDocNo(row){return r908LatestDocNos(row).join(R806_PARENT_DOCS_SEPARATOR);}
-function r806ParentContext(value){const docNos=r806ParentDocNos(value),entries=docNos.map(docNo=>{const row=r706FindParentByDocNo(docNo),expected=row?r706Expected(row):null,latestNos=row?r908LatestDocNos(row):[];return{docNo,row,expected,latest:r806ParentDocDisplay(latestNos),isLatest:latestNos.some(value=>r715ValueKey(value)===r715ValueKey(docNo))};}),types=Array.from(new Set(entries.filter(entry=>entry.expected&&!entry.expected.closed).map(entry=>entry.expected.type).filter(Boolean)));return{docNos,entries,parents:entries.map(entry=>entry.row).filter(Boolean),primary:entries[0]&&entries[0].row||null,type:types.length===1?types[0]:"",valid:docNos.length>0&&entries.every(entry=>entry.row&&entry.expected&&!entry.expected.closed&&entry.isLatest)&&types.length===1,mixed:types.length>1};}
+function r806ParentContext(value){const docNos=r806ParentDocNos(value),entries=docNos.map(docNo=>{const evidence=rB2ParentEvidence(docNo),row=evidence.row,expected=row?r706Expected(row):null,latestNos=row?r908LatestDocNos(row):[];return{docNo,row,ambiguous:evidence.ambiguous,expected,latest:r806ParentDocDisplay(latestNos),isLatest:latestNos.some(value=>r715ValueKey(value)===r715ValueKey(docNo))};}),types=Array.from(new Set(entries.filter(entry=>entry.expected&&!entry.expected.closed).map(entry=>entry.expected.type).filter(Boolean)));const ambiguous=entries.some(entry=>entry.ambiguous);return{docNos,entries,ambiguous,parents:ambiguous?[]:entries.map(entry=>entry.row).filter(Boolean),primary:ambiguous?null:entries[0]&&entries[0].row||null,type:types.length===1?types[0]:"",valid:docNos.length>0&&entries.every(entry=>entry.row&&entry.expected&&!entry.expected.closed&&entry.isLatest)&&types.length===1,mixed:types.length>1};}
 function r907LinkContractorParentUnits(stage,context){if(!stage||r706Text(stage["階段類型"])!==R706_STAGE_CONTRACTOR)return stage;const pairs=[];(context&&Array.isArray(context.entries)?context.entries:[]).forEach(parent=>{if(!parent||!parent.row)return;r706ActiveStages(parent.row).forEach(item=>{if(!item||item.deleted||r706Text(item["階段類型"])!==R706_STAGE_SUPERVISOR||!r908StageMatchesDoc(item,parent.docNo))return;r908SupervisorReplies(item).forEach(reply=>{if(r715ValueKey(reply["文號"])===r715ValueKey(parent.docNo))pairs.push({stage:item,reply});});});});stage[R894_PARENT_STAGE_REFS_FIELD]=Array.from(new Set(pairs.map(pair=>r706Text(pair.stage["階段UID"])).filter(Boolean)));stage[R894_PARENT_UNITS_FIELD]=r907ReplyUnitValues(pairs.map(pair=>pair.reply[R901_REPLY_UNIT_FIELD]));return stage;}
-function r806ParentSubjects(value){const subjects=[],seen=new Set();r806ParentDocNos(value).forEach(docNo=>{const meta=typeof r727ParentMeta==="function"?r727ParentMeta(docNo):null,row=r706FindParentByDocNo(docNo),subject=r706Text(meta&&meta.subject||row&&row["主旨"]);if(subject&&!seen.has(subject)){seen.add(subject);subjects.push(subject);}});return subjects.join(R806_PARENT_DOCS_SEPARATOR);}
+function r806ParentSubjects(value){if(r806ParentDocNos(value).some(rB2ParentAmbiguous))return"";const subjects=[],seen=new Set();r806ParentDocNos(value).forEach(docNo=>{const meta=typeof r727ParentMeta==="function"?r727ParentMeta(docNo):null,row=r706FindParentByDocNo(docNo),subject=r706Text(meta&&meta.subject||row&&row["主旨"]);if(subject&&!seen.has(subject)){seen.add(subject);subjects.push(subject);}});return subjects.join(R806_PARENT_DOCS_SEPARATOR);}
 function r706NextSeq(){return rOfficialNextItemPreview(rows);}
 function r706RefreshRegisterComputed(form){const get=n=>form.querySelector('[name="'+CSS.escape(n)+'"]'),type=form.dataset.r706StageType,source=r806ParentDocDisplay(form.dataset.r706Source),context=r806ParentContext(source),parent=context.primary;if(type===R706_STAGE_START){const due=get("到期日期 (監造)"),rem=get("距今日天數 (監造)"),receive=get("收文日期\n(監造)")||get("收文日期(監造)");if(due)due.value=r844StartProcessDueFromForm(form);if(rem)rem.value=r706Remaining(due?.value,r706No(get("是否需回覆")?.value));}else if(type===R706_STAGE_SUPERVISOR)r908RefreshReplyEntriesForm(form,parent,parent?r706Expected(parent).count:1,parent&&r706ActiveStages(parent));else if(type===R706_STAGE_CONTRACTOR){const due=get(R802_CONTRACTOR_PROCESS_DUE_FIELD),rem=get(R802_CONTRACTOR_PROCESS_DAYS_FIELD),record={"收文日期(監造)":get("收文日期(監造)")?.value||"",[R845_CONTRACTOR_PROCESS_LIMIT_FIELD]:get(R845_CONTRACTOR_PROCESS_LIMIT_FIELD)?.value||r706Text(parent&&parent["處理期限(日)\n(監造)"]),"展延日期":get(R799_EXTENSION_DATE_FIELD)?.value||""};if(due)due.value=r802ContractorProcessDue(parent||{},record);if(rem)rem.value=r706Remaining(due?.value,false);}if(type===R706_STAGE_START||type===R706_STAGE_CONTRACTOR){const days=get(R799_EXTENSION_DAYS_FIELD);if(days)days.value=r799ExtensionDaysText(get(R799_EXTENSION_DATE_FIELD)?.value);}}
 function buildRegisterForm(){
@@ -5368,12 +5415,12 @@ async function saveRegister(){
   const saveButton=$("#btnSaveRegister");if(saveButton?.disabled)return false;r1058SetSaveButtonBusy(saveButton,true);
   try{
    const form=$("#registerForm");r909VerifyRegisterSubjectPairs(form,true);const data=r706Collect(form),source=r806ParentDocDisplay(data[R806_PARENT_DOCS_FIELD]),context=r806ParentContext(source),parent=context.primary,type=source?context.type:(form.dataset.r706StageType||R706_STAGE_START);data[R806_PARENT_DOCS_FIELD]=source;
-   if(!source&&type!==R706_STAGE_START){toast("上階文號空白時只能建立起始文件。");return false;}if(source&&parent){const stageIssue=r1134StageSequenceIssue(parent);if(stageIssue.ok!==true){toast("既有階段順序異常："+stageIssue.label+"；目前應為 "+stageIssue.expected+"。請先至汐東收發文明細表「編輯記事內容」使用整階段修正，再回登錄表新增下一階。");return false;}}if(source&&!context.valid){const missing=context.entries.filter(x=>!x.row).map(x=>x.docNo),stale=context.entries.filter(x=>x.row&&!r908StageMatchesDoc(r706ActiveStages(x.row).at(-1),x.docNo)&&r706Text(x.latest).toLocaleLowerCase("zh-Hant")!==r706Text(x.docNo).toLocaleLowerCase("zh-Hant")).map(x=>x.docNo);if(missing.length)toast("找不到上階文號：『"+missing.join("、")+"』。");else if(stale.length)toast("上階文號不是目前最新處理文號：『"+stale.join("、")+"』。");else if(context.mixed)toast("多個上階文號的下一階段不一致；請勿混合監造文號與統包文號。");else toast("上階文號已結案或不可接續。");return false;}if(source&&type!==context.type){toast("階段順序不符；目前應新增 "+context.type+"。");return false;}
+   if(!source&&type!==R706_STAGE_START){toast("上階文號空白時只能建立起始文件。");return false;}if(source&&parent){const stageIssue=r1134StageSequenceIssue(parent);if(stageIssue.ok!==true){toast("既有階段順序異常："+stageIssue.label+"；目前應為 "+stageIssue.expected+"。請先至汐東收發文明細表「編輯記事內容」使用整階段修正，再回登錄表新增下一階。");return false;}}if(source&&context.ambiguous){toast("上階文號對應多筆資料，請先確認正確母文件，不可自動接續。");return false;}if(source&&!context.valid){const missing=context.entries.filter(x=>!x.row).map(x=>x.docNo),stale=context.entries.filter(x=>x.row&&!r908StageMatchesDoc(r706ActiveStages(x.row).at(-1),x.docNo)&&r706Text(x.latest).toLocaleLowerCase("zh-Hant")!==r706Text(x.docNo).toLocaleLowerCase("zh-Hant")).map(x=>x.docNo);if(missing.length)toast("找不到上階文號：『"+missing.join("、")+"』。");else if(stale.length)toast("上階文號不是目前最新處理文號：『"+stale.join("、")+"』。");else if(context.mixed)toast("多個上階文號的下一階段不一致；請勿混合監造文號與統包文號。");else toast("上階文號已結案或不可接續。");return false;}if(source&&type!==context.type){toast("階段順序不符；目前應新增 "+context.type+"。");return false;}
    let replyEntries=[];if(type===R706_STAGE_SUPERVISOR){r908RefreshReplyEntriesForm(form,parent,parent?r706Expected(parent).count:1,parent&&r706ActiveStages(parent));replyEntries=r908CollectSupervisorReplyEntries(form);if(!r908ValidateSupervisorReplyEntries(replyEntries))return false;replyEntries.filter(entry=>!entry.deleted).forEach(entry=>entry[R901_REPLY_UNIT_FIELD]=r907ReplyUnitValues(r901RememberReplyUnit(entry[R901_REPLY_UNIT_FIELD]))[0]||"");}else{const required=type===R706_STAGE_START?R706_REQUIRED_BASE:R706_REQUIRED_CONTRACTOR;for(const field of required)if(!r706Text(data[field])){toast("請填寫必要欄位：『"+field.replace(/\n/g,"")+"』。");return false;}}
    if(!["收文","發文"].includes(data["收/發文"])){toast("請選擇本階段收／發文。");return false;}
    const now=Date.now();let savedSeed=null,candidateRow=null;
    if(type===R706_STAGE_START){
-    if(r706FindParentByDocNo(data["文號"])){toast("文號已存在，請勿重複新增。");return false;}data["項次"]="";const row={...data,uid:uuid(),updatedAt:now,rev:now,deleted:false,tableId:TABLE_ID,dbName:DB_NAME,resourceKey:RESOURCE_KEY};delete row[R806_PARENT_DOCS_FIELD];r954CommitStartBaseEdit(row,data);row[R706_STAGE_HISTORY_KEY]=[r706NormalizeStage(r954CommitStartBaseEdit({"階段類型":R706_STAGE_START,"收/發文":data["收/發文"],"文號":row["文號"],"主旨":row["主旨"]},data),0,row)];candidateRow=ensureRow(row);savedSeed={docNo:r706Text(candidateRow["文號"]),rowUid:r706Text(candidateRow.uid||candidateRow.pk),rowKey:logicalKey(candidateRow),stageLabel:R706_STAGE_START,sourcePath:"r1061-register-save",locator:{kind:"rowStart",field:"文號"}};
+    if(rB2HasDocumentNo(data["文號"])){toast("文號已存在，請勿重複新增。");return false;}data["項次"]="";const row={...data,uid:uuid(),updatedAt:now,rev:now,deleted:false,tableId:TABLE_ID,dbName:DB_NAME,resourceKey:RESOURCE_KEY};delete row[R806_PARENT_DOCS_FIELD];r954CommitStartBaseEdit(row,data);row[R706_STAGE_HISTORY_KEY]=[r706NormalizeStage(r954CommitStartBaseEdit({"階段類型":R706_STAGE_START,"收/發文":data["收/發文"],"文號":row["文號"],"主旨":row["主旨"]},data),0,row)];candidateRow=ensureRow(row);savedSeed={docNo:r706Text(candidateRow["文號"]),rowUid:r706Text(candidateRow.uid||candidateRow.pk),rowKey:logicalKey(candidateRow),stageLabel:R706_STAGE_START,sourcePath:"r1061-register-save",locator:{kind:"rowStart",field:"文號"}};
    }else{
     const candidateParent={...parent},list=r706StageHistory(candidateParent,true),stage={"階段類型":type,"收/發文":data["收/發文"],[R806_PARENT_DOCS_FIELD]:source,[R806_PARENT_DOCS_LIST_FIELD]:context.docNos,"來源文號":context.docNos[0]||""};if(type===R706_STAGE_SUPERVISOR){stage[R908_SUPERVISOR_REPLIES_FIELD]=replyEntries;r908SyncSupervisorSummary(stage);}else{R706_CONTRACTOR_FIELDS.forEach(field=>stage[field]=data[field]||"");stage[R845_CONTRACTOR_PROCESS_LIMIT_FIELD]=r706Text(data[R845_CONTRACTOR_PROCESS_LIMIT_FIELD])||r706Text(parent["處理期限(日)\n(監造)"]);r907LinkContractorParentUnits(stage,context);}["文號","文件編號\n(來文)","文件名稱\n(來文)"].forEach(field=>r706SetUrl(stage,field,r706Url(data,field)));const normalizedStage=r706NormalizeStage(stage,list.length,candidateParent);list.push(normalizedStage);candidateParent[R706_STAGE_HISTORY_KEY]=list;candidateParent.updatedAt=now;candidateParent.rev=Math.max(Number(parent.rev||0)+1,now);r706ApplySummary(candidateParent);candidateRow=ensureRow(candidateParent);const candidateStages=r706ActiveStages(candidateRow),newStageUid=r706Text(normalizedStage["階段UID"]||normalizedStage.uid||normalizedStage.stageUid),canonicalStage=candidateStages.find(item=>r706Text(item&&item["階段UID"]||item&&item.stageUid||item&&item.uid)===newStageUid)||(()=>{for(let i=candidateStages.length-1;i>=0;i--){const item=candidateStages[i];if(item&&item["階段類型"]===type&&r715ValueKey(item["文號"])===r715ValueKey(normalizedStage["文號"]))return item;}return null;})()||candidateStages[candidateStages.length-1]||normalizedStage,canonicalStageUid=r706Text(canonicalStage&&canonicalStage["階段UID"]||canonicalStage&&canonicalStage.stageUid||canonicalStage&&canonicalStage.uid)||newStageUid,canonicalIndex=Math.max(0,r706StageHistory(candidateRow,true).findIndex(item=>r706Text(item&&item["階段UID"]||item&&item.stageUid||item&&item.uid)===canonicalStageUid));let targetDocNo=r706Text(canonicalStage&&canonicalStage["文號"]||normalizedStage["文號"]),targetReplyUid="";
     if(type===R706_STAGE_SUPERVISOR){
@@ -5710,12 +5757,12 @@ function r909OwnSubjectControl(form,docControl){const card=docControl&&docContro
 function r909SyncOwnDocumentSubject(form,docControl,direction){if(!form||!r909IsOwnDocumentControl(docControl))return false;const target=r909OwnSubjectControl(form,docControl);if(!target)return false;const docNo=r706Text(docControl.value),item=r909DocumentSubject(docNo,direction===undefined?r909StageDirection(form):direction);if(!docNo){r784NativeSetControlValue(target,"");target.dataset.r909SubjectSourceDoc="";return true;}if(!item){if(target.dataset.r909SubjectSourceDoc&&r715ValueKey(target.dataset.r909SubjectSourceDoc)!==r715ValueKey(docNo))r784NativeSetControlValue(target,"");target.dataset.r909SubjectSourceDoc=docNo;return false;}r784NativeSetControlValue(target,item.subject);target.dataset.r909SubjectSourceDoc=docNo;target.dataset.r909SubjectMode="own-document";return r706Text(target.value)===r706Text(item.subject);}
 function r897AutofillSubject(form,docNo,direction){const control=Array.from(form?.querySelectorAll("[name],[data-r908-field]")||[]).find(item=>r909IsOwnDocumentControl(item)&&r715ValueKey(item.value)===r715ValueKey(docNo))||Array.from(form?.querySelectorAll("[name],[data-r908-field]")||[]).find(r909IsOwnDocumentControl);return r909SyncOwnDocumentSubject(form,control,direction);}
 function r715ParentOptions(direction){
-  const wanted=r897NormalizeDirection(direction),out=r953CachedParentOptions(wanted),unique=new Set(out.map(item=>r715ValueKey(item.value))).size===out.length;
+  const wanted=r897NormalizeDirection(direction),localOwners=rB2CollectParentOwners(rows),out=r953CachedParentOptions(wanted).filter(item=>!rB2KnownParentAmbiguous(item.value,localOwners)),unique=new Set(out.map(item=>r715ValueKey(item.value))).size===out.length;
   window.__TASUN_R952_PARENT_OPTIONS_STATE__={count:out.length,direction:wanted||"全部",unique,authority:"all-active-stage-docnos+r908+legacy-fusion+canonical-event-direction+closed-parent-excluded+dedup",legacyNewFusion:true,editableMultiSelect:true,canonicalOwnDirectionSeparated:true,closedParentExcluded:true,at:Date.now()};
   window.__TASUN_R916_PARENT_OPTIONS_STATE__=window.__TASUN_R952_PARENT_OPTIONS_STATE__;window.__TASUN_R914_PARENT_OPTIONS_STATE__=window.__TASUN_R952_PARENT_OPTIONS_STATE__;window.__TASUN_R913_PARENT_OPTIONS_STATE__=window.__TASUN_R952_PARENT_OPTIONS_STATE__;return out;
 }
 function r727ParentMeta(docNo){
-  const key=r715ValueKey(docNo);if(!key)return null;
+  const key=r715ValueKey(docNo);if(!key||rB2ParentAmbiguous(docNo))return null;
   const visible=r715ParentOptions().find(item=>r715ValueKey(item.value)===key);if(visible)return visible;
   for(const row of r706ActiveRows()){
     const baseSubject=r706Text(row["主旨"]),stages=r706ActiveStages(row);

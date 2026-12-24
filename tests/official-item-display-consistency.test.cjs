@@ -20,7 +20,7 @@ test('register parent reference resolves original item by UID and does not subst
  const src=sources[1],a=src.indexOf('function r1046ParentRowSeqByDocNo('),b=src.indexOf('try{\n  window.__TASUN_OFFICIAL_DOCS_R611_NEXT_REGISTER_SEQ__',a);
  assert.ok(a>=0&&b>a);
  const rows=[{uid:'first',文號:'FIRST',項次:'5'},{uid:'second',文號:'SECOND',項次:'10'},{uid:'legacy',文號:'LEGACY'}];
- const fn=new Function('rows','r611ActiveUniqueRowsForSeq','r806ParentDocNos','r706Text','logicalKey','r897DocumentEvents','r715ValueKey','r706FindParentByDocNo','nextRegisterSeq','r783FindFormControl',helper(src)+src.slice(a,b)+'return {r1046ParentRowSeqByDocNo,r1046RegisterSeqValue};')(rows,()=>rows,x=>[x],x=>String(x??''),x=>x.uid,()=>[{docNo:'REPLY',parentUid:'second'}],x=>String(x??''),x=>rows.find(r=>r.文號===x),()=> '11',(form)=>({value:form.parent}));
+ const fn=new Function('rows','r611ActiveUniqueRowsForSeq','r806ParentDocNos','r706Text','logicalKey','r897DocumentEvents','r715ValueKey','r706FindParentByDocNo','rB2ParentAmbiguous','nextRegisterSeq','r783FindFormControl',helper(src)+src.slice(a,b)+'return {r1046ParentRowSeqByDocNo,r1046RegisterSeqValue};')(rows,()=>rows,x=>[x],x=>String(x??''),x=>x.uid,()=>[{docNo:'REPLY',parentUid:'second'}],x=>String(x??''),x=>rows.find(r=>r.文號===x),()=>false,()=> '11',(form)=>({value:form.parent}));
  assert.equal(fn.r1046ParentRowSeqByDocNo('FIRST'),'5');assert.equal(fn.r1046ParentRowSeqByDocNo('REPLY'),'10');assert.equal(fn.r1046RegisterSeqValue({parent:'LEGACY'}),'');assert.equal(fn.r1046RegisterSeqValue({parent:''}),'11');
 });
 test('statistics dedupe keeps raw item numbers; manager and statistics detail and Excel use stored parent item',()=>{
@@ -32,3 +32,50 @@ test('statistics dedupe keeps raw item numbers; manager and statistics detail an
 test('new item preview uses observed historical maximum without persisting an allocation',()=>{
  for(const src of sources.slice(0,2)){const fn=new Function(helper(src)+line(src,'function rOfficialNextItemPreview(')+'return rOfficialNextItemPreview;')();assert.equal(fn([{項次:2},{項次:10},{項次:17,deleted:true}]),'18');assert.equal(fn([]),'1');assert.equal(fn([{項次:Number.MAX_SAFE_INTEGER}]),'');}
 });
+
+function b2Compile(src,rows){
+ const a=src.indexOf('function rB2ParentKey('),b=src.indexOf('\nfunction r908LatestDocNos',a);
+ if(a<0||b<a)throw Error('missing B2 helper');
+ const norm=x=>String(x??'').trim();
+ return new Function('rows','r706Text','r706ActiveRows','r706ActiveStages','r908StageMatchesDoc',
+ 'let rB2RawParentOwners=new Map();\n'+src.slice(a,b)+'\nreturn {find:r706FindParentByDocNo,has:rB2HasDocumentNo,ambiguous:rB2ParentAmbiguous,capture:rB2CaptureParentOwners,collect:rB2CollectParentOwners};')(
+ rows,norm,()=>rows.filter(r=>!r.deleted),r=>Array.isArray(r["文件處理歷程"])?r["文件處理歷程"].filter(s=>!s.deleted):[],
+ (s,d)=>[s["文號"],...(Array.isArray(s["監造回覆明細清單"])?s["監造回覆明細清單"].filter(x=>!x.deleted).map(x=>x["文號"]):[])].some(x=>norm(x).toLowerCase()===norm(d).toLowerCase()));
+}
+function b2Cases(src){
+ const a={uid:'a',文號:'D',項次:'1',文件處理歷程:[{文號:'D'},{文號:'REPLY',監造回覆明細清單:[{文號:'SUB'}]}]},b={uid:'b',文號:'D',項次:'2'},c={uid:'c',文號:'D',項次:'6'},u={uid:'u',文號:'U',項次:'8'},gone={uid:'z',文號:'U',deleted:true};
+ const rows=[a,b,c,u,gone],original=JSON.stringify(rows),t=b2Compile(src,rows);
+ const collapsed=b2Compile(src,[a,u]);collapsed.capture(rows);
+ const hidden=b2Compile(src,[a,u]);hidden.capture([a,{uid:'b',文號:'OTHER',文件處理歷程:JSON.stringify([{文號:'REPLY'}])},u]);
+ const mismatch=b2Compile(src,[a]);mismatch.capture([b]);
+ const legacy=b2Compile(src,[u]);legacy.capture([u,{uid:'x',文號:'X',展延歷程:[{監造回覆文號:'U'}]}]);
+ return [
+ ['distinct UID ambiguity',t.find('D')===null&&t.ambiguous('D')],
+ ['order invariant',b2Compile(src,[c,b,a]).find('D')===null],
+ ['duplicate existence remains true',t.has('D')],
+ ['unique parent and deleted exclusion',t.find('U')===u&&!t.ambiguous('U')],
+ ['missing doc',t.find('MISSING')===null&&!t.has('MISSING')],
+ ['same UID root/stage',t.find('REPLY')===a&&t.find('SUB')===a],
+ ['raw duplicate survives projection',collapsed.find('D')===null&&collapsed.has('D')],
+ ['raw hidden stage conflict',hidden.find('REPLY')===null&&hidden.ambiguous('REPLY')],
+ ['raw/local owner mismatch',mismatch.find('D')===null],
+ ['legacy collision',legacy.find('U')===null],
+ ['read-only input',JSON.stringify(rows)===original],
+ ['raw capture does not retain deleted owner',!t.ambiguous('U')]
+ ];
+}
+test('B2 unique parent selection fails closed before and after raw cloud projection on both pages',()=>{
+ for(const src of sources.slice(0,2))for(const [name,ok] of b2Cases(src))assert.ok(ok,name);
+});
+test('B2 parent guards precede normal writes and preserve document existence checks',()=>{
+ for(const src of sources.slice(0,2)){
+  assert.ok(src.includes('if(rB2HasDocumentNo(data["文號"]))'));
+  assert.ok(src.includes('上階文號對應多筆資料'));
+  assert.ok(src.includes('rB2CaptureParentOwners(rawRows)'));
+ }
+ assert.ok(sources[0].includes('rB2CaptureParentOwners(rawRows);const prepared='));
+ assert.ok(sources[1].includes('docNos.some(rB2ParentAmbiguous)'));
+ assert.ok(sources[1].includes('if(source&&context.ambiguous)'));
+ assert.ok(sources[1].includes('if(!key||rB2ParentAmbiguous(docNo))return null;'));
+});
+
