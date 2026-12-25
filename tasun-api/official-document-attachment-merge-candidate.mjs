@@ -147,9 +147,35 @@ function authorityParams(authority,ordinary){
  conditions.push("(CAST(strftime('%s','now') AS INTEGER)*1000+999) < ?");params.push(authority.expiresAt);
  return {condition:conditions.join(' AND '),params};
 }
-async function guardedBatch({db,snapshot,rows,authority,ordinary}){
+// Official-document item allocation candidate. Dedicated counter in the
+// existing store; allocation and row CAS share one atomic D1 batch.
+// Root item is server authority; never rewrite historical stage records.
+const officialSequenceKey='tasun:sequence:official-documents';
+const officialMaxItem=Number.MAX_SAFE_INTEGER;
+const officialHistoryMax="COALESCE((SELECT MAX(CASE WHEN json_valid(data) THEN CAST(json_extract(data,'$.\"項次\"') AS INTEGER) ELSE 0 END) FROM tasun_rows WHERE resourceKey='official-documents'),0)";
+const officialSequenceMax="COALESCE((SELECT CAST(json AS INTEGER) FROM tasun_store WHERE id='tasun:sequence:official-documents'),0)";
+const officialSequenceValid="NOT EXISTS (SELECT 1 FROM tasun_store WHERE id='tasun:sequence:official-documents' AND (json IS NULL OR json='' OR json GLOB '*[^0-9]*' OR CAST(json AS INTEGER)<1 OR CAST(json AS INTEGER)>9007199254740991))";
+function officialItemWrite(db,row,prior,gate,condition,args){
+ if(prior){
+  const data=JSON.parse(row.data),previous=JSON.parse(prior.data);
+  // No item-edit operation exists on these pages. Both ordinary roles
+  // preserve the exact stored item (including missing/legacy values).
+  if(Object.hasOwn(previous,'項次'))data['項次']=previous['項次'];else delete data['項次'];
+  const sql="INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(CASE WHEN ("+condition+") AND ("+gate.condition+") THEN ? ELSE NULL END,?,?,?,?,?) ON CONFLICT(resourceKey,uid) DO UPDATE SET data=excluded.data,updatedAt=excluded.updatedAt,rev=excluded.rev,deleted=excluded.deleted";
+  return [db.prepare(sql).bind(...args,...gate.params,resource,row.uid,JSON.stringify(data),row.updatedAt,row.rev,row.deleted)];
+ }
+ if(row.deleted)deny('OFFICIAL_NEW_TOMBSTONE_UNCONFIRMED');
+ const token=crypto.randomUUID(),now=String(Date.now()),floor="MAX(0,"+officialHistoryMax+","+officialSequenceMax+")";
+ const reserve=db.prepare("INSERT INTO tasun_store(id,json,updatedAt,rev) SELECT ?,CAST("+floor+"+1 AS TEXT),?,? WHERE "+officialSequenceValid+" AND "+floor+" < ? ON CONFLICT(id) DO UPDATE SET json=excluded.json,updatedAt=excluded.updatedAt,rev=excluded.rev").bind(officialSequenceKey,now,token,officialMaxItem);
+ const valid="EXISTS (SELECT 1 FROM tasun_store WHERE id=? AND rev=? AND CAST(json AS INTEGER)>"+officialHistoryMax+" AND CAST(json AS INTEGER) BETWEEN 1 AND 9007199254740991)";
+ // A failed allocation, changed UID, or revoked authority triggers the
+ // original NOT NULL CAS rollback, including the reserved counter.
+ const insert=db.prepare("INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(CASE WHEN ("+condition+") AND ("+gate.condition+") AND ("+valid+") THEN ? ELSE NULL END,?,json_set(?,'$.\"項次\"',(SELECT json FROM tasun_store WHERE id=?)),?,?,?)").bind(...args,...gate.params,officialSequenceKey,token,resource,row.uid,row.data,officialSequenceKey,row.updatedAt,row.rev,row.deleted);
+ return [reserve,insert];
+}
+async function guardedBatch({db,snapshot,rows,authority,ordinary,itemNumbers=false}){
  if(!db||typeof db.batch!=='function'||!(snapshot instanceof Map)||!Array.isArray(rows)||(!ordinary&&rows.length!==1))deny('OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID',503);
- const gate=authorityParams(authority,ordinary),statements=[],seen=new Set();
+ const gate=authorityParams(authority,ordinary),statements=[],seen=new Set();let rowCount=0;
  for(const row of rows){
   const next=hydrate(row),old=snapshot.get(row.uid);
   if(seen.has(row.uid)||snapshot.has(row.uid)&&(!old||old.uid!==row.uid))deny('OFFICIAL_ATTACHMENT_SNAPSHOT_INVALID',503);
@@ -160,12 +186,14 @@ async function guardedBatch({db,snapshot,rows,authority,ordinary}){
   else if(!prior||old.deleted||row.deleted||row.updatedAt<=old.updatedAt||row.rev<=old.rev)deny('OFFICIAL_ATTACHMENT_BASE_CONFLICT');
   const condition=old?'EXISTS (SELECT 1 FROM tasun_rows WHERE resourceKey=? AND uid=? AND data IS ? AND updatedAt IS ? AND rev IS ? AND deleted IS ?)':'NOT EXISTS (SELECT 1 FROM tasun_rows WHERE resourceKey=? AND uid=?)';
   const args=old?[resource,row.uid,old.data,old.updatedAt,old.rev,old.deleted]:[resource,row.uid];
+  rowCount++;
+  if(ordinary&&itemNumbers){statements.push(...officialItemWrite(db,row,old,gate,condition,args));continue;}
   statements.push(db.prepare("INSERT INTO tasun_rows(resourceKey,uid,data,updatedAt,rev,deleted) VALUES(CASE WHEN ("+condition+") AND ("+gate.condition+") THEN ? ELSE NULL END,?,?,?,?,?) ON CONFLICT(resourceKey,uid) DO UPDATE SET data=excluded.data,updatedAt=excluded.updatedAt,rev=excluded.rev,deleted=excluded.deleted").bind(...args,...gate.params,resource,row.uid,row.data,row.updatedAt,row.rev,row.deleted));
  }
  if(!statements.length)return {count:0};
  let result;try{result=await db.batch(statements);}catch(e){if(/NOT NULL constraint failed: tasun_rows\.resourceKey/i.test(String(e?.message||'')))deny('ATTACHMENT_CONCURRENT_WRITE');deny('ATTACHMENT_WRITE_UNAVAILABLE',503);}
  if(!Array.isArray(result)||result.length!==statements.length||result.some(x=>x?.success!==true||x?.meta?.changes!==1))deny('ATTACHMENT_WRITE_UNCONFIRMED',503);
- return {count:statements.length};
+ return {count:rowCount};
 }
 export async function writeOfficialOrdinaryCandidateBatch(args){return guardedBatch({...args,ordinary:true});}
 // Server-only route entry: re-authorize before and after remote link verification.

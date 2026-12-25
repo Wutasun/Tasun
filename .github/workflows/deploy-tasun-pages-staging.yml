@@ -10,6 +10,15 @@ on:
         required: true
         default: false
         type: boolean
+      expected_sha:
+        description: "PR #243: exact approved candidate commit SHA"
+        required: false
+        type: string
+      confirm_isolation:
+        description: "PR #243: independently verified isolation and matching Staging Worker deployment"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -20,7 +29,7 @@ concurrency:
 
 jobs:
   deploy-staging-preview:
-    if: ${{ github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging) }}
+    if: ${{ (github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || (github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' && github.event_name == 'workflow_dispatch' && inputs.confirm_staging && inputs.confirm_isolation) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -39,14 +48,29 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Generate and verify a disposable release for PR 243
+        if: ${{ github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' }}
+        run: |
+          TASUN_CHANGED_FILES=publish-version_tasun_project_autoscan.mjs node publish-version_tasun_project_autoscan.mjs
+          node publish-version_tasun_project_autoscan.mjs --verify-only
+
       - name: Run existing regression checks
         run: node --test tests/*.test.*
 
       - name: Verify deployment scope
         shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = "refs/heads/fix/staging-auth-release-gate-20261203"
+          case "$GITHUB_REF" in
+            refs/heads/fix/staging-auth-release-gate-20261203) ;;
+            refs/heads/fix/detail-sync-transport-projection-r1261)
+              test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+              [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" = "$GITHUB_SHA" ]]
+              grep -Fxq 'TASUN_OFFICIAL_ITEM_NUMBERS = "1"' tasun-api/wrangler.staging.toml ;;
+            *) exit 1 ;;
+          esac
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           grep -Fxq 'name = "tasun-worker-staging"' tasun-api/wrangler.staging.toml
@@ -88,6 +112,39 @@ jobs:
           if staging not in Path('dist/tasun-resources.json').read_text(encoding='utf-8'):
               raise SystemExit('Staging resource API base was not applied')
           print(f'Redirected production Worker references in {changed} static files; no production Worker host remains.')
+          PY
+
+      - name: Verify exact Staging artifact after endpoint rewrite
+        if: ${{ github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Reuse the existing publisher in the disposable dist directory.
+          # Metadata-only input preserves its generated build identity while
+          # recalculating the actual four-page artifact digests after remapping.
+          mkdir -p dist/.github/workflows
+          cp .github/workflows/release-version.yml dist/.github/workflows/release-version.yml
+          (
+            cd dist
+            TASUN_CHANGED_FILES=tasun-version.json node publish-version_tasun_project_autoscan.mjs
+            node publish-version_tasun_project_autoscan.mjs --verify-only
+          )
+          rm -f dist/.github/workflows/release-version.yml
+          rmdir dist/.github/workflows dist/.github
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          root = Path('dist')
+          manifest = json.loads((root / 'tasun-version.json').read_text(encoding='utf-8'))
+          generated = json.loads(Path('tasun-version.json').read_text(encoding='utf-8'))
+          assert manifest['version'] == generated['version']
+          assert manifest['releaseSequence'] == generated['releaseSequence']
+          for f in root.rglob('*'):
+              if f.is_file():
+                  assert b'tasun-worker.wutasun.workers.dev' not in f.read_bytes(), str(f)
+          assert not (root / '.github').exists()
+          assert not (root / 'tasun-api').exists()
+          print('Verified remapped disposable Staging artifact; no production Worker host or workflow directory.')
           PY
 
       - name: Verify the selected Pages deployment remains a preview
