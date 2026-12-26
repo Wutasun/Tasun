@@ -4147,7 +4147,12 @@ function r773CompareRowsDeterministic(a,b){
   const uidOrder=norm(a&&a.uid||a&&a.pk).localeCompare(norm(b&&b.uid||b&&b.pk),"en",{numeric:true,sensitivity:"base"});if(uidOrder)return uidOrder;
   return r772StableRowSignature(a).localeCompare(r772StableRowSignature(b),"en",{numeric:true,sensitivity:"variant"});
 }
-function logicalKey(row){const uid=norm(row&&row.uid||row&&row.pk);if(uid)return "uid::"+uid;const doc=normalizeText(row&&row["文號"]);return doc?"doc::"+doc.toLowerCase():"uid::";}
+function logicalKey(row){
+  // UID is the persisted mother-row identity; document numbers are searchable fields.
+  const uid=norm(row&&row.uid||row&&row.pk);
+  if(uid)return "uid::"+uid;const doc=normalizeText(row&&row["文號"]);
+  return doc?"doc::"+doc.toLowerCase():"uid::";
+}
 // UID scope: do not infer ownership of a cached or journal row from a document number.
 function rOfficialUidScope(local,remote,journal){
  const uid=r=>typeof r?.uid==="string"&&r.uid?r.uid:"",doc=r=>normalizeText(r?.["文號"]||"").toLowerCase(),remoteUids=new Set(),remoteDocs=new Set(),allDocs=new Set();
@@ -5195,7 +5200,7 @@ function rOfficialClassifyTransportPair(row,raw,hasMutation){
 }
 function r837BuildMergePlan(expected,remote,reason){
   const exp=rOfficialExactDeltaRows(Array.isArray(expected)?expected:[]),got=r865PureWorkerRows(Array.isArray(remote)?remote:[],"merge-plan-remote"),gm=new Map(got.map(r=>[r865PureWorkerLogicalKey(r),r])),delta=[],reasons={missing:0,deleted:0,content:0,metadata:0,metadataAdopted:0,projection:0,attachment:0,identity:0};
-  exp.forEach(r=>{const key=logicalKey(r),x=gm.get(key);if(!x){delta.push(r);reasons.missing++;return;}if(r.uid!==x.uid){reasons.identity++;return;}if(r774Boolean(x.deleted)!==r774Boolean(r.deleted)){delta.push(r);reasons.deleted++;return;}if(r865ComparableBusinessSignature(x)!==r865ComparableBusinessSignature(r)){delta.push(r);reasons.content++;return;}if(!r835MetadataEquivalent(x,r)){reasons.metadata++;reasons.metadataAdopted++;}});
+  const knownDocs=new Set(got.map(row=>normalizeText(row["文號"]||"").toLowerCase()).filter(Boolean)),newDocs=new Set();exp.forEach(r=>{const key=logicalKey(r),x=gm.get(key);if(!x){const doc=normalizeText(r["文號"]||"").toLowerCase();if(doc&&(knownDocs.has(doc)||newDocs.has(doc))){reasons.identity++;return;}if(doc)newDocs.add(doc);delta.push(r);reasons.missing++;return;}if(r.uid!==x.uid){reasons.identity++;return;}if(r774Boolean(x.deleted)!==r774Boolean(r.deleted)){delta.push(r);reasons.deleted++;return;}if(r865ComparableBusinessSignature(x)!==r865ComparableBusinessSignature(r)){delta.push(r);reasons.content++;return;}if(!r835MetadataEquivalent(x,r)){reasons.metadata++;reasons.metadataAdopted++;}});
   const hasMutation=!!r1092ReadLocalMutation()||unsaved;
   const prepared=rOfficialExactDeltaRows(delta.filter(row=>{const kind=rOfficialClassifyTransportPair(row,gm.get(r865PureWorkerLogicalKey(row)),hasMutation);if(kind==="projection"||kind==="attachment"||kind==="identity"){reasons[kind]++;return false;}return true;})),mergeRows=prepared,confirmationOnly=false;
   // Do not send a partial batch while another delta still needs proof. In
