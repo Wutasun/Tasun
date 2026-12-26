@@ -102,7 +102,7 @@ export function mountOfficialDocumentAttachmentWizard({host,flowOptions,project,
   // current document before the journal can be cleared.
   if(await project(result)!==true)throw Object.assign(Error('ATTACHMENT_WRITE_UNCONFIRMED'),{code:'ATTACHMENT_WRITE_UNCONFIRMED'});
   if(result.abandoned){await flow.acknowledgeAbandoned(result);status('已採用目前雲端資料；未刪除 Dropbox 檔案。');}
-  else{await flow.acknowledgeProjection(result);status(result.unchanged?'既有附件與原連結一致，已完成獨立雲端讀回；未重送、未修改資料。':'單筆附件已儲存並完成雲端讀回。');}
+  else{await flow.acknowledgeProjection(result);status(result.superseded?'目前雲端附件及版本已核對；未重送、未修改資料。':result.unchanged?'既有附件與原連結一致，已完成獨立雲端讀回；未重送、未修改資料。':'單筆附件已儲存並完成雲端讀回。');}
   onComplete(result);close();
  }
  const save=button('儲存 5',()=>run(async()=>finish(await flow.save())));
