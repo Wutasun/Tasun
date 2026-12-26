@@ -234,7 +234,7 @@ test('newer persisted attachment recovery: exact current proof, no resend, uncha
   const y=setup(opt);await assert.rejects(y.flow.recoverReadback());assert.ok(y.map.has(key));assert.equal(y.calls.length,1);
  }
  for(const base of [{...current,previousAttachment:'different'},{...current,rev:19},{...current,updatedAt:19}]){
-  const y=setup({base});const out=await y.flow.recoverReadback();assert.notEqual(out.superseded,true);assert.equal(y.map.get(key),original);assert.equal(y.calls[0].body.base.rev,20);
+  const y=setup({base});await assert.rejects(y.flow.recoverReadback());assert.equal(y.map.get(key),original);assert.equal(y.calls.length,0);
  }
  const z=setup({base:{...current,target:{...target,direction:'發文'}}});await assert.rejects(z.flow.recoverReadback());assert.equal(z.calls.length,0);
  const noReceipt=setup();await assert.rejects(noReceipt.flow.acknowledgeProjection({journal,proof:{ok:true},superseded:true}));assert.equal(noReceipt.map.get(key),original);
