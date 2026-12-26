@@ -217,3 +217,25 @@ test('persisted original hash prevents same-size different selection from adopti
  await assert.rejects(f.adoptExisting(new File([new Uint8Array(25).fill(1)],'qa.pdf')),/ATTACHMENT_CONTENT_MISMATCH/);
  assert.equal(x.calls.filter(c=>c.op==='adopt-existing').length,0);assert.equal(f.state().pending,'upload-pending');
 });
+
+test('newer persisted attachment recovery: exact current proof, no resend, unchanged original journal until projection',async()=>{
+ const target={rowUid:'row',stageUid:'stage',stageType:'起始文件',replyUid:'',docNo:'QA-001',field:'文號',direction:'收文'};
+ const journal={owner:'qa',page:'detail',formId:'old',base:{target,rev:7,updatedAt:9,previousAttachment:''},phase:'sent',name:'qa.pdf',folder:'/qa',nextAttachment:url,nextRev:20,nextUpdatedAt:20};
+ const current={target,rev:30,updatedAt:31,previousAttachment:url};
+ const key='tasun:official-documents:attachment-journal:v1:qa',original=JSON.stringify(journal);
+ function setup({base=current,alter=()=>{},denied=false,changed=false}={}){
+  const map=new Map([[key,original],['unrelated-mutation','keep']]),calls=[];
+  const flow=createOfficialAttachmentFlow({page:'detail',base,formId:'new',getSession:()=>({user:'qa',role:'write'}),isCurrent:()=>true,isEnabled:()=>true,storage:{getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)},locks:{request:(_k,_o,fn)=>fn()},request:async(op,body)=>{calls.push({op,body});if(denied)throw Error('403');const b=body.base,r={ok:true,uid:b.target.rowUid,target:b.target,rev:b.rev,updatedAt:b.updatedAt,attachment:b.previousAttachment,row:{uid:b.target.rowUid,rev:b.rev,updatedAt:b.updatedAt,deleted:false}};alter(r);if(changed)map.set(key,JSON.stringify({...journal,name:'changed.pdf'}));return r;}});
+  return {flow,map,calls};
+ }
+ const x=setup();const out=await x.flow.recoverReadback();assert.equal(out.superseded,true);assert.deepEqual(x.calls,[{op:'readback',body:{page:'detail',base:current}}]);assert.equal(x.map.get(key),original);await assert.rejects(x.flow.acknowledgeProjection({...out,proof:{...out.proof,rev:99}}));assert.equal(x.map.get(key),original);
+ await x.flow.acknowledgeProjection(out);assert.equal(x.map.has(key),false);assert.equal(x.map.get('unrelated-mutation'),'keep');
+ for(const opt of [{denied:true},{changed:true},{alter:r=>r.attachment='wrong'},{alter:r=>r.row.rev++},{alter:r=>r.row.deleted=true},{alter:r=>r.target={...target,replyUid:'other'}},{alter:r=>r.rev++}]){
+  const y=setup(opt);await assert.rejects(y.flow.recoverReadback());assert.ok(y.map.has(key));assert.equal(y.calls.length,1);
+ }
+ for(const base of [{...current,previousAttachment:'different'},{...current,rev:19},{...current,updatedAt:19}]){
+  const y=setup({base});const out=await y.flow.recoverReadback();assert.notEqual(out.superseded,true);assert.equal(y.map.get(key),original);assert.equal(y.calls[0].body.base.rev,20);
+ }
+ const z=setup({base:{...current,target:{...target,direction:'發文'}}});await assert.rejects(z.flow.recoverReadback());assert.equal(z.calls.length,0);
+ const noReceipt=setup();await assert.rejects(noReceipt.flow.acknowledgeProjection({journal,proof:{ok:true},superseded:true}));assert.equal(noReceipt.map.get(key),original);
+});
