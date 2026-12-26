@@ -58,7 +58,7 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
  const initial=getSession(),owner=initial?.user,role=initial?.role;
  if(!text(owner)||!['admin','write'].includes(role))fail('ATTACHMENT_FORBIDDEN');
  const key=scope+encodeURIComponent(owner);
- let closed=false,epoch=0,cap=null,folder='',root='',folders=[],file=null,busy=false;
+ let closed=false,epoch=0,cap=null,folder='',root='',folders=[],file=null,busy=false,supersededReceipt=null;
  function current(){const s=getSession();return !closed&&s?.user===owner&&s?.role===role&&isCurrent()===true&&isEnabled()===true;}
  function check(){if(!current())fail('ATTACHMENT_CONTEXT_CHANGED');}
  function read(){
@@ -76,6 +76,9 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
  const context=()=>({page,base});
  function matching(j){return j?.owner===owner&&j.page===page&&sameTarget(j.base.target,base.target);}
  function original(j){return matching(j)&&j.formId===formId&&same(j.base,base);}
+ // A newer exact persisted base is not an old transaction receipt.
+ function superseded(j){return matching(j)&&j.phase==='sent'&&base.previousAttachment===j.nextAttachment&&base.rev>=j.nextRev&&base.updatedAt>=j.nextUpdatedAt&&(base.rev>j.nextRev||base.updatedAt>j.nextUpdatedAt);}
+ function currentProof(r,j){return superseded(j)&&r?.ok===true&&r.uid===base.target.rowUid&&sameTarget(r.target,base.target)&&r.rev===base.rev&&r.updatedAt===base.updatedAt&&r.attachment===j.nextAttachment&&r.row?.uid===r.uid&&r.row.rev===r.rev&&r.row.updatedAt===r.updatedAt&&(r.row.deleted===false||r.row.deleted===0||r.row.deleted===undefined);}
  function canAdoptExisting(j){return matching(j)&&same(j.base,base)&&j.phase==='upload-pending'&&num(j.size)&&j.size>0;}
  const recoveryArgs=j=>j.recoveryHash?{recoveryHash:j.recoveryHash,recoverySize:j.size}:{};
  const recoveryVerified=(r,j)=>restricted(r)&&r.url===j.nextAttachment&&r.folder.toLowerCase()===j.folder.toLowerCase()&&(!j.recoveryHash||r.contentMatched===true);
@@ -179,6 +182,15 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
   },{allowPending:true}),
   recoverReadback:()=>perform(async after=>{
    const j=read();if(!matching(j)||j.phase!=='sent')fail('ATTACHMENT_PENDING');
+   supersededReceipt=null;
+   if(superseded(j)){
+    const r=await request('readback',context());after();
+    if(!same(read(),j)||!currentProof(r,j))fail('ATTACHMENT_WRITE_UNCONFIRMED');
+    const result={ok:true,superseded:true,proof:copy(r),journal:copy(j)};
+    supersededReceipt=copy(result);return result;
+   }
+   // A newer but non-matching base cannot fall back to the old receipt.
+   if(base.rev>j.nextRev||base.updatedAt>j.nextUpdatedAt)fail('ATTACHMENT_WRITE_UNCONFIRMED');
    const r=await request('readback',{page,base:{target:j.base.target,rev:j.nextRev,updatedAt:j.nextUpdatedAt,previousAttachment:j.nextAttachment}});
    after();if(!same(read(),j)||!exact(r,j))fail('ATTACHMENT_WRITE_UNCONFIRMED');return {ok:true,proof:copy(r),journal:copy(j)};
   },{allowPending:true}),
@@ -195,7 +207,7 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
    after();clear(j);return true;
   },{allowPending:true}),
   // Page must install the independently read cloud row before calling this.
-  acknowledgeProjection:({journal,proof,unchanged})=>perform(async after=>{const j=read();if(!same(j,journal)||!(unchanged===true?original(j)&&j.phase==='prepared'&&unchangedAdoption(j)&&unchangedProof(proof,j):j.phase==='sent'&&exact(proof,j)))fail('ATTACHMENT_WRITE_UNCONFIRMED');after();clear(j);return true;},{allowPending:true}),
-  close:()=>{closed=true;epoch++;cap=null;file=null;folders=[];},
+  acknowledgeProjection:({journal,proof,unchanged,superseded: newer})=>perform(async after=>{const j=read();if(!same(j,journal)||!(newer===true?supersededReceipt&&same(supersededReceipt.journal,j)&&same(supersededReceipt.proof,proof)&&currentProof(proof,j):unchanged===true?original(j)&&j.phase==='prepared'&&unchangedAdoption(j)&&unchangedProof(proof,j):j.phase==='sent'&&exact(proof,j)))fail('ATTACHMENT_WRITE_UNCONFIRMED');after();clear(j);supersededReceipt=null;return true;},{allowPending:true}),
+  close:()=>{closed=true;epoch++;cap=null;file=null;folders=[];supersededReceipt=null;},
  };
 }
