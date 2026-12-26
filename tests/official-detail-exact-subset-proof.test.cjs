@@ -20,3 +20,31 @@ test('complete exact generation is covered',()=>assert.equal(proof(cloud,cloud,f
 test('changed revision is not covered',()=>assert.equal(proof([{...cloud[0],rev:11}],cloud,false),false));
 test('changed attachment or tombstone is not covered',()=>{assert.equal(proof([{...cloud[0],附件:'fictional-attachment'}],cloud,false),false);assert.equal(proof([{...cloud[0],deleted:true}],cloud,false),false);});
 test('duplicate logical key or local UID is not covered',()=>{assert.equal(proof([cloud[0]],[...cloud,{...cloud[0],uid:'other'}],false),false);assert.equal(proof([cloud[0],cloud[0]],cloud,false),false);});
+
+test('51/183 dataset receipt requires exact raw mirrors and complete candidate',()=>{
+ const remote=Array.from({length:183},(_,i)=>({...cloud[0],uid:'qa-'+i,文號:'QA-'+i,項次:i+1,歷程:[i],附件:[i]}));
+ const local=remote.slice(0,51);
+ const legacy={resourceKey:'official-documents',pageKey:'detail',reason:'detail-save-local',uid:'',docNo:'',rows:51,at:10,mutationRevision:10};
+ const check=new Function('rOfficialSyncExactCloudSubset','RESOURCE_KEY','PAGE_KEY',source.slice(source.indexOf('function rOfficialDatasetProof('),start)+'return rOfficialDatasetProof;')(proof,'official-documents','detail');
+ const run=(m=legacy,mirror=local,candidate=remote)=>check(m,local,[mirror],remote,candidate);
+ assert.equal(run(),true);
+ assert.equal(run({...legacy,scope:'dataset'}),true);
+ for(const patch of [{scope:'row'},{uid:'qa-1'},{reason:'other'},{rows:50},{pageKey:'other'},{at:0}])assert.equal(run({...legacy,...patch}),false);
+ for(const patch of [{附件:[]},{歷程:[]},{deleted:true},{項次:3},{rev:11},{uid:'unknown'}])assert.equal(run(legacy,[{...local[0],...patch}]),false);
+ assert.equal(run(legacy,local,remote.slice(1)),false);
+ assert.equal(run(legacy,local,[...remote.slice(0,-1),{...remote.at(-1),歷程:[]}]),false);
+});
+
+test('dataset commit validates before storage, preserves persistent mirrors and blocks quota failure',()=>{
+ const body=source.slice(source.indexOf('function r837PersistCanonicalLocalGeneration('),source.indexOf('// The roundtrip candidate'));
+ const writes=[];
+ const session={setItem(k,v){writes.push(v)},getItem(){return writes.at(-1)}};
+ const commit=new Function('sessionStorage','window','LOCAL_KEY','RESOURCE_KEY','r792PrepareSyncRows','r835CollapseKnownLocalRows','rOfficialAssertNoDeferredReplay','r774ActiveCount','r792RecordSyncDiagnostic',body+'return r837PersistCanonicalLocalGeneration;')(session,{},'fixture','official-documents',x=>x,x=>x,()=>{},x=>x.length,()=>{});
+ assert.throws(()=>commit(cloud,'verified-worker-readback',()=>{throw Error('changed')}),/changed/);
+ assert.equal(writes.length,0);
+ commit(cloud,'verified-worker-readback',candidate=>assert.deepEqual(candidate,cloud));
+ assert.deepEqual(writes,[JSON.stringify(cloud)]);
+ session.setItem=()=>{throw Error('quota')};
+ assert.throws(()=>commit(cloud,'verified-worker-readback',()=>{}),/DATASET_STORAGE/);
+ assert.equal(writes.length,1);
+});
