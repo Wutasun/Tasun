@@ -189,6 +189,8 @@ export function createOfficialAttachmentFlow({page,base,formId,getSession,isCurr
     const result={ok:true,superseded:true,proof:copy(r),journal:copy(j)};
     supersededReceipt=copy(result);return result;
    }
+   // A newer but non-matching base cannot fall back to the old receipt.
+   if(base.rev>j.nextRev||base.updatedAt>j.nextUpdatedAt)fail('ATTACHMENT_WRITE_UNCONFIRMED');
    const r=await request('readback',{page,base:{target:j.base.target,rev:j.nextRev,updatedAt:j.nextUpdatedAt,previousAttachment:j.nextAttachment}});
    after();if(!same(read(),j)||!exact(r,j))fail('ATTACHMENT_WRITE_UNCONFIRMED');return {ok:true,proof:copy(r),journal:copy(j)};
   },{allowPending:true}),
