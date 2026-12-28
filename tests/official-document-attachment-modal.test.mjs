@@ -451,7 +451,7 @@ test('known attachment-base rejection is terminal for transport and roundtrip, n
  assert.equal(isRejected(Object.assign(Error('OFFICIAL_ATTACHMENT_BASE_REQUIRED:/api/tasun/merge:409'),{status:409})),true);
  assert.equal(isRejected(Object.assign(Error('OFFICIAL_ATTACHMENT_BASE_REQUIRED'),{status:500})),false);
  assert.equal(isRejected(Object.assign(Error('OTHER_CONFLICT'),{status:409})),false);
- assert.match(src,/mode==="merge"&&rOfficialSyncBaseRejected\(errObj\)/);
+ assert.match(src,/mode==="merge"&&\(rOfficialSyncBaseRejected\(errObj\)\|\|r1092ReadLocalMutation\(\)\)/);
  assert.match(src,/if\(rOfficialSyncBaseRejected\(e\)\)throw e;/);
  assert.match(src,/同步未完成\(附件基準衝突\)/);
 });
@@ -478,8 +478,8 @@ test('accepted cloud authority with display-only alias projection uses the raw s
  }
  assert.equal(raw[0].derived,'yesterday');assert.equal(Object.hasOwn(raw[0],'文號URL'),false);
  assert.match(src,/cloudReadOnlyCandidate=rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,localPreview,remoteFirst,/);
- assert.match(src,/const rawReadOnly=\(cloudReadOnlyCandidate&&rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,rows,remoteFirst,/);
- assert.match(src,/cloudCoversLocal\?JSON\.parse\(JSON\.stringify\(expected\)\):expected/);
+ assert.match(src,/const rawReadOnly=recovering\|\|\(cloudReadOnlyCandidate&&rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,preview,remoteFirst,/);
+ assert.match(src,/const preview=r792PrepareSyncRows\(r835CollapseKnownLocalRows\(JSON\.parse\(JSON\.stringify\(expected\)\)/);
  assert.match(src,/testGenerated\|\|rawReadOnly\?r877VerifyPureWorkerSnapshot\(expected,remoteFirst\)/);
 });
 
@@ -513,7 +513,7 @@ test('computed date projection and proven current document link do not create a 
  assert.equal(raw[0]['距今日天數\n(監造)'],'剩2天');
  assert.match(src,/projectionOnly=\(rOfficialSyncSameProjection/);
  assert.match(src,/rOfficialSyncComputedProjectionEqual\(localPreview,remoteFirst,/);
- assert.match(src,/rOfficialSyncComputedProjectionEqual\(rows,remoteFirst,/);
+ assert.match(src,/rOfficialSyncComputedProjectionEqual\(preview,remoteFirst,/);
 });
 
 
