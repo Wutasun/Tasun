@@ -48,6 +48,11 @@ test('no speculative or failed generation persistence',()=>{
 
 // Exercise the actual sync controller with isolated storage and transport.
 const vm=require('node:vm');
+const cut=(a,b)=>{
+ const from=source.indexOf(a),to=source.indexOf(b,from);
+ assert.ok(from>=0&&to>from,'missing page code: '+a);
+ return source.slice(from,to);
+};
 async function runPending(mode){
  const marker=JSON.stringify(legacy),events=[],noop=()=>{},identity=x=>x;
  const storage=()=>{const data=new Map([['marker',marker],['primary',JSON.stringify(preview)]]);
@@ -57,9 +62,11 @@ async function runPending(mode){
  const packet=()=>({rows:structuredClone(full),protocolId:'test',snapshots:[{rawRows:structuredClone(full)}]});
  const first=packet(),ctx={sessionStorage,localStorage,window:{},rows:structuredClone(preview),unsaved:false,
   RESOURCE_KEY:'docs',PAGE_KEY:'detail',LOCAL_KEY:'primary',LOCAL_MIRROR_KEYS:['primary'],parseCloudRows:identity,R1092_LOCAL_MUTATION_KEY:'marker',
-  R792_SYNC_DEADLINE_MS:30000,R876_DETAIL_INITIAL_READBACK_HANDOFF:false,rOfficialFreshMutation:'',
-  safeJson:JSON.parse,r1092ReadLocalMutation:()=>JSON.parse(sessionStorage.getItem('marker')),
-  readSession:()=>({user:'fixture',role:'write'}),canWrite:()=>true,r710ReadFastLocal:()=>({rows:preview}),
+  R792_SYNC_DEADLINE_MS:30000,R876_DETAIL_INITIAL_READBACK_HANDOFF:false,
+  safeJson:JSON.parse,r1092ReadLocalMutation:()=>JSON.parse(sessionStorage.getItem('marker')||localStorage.getItem('marker')),
+  readSession:()=>({user:'fixture',role:'write'}),canWrite:()=>true,
+  r1058TargetVisible:(rows,target)=>rows.some(x=>x.文號===target.docNo),
+  r835MetadataEquivalent:(a,b)=>a.uid===b.uid&&a.rev===b.rev&&a.updatedAt===b.updatedAt,
   r774CollectKnownLocalRows:()=>structuredClone(preview),r774ActiveCount:a=>a.filter(x=>!x.deleted).length,
   r774Boolean:Boolean,r865PureWorkerLogicalKey:x=>x.文號,rOfficialItemNumber:x=>x.項次,
   r1078InitialCloudRead:async()=>{events.push('first');return first;},
@@ -73,15 +80,61 @@ async function runPending(mode){
  for(const name of 'r865PureWorkerRows r792PrepareSyncRows r835CollapseKnownLocalRows'.split(' '))ctx[name]=identity;
  ctx.r835CollapseKnownLocalRows=a=>[...new Map(a.map(row=>[row.uid,row])).values()];
  for(const name of ('r774DatasetDigest r894ReadVerifiedDigest r1092ReusableVerifiedReceipt r894BackgroundReason r858SetDuplicateCloudAuthoritative r774ClearDeviceCloudEndpointOverrides r774ClearFalseConfirmedMarkers r774SetRoundTripState r792SetStatusForRun r792AssertRun r865LooksLikeR506ConcatenatedGeneration r836FindTestHydrationMarker r876DetailTestInvocationMarker rOfficialSyncSubsetJournalHold rOfficialSyncExtensionSummaryCovered rOfficialSyncSameProjection rOfficialSyncComputedProjectionEqual rOfficialSyncRawAuthorityEligible r792RecordSyncDiagnostic rOfficialAssertNoDeferredReplay r865PureWorkerDigest r894WriteVerifiedDigest r1070NeedsTerminalRender r861DisarmSyncTerminalLease r1129CancelTransientRetry rOfficialSyncBaseRejected').split(' '))ctx[name]=noop;
- const cut=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
- const code=source.slice(stableStart,stableEnd)+cut('function r1092ClearLocalMutation(','let rOfficialFreshMutation')+
+ let receipt=null;
+ ctx.r774DatasetDigest=JSON.stringify;
+ ctx.r894ReadVerifiedDigest=()=>receipt;
+ ctx.r894WriteVerifiedDigest=digest=>{receipt={digest};};
+ const code=source.slice(stableStart,stableEnd)+cut('function r1092ClearLocalMutation(','function r519CloudConfirmStorageKey(')+
+  cut('function r710ReadOne(','function r710AfterPaint(')+
   cut('function rOfficialMutationScope(','function rOfficialSyncSubsetJournalHold(')+
   cut('async function authoritySyncCoreR710(','function r837EnsureTerminalSyncState(');
  const ok=await vm.runInNewContext(code+'\nauthoritySyncCoreR710("open",1)',ctx);
+ if(mode==='reload'){
+  assert.equal(ok,true);
+  assert.equal(sessionStorage.getItem('marker'),null);
+  assert.equal(localStorage.getItem('primary'),JSON.stringify(preview));
+  for(const target of [null,{docNo:'D0'}]){
+   assert.equal(ctx.r710ReadFastLocal(target).rows.length,183);
+  }
+  const verifiedReceipt=receipt;
+  receipt=null;
+  assert.deepEqual(ctx.r710ReadFastLocal().rows,preview);
+  receipt=verifiedReceipt;
+  for(const patch of [{rev:42},{uid:'changed'},{附件:''},{項次:999},{歷程:[]},{deleted:true}]){
+   sessionStorage.setItem('primary',JSON.stringify([{...full[0],...patch},...full.slice(1)]));
+   receipt={digest:sessionStorage.getItem('primary')};
+   assert.deepEqual(ctx.r710ReadFastLocal().rows,preview);
+  }
+  sessionStorage.setItem('primary',JSON.stringify(full));
+  receipt=verifiedReceipt;
+  localStorage.setItem('marker',marker);
+  assert.deepEqual(ctx.r710ReadFastLocal().rows,preview);
+ }
  return {ok,events,rows:JSON.parse(sessionStorage.getItem('primary')).length,marker:sessionStorage.getItem('marker')};
 }
 test('controller commits only after independent read, never merges a legacy marker',async()=>{
  assert.deepEqual(await runPending('ok'),{ok:true,events:['first','second','save','clear','clear'],rows:183,marker:null});
+});
+test('reload and document handoff prefer the verified session superset only with exact coverage',async()=>{
+ await runPending('reload');
+});
+for(const failure of ['quota','silent'])test('failed marker write ('+failure+') blocks ordinary synchronization',()=>{
+ const store=()=>({getItem:()=>null,setItem(){
+  if(failure==='quota')throw new DOMException('fixture','QuotaExceededError');
+ }});
+ const ctx={localStorage:store(),sessionStorage:store(),rows:structuredClone(preview),window:{},
+  readSession:()=>({user:'fixture',role:'write'}),RESOURCE_KEY:'docs',PAGE_KEY:'detail',BUILD:'fixture',
+  safeJson:JSON.parse,r1113MarkLocalMutationRevision(){},r774ClearFalseConfirmedMarkers(){}};
+ vm.runInNewContext(cut('const R1092_LOCAL_MUTATION_KEY=','function r519CloudConfirmStorageKey(')+
+   cut('function rOfficialMutationScope(','function rOfficialSyncExactCloudSubset('),ctx);
+ let marked;
+ try{marked=ctx.r1092MarkLocalMutation({reason:'detail-save-local',uid:'u0'});}
+ catch(error){assert.equal(error.code,'OFFICIAL_PENDING_UNCONFIRMED');}
+ assert.ok(!marked);
+ let pending;
+ try{pending=ctx.rOfficialMutationSnapshot();}
+ catch(error){assert.equal(error.code,'OFFICIAL_PENDING_UNCONFIRMED');return;}
+ assert.ok(pending);
 });
 for(const mode of ['quota','timeout','drift','race','projection'])test('controller preserves pending 51 on '+mode,async()=>{
  const result=await runPending(mode);
@@ -92,4 +145,41 @@ test('register marker needs its original document and UID',()=>{
  const marker={...legacy,pageKey:'xidong-official-doc-register',reason:'r1063-application-committed',uid:'u0',docNo:'D0',mutationRevision:undefined};
  assert.equal(recover(preview,full,marker),true);
  for(const patch of [{docNo:'D1'},{uid:''},{uid:'u1'}])assert.equal(recover(preview,full,{...marker,...patch}),false);
+});
+
+for(const failPrimary of [true,false])test('save starts with a durable hold and confirms it only after the primary readback, failure='+failPrimary,()=>{
+ const events=[],noop=()=>{};
+ const store=name=>{
+  const data=new Map([['primary',JSON.stringify(preview)]]);
+  return {getItem:key=>data.get(key)??null,removeItem:key=>data.delete(key),setItem(key,text){
+   if(key==='primary'){
+    events.push('primary');
+    if(failPrimary)throw Error('quota');
+   }else events.push(name+':'+(JSON.parse(text).phase||'ready'));
+   data.set(key,text);
+  }};
+ };
+ const ctx={sessionStorage:store('session'),localStorage:store('local'),window:{},rows:structuredClone(preview),
+  readSession:()=>({user:'fixture',role:'write'}),RESOURCE_KEY:'docs',PAGE_KEY:'detail',BUILD:'fixture',LOCAL_KEY:'primary',
+  R894_VERIFIED_DIGEST_KEY:'verified',safeJson:JSON.parse,r1113MarkLocalMutationRevision:noop,r774ClearFalseConfirmedMarkers:noop,
+  r829AuditBlankPrimaryRows:rows=>({rows}),dedupe:x=>x,r774SetRoundTripState:noop,r774ActiveCount:a=>a.length,
+  setStatus:noop,updateStatus:noop,publishR680SentStatisticsSummary:noop};
+ const code=cut('const R1092_LOCAL_MUTATION_KEY=','function r519CloudConfirmStorageKey(')+
+   cut('function rOfficialMutationScope(','function rOfficialSyncExactCloudSubset(')+
+   cut('function saveLocal(mark=true','function r915CommitVerifiedSharedSnapshot(');
+ vm.runInNewContext(code,ctx);
+ ctx.rows[0].rev++;
+ if(failPrimary){
+  assert.throws(()=>ctx.saveLocal(true,ctx.rows[0]),{code:'OFFICIAL_PENDING_UNCONFIRMED'});
+  assert.equal(ctx.sessionStorage.getItem('primary'),JSON.stringify(preview));
+  const reopened={...ctx,window:{}};vm.runInNewContext(code,reopened);
+  assert.throws(()=>reopened.rOfficialMutationSnapshot(),{code:'OFFICIAL_PENDING_UNCONFIRMED'});
+ }else{
+  ctx.saveLocal(true,ctx.rows[0]);
+  const marker=JSON.parse(ctx.rOfficialMutationSnapshot());
+  assert.equal(marker.scope,'row');assert.equal(marker.uid,'u0');
+  assert.equal(ctx.sessionStorage.getItem('primary'),JSON.stringify(ctx.rows));
+ }
+ assert.deepEqual(events.slice(0,3),['local:preparing','session:preparing','primary']);
+ assert.equal(ctx.localStorage.getItem('primary'),JSON.stringify(preview));
 });
