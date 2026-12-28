@@ -101,7 +101,8 @@ const deleteSource = page.slice(deleteStart, deleteEnd);
 
 test('delete drains an older sync and reports success only after verified tombstone readback', () => {
   assert.match(deleteSource, /await flight/);
-  assert.match(deleteSource, /saveLocal\(\);renderAll\(\)/);
+  assert.doesNotMatch(deleteSource, /saveLocal\(|rows\.push\(/);
+  assert.match(deleteSource, /rOfficialRecoveryStable\(current\)!==rOfficialRecoveryStable\(tombstone\)/);
   assert.match(deleteSource, /await authoritySync\(reason\)/);
   assert.match(deleteSource, /state\.verified===true&&state\.pending!==true&&state\.reason===reason/);
   assert.match(deleteSource, /finalReadback\.verified===true/);
@@ -109,7 +110,7 @@ test('delete drains an older sync and reports success only after verified tombst
   const confirmStart = page.indexOf('async function confirmDeleteR618()');
   const confirmEnd = page.indexOf('\nfunction bindR618DetailDeleteModal()', confirmStart);
   const confirmSource = page.slice(confirmStart, confirmEnd);
-  assert.match(confirmSource, /saveLocal\(\)/);
+  assert.match(confirmSource, /saveLocal\(true,deletedRow\)/);
   assert.match(confirmSource, /const syncReason="detail-delete-r1186"/);
   assert.match(confirmSource, /if\(confirmed\)toast\("已刪除 1 筆資料，且雲端讀回確認完成。"/);
 });
