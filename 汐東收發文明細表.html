@@ -5332,6 +5332,22 @@ function rOfficialClassifyTransportPair(row,raw,hasMutation){
  if(!rOfficialDuplicateReplayAttachmentSafe(raw,row))return "attachment";
  return "business";
 }
+// A zero-write plan is not by itself proof of a read-only projection.
+function rOfficialReadOnlyProjectionAuthority(plan,candidate,localIntent,remote,raw){
+ try{
+  const r=plan?.reasons;
+  if(!r||!r.projection||r.content!==r.projection||plan.rows.length||plan.mergeCount||plan.deltaCount||r.missing||r.deleted||r.attachment||r.identity||unsaved||rOfficialMutationSnapshot()||rOfficialSyncSubsetJournalHold())return null;
+  const baseline=rOfficialExactDeltaRows(raw),actual=rOfficialExactDeltaRows(remote);
+  if(!baseline.length||baseline.length!==actual.length)return null;
+  const byUid=new Map(baseline.map(row=>[row.uid,row]));
+  if(!actual.every(row=>rOfficialRecoveryStable(row)===rOfficialRecoveryStable(byUid.get(row.uid))))return null;
+  for(const rows of [candidate,localIntent]){
+   const exact=rOfficialExactDeltaRows(rows);
+   if(!rOfficialSyncComputedProjectionEqual(exact,baseline,false))return null;
+  }
+  return baseline;
+ }catch(_e){return null;}
+}
 function r837BuildMergePlan(expected,remote,reason){
   const exp=rOfficialExactDeltaRows(Array.isArray(expected)?expected:[]),got=r865PureWorkerRows(Array.isArray(remote)?remote:[],"merge-plan-remote"),gm=new Map(got.map(r=>[r865PureWorkerLogicalKey(r),r])),delta=[],reasons={missing:0,deleted:0,content:0,metadata:0,metadataAdopted:0,projection:0,attachment:0,identity:0};
   exp.forEach(r=>{const key=logicalKey(r),x=gm.get(key);if(!x){delta.push(r);reasons.missing++;return;}if(r.uid!==x.uid){reasons.identity++;return;}if(r774Boolean(x.deleted)!==r774Boolean(r.deleted)){delta.push(r);reasons.deleted++;return;}if(r865ComparableBusinessSignature(x)!==r865ComparableBusinessSignature(r)){delta.push(r);reasons.content++;return;}if(!r835MetadataEquivalent(x,r)){reasons.metadata++;reasons.metadataAdopted++;}});
@@ -5376,7 +5392,16 @@ async function r792AttemptAuthoritativeRoundTrip(expected,protocolIds,attempt,de
       const rawIndex=new Map(initialRaw.map(row=>[row.uid,row]));
       if(!preRemote.every(row=>rOfficialRecoveryStable(row)===rOfficialRecoveryStable(rawIndex.get(row.uid))))rOfficialPendingStop();
     }
-    let plan=r837BuildMergePlan(candidate,preRemote,id+"-"+attempt),remote=r865PureWorkerRows(preRemote,"r865-pre-read-verify"),check=r793VerifyExpectedSubset(candidate,remote),readback={rows:preRemote,protocolId:id};
+    let plan=r837BuildMergePlan(candidate,preRemote,id+"-"+attempt),remote=r865PureWorkerRows(preRemote,"r865-pre-read-verify"),readback={rows:preRemote,protocolId:id};
+    const projectionAuthority=!scoped&&id===initialProtocolId?rOfficialReadOnlyProjectionAuthority(plan,candidate,localIntent,remote,initialRaw):null;
+    if(projectionAuthority){
+      const proof=r877VerifyPureWorkerSnapshot(projectionAuthority,remote);
+      if(!proof.exact)rOfficialPendingStop();
+      r792PreferredProtocolId=id;
+      r792RecordSyncDiagnostic("r865-read-only-projection-proof",{verified:true,projectionCount:plan.reasons.projection,mergeCount:0,scalarOnly:true});
+      return {protocolId:id,remote,expected:projectionAuthority,check:proof,readback,mergePlan:plan,rawReadOnlyAuthority:true};
+    }
+    let check=r793VerifyExpectedSubset(candidate,remote);
     if(scoped&&plan.rows.length&&(plan.rows.length!==1||plan.rows[0].uid!==freshRowUid))rOfficialPendingStop();
     if(!check.verified&&plan.rows.length){
       const mutation=r1092ReadLocalMutation();
