@@ -183,3 +183,82 @@ for(const failPrimary of [true,false])test('save starts with a durable hold and 
  assert.deepEqual(events.slice(0,3),['local:preparing','session:preparing','primary']);
  assert.equal(ctx.localStorage.getItem('primary'),JSON.stringify(preview));
 });
+
+// P1: a failed initial read is not a write attempt, and pending edits must
+// never reach mutable rows before the existing journal is checked.
+test('P1 initial cloud read failure preserves same-session first-send eligibility',async()=>{
+ const marker=JSON.stringify(legacy),noop=()=>{},identity=x=>x;
+ const store=()=>({getItem:k=>k==='marker'?marker:k==='primary'?JSON.stringify(preview):null});
+ const ctx={sessionStorage:store(),localStorage:store(),window:{},rows:structuredClone(preview),unsaved:false,
+  RESOURCE_KEY:'docs',PAGE_KEY:'detail',LOCAL_KEY:'primary',LOCAL_MIRROR_KEYS:['primary'],parseCloudRows:identity,R1092_LOCAL_MUTATION_KEY:'marker',
+  R792_SYNC_DEADLINE_MS:30000,R876_DETAIL_INITIAL_READBACK_HANDOFF:false,safeJson:JSON.parse,
+  r1092ReadLocalMutation:()=>legacy,readSession:()=>({user:'fixture',role:'write'}),canWrite:()=>true,
+  r774CollectKnownLocalRows:()=>structuredClone(preview),r774ActiveCount:a=>a.length,
+  r865PureWorkerRows:identity,r792PrepareSyncRows:identity,r835CollapseKnownLocalRows:identity,
+  r1078InitialCloudRead:async()=>{throw Error('fixture offline before send');}};
+ for(const name of 'r774DatasetDigest r894ReadVerifiedDigest r1092ReusableVerifiedReceipt r894BackgroundReason r858SetDuplicateCloudAuthoritative r774ClearDeviceCloudEndpointOverrides r774ClearFalseConfirmedMarkers r774SetRoundTripState r792SetStatusForRun r792AssertRun r865LooksLikeR506ConcatenatedGeneration r836FindTestHydrationMarker r876DetailTestInvocationMarker rOfficialSyncBaseRejected'.split(' '))ctx[name]=noop;
+ const code=source.slice(stableStart,stableEnd)+cut('function r1092ClearLocalMutation(','function r519CloudConfirmStorageKey(')+
+  cut('function r710ReadOne(','function r710AfterPaint(')+cut('function rOfficialMutationScope(','function rOfficialSyncExactCloudSubset(')+
+  cut('async function authoritySyncCoreR710(','function r837EnsureTerminalSyncState(');
+ vm.runInNewContext(code,ctx);
+ await vm.runInNewContext('rOfficialFreshMutation={text:sessionStorage.getItem("marker"),user:"fixture",role:"write"};authoritySyncCoreR710("open",1)',ctx);
+ assert.equal(vm.runInNewContext('rOfficialFreshMutation?.text',ctx),marker);
+});
+// No actual form or row operations are needed when pending.
+for(const name of ['saveEdit','r696SaveExtension','r696DeleteExtension','deleteRow','r706SaveStage','r706DeleteLatest','r777DeleteSelectedDuplicates'])test('P1 pending marker blocks '+name+' before accessing live rows',async()=>{
+  const start=source.indexOf('async function '+name+'(');
+  assert.ok(start>=0,name);
+  const lineEnd=source.indexOf('\n',start),line=source.slice(start,lineEnd),nextEnd=source.indexOf('\n',lineEnd+1),nextLine=source.slice(lineEnd+1,nextEnd);
+  const end=line.endsWith('}')?lineEnd:nextLine.endsWith('}')?nextEnd:source.indexOf('\n}',start)+2;
+  assert.ok(end>start,name);
+  const fn=source.slice(start,end);
+  const ctx={rOfficialMutationSnapshot:()=>JSON.stringify(legacy),toast:()=>{},
+   canWrite:()=>true,canAdmin:()=>true,r1111EditSaveInFlight:false,editingUid:'u0',editingLogicalKeyR619:'',
+   r696FeatureAllowed:()=>true,R696_EXTENSION_PERMISSION:{delete:true},r777DuplicateDeleting:false,r710AuthoritySyncPromise:null,r777CanDeleteDuplicates:()=>true,
+   r696FindParent:()=>{throw Error('live data accessed before guard');},r696ExtensionParentUid:'u0',
+   r706ActiveRows:()=>{throw Error('live data accessed before guard');},
+   rows:new Proxy([],{get(){throw Error('live rows accessed before guard');}}),$:()=>{throw Error('form accessed before guard');},$$:()=>{throw Error('form accessed before guard');}};
+  const helperStart=source.indexOf('function rOfficialCanStartLocalMutation(');
+  if(helperStart>=0)vm.runInNewContext(cut('function rOfficialCanStartLocalMutation(','function rOfficialMarkPendingSend('),ctx);
+  vm.runInNewContext(fn,ctx);
+  await assert.doesNotReject(async()=>ctx[name]('u0'),name);
+});
+
+test('P1 first-send callback is invoked immediately before transport, not before preparation',async()=>{
+ const events=[],noop=()=>{},ctx={
+  getApiBase:()=> 'https://fixture.invalid',getBearer:()=>'',r792BuildRequestVariants:()=>[{name:'fixture',headers:{},credentials:'omit',body:'{}'}],
+  r836OrderOperationVariants:(_mode,variants)=>variants,r867DetailOperationBudget:()=>10000,r867DetailVariantTimeout:()=>1000,
+  R867_DETAIL_MIN_VARIANT_WINDOW_MS:1,R867_PLAIN_TRANSPORTS:[],
+  r837FetchResponseJson:async()=>{events.push('transport');return {res:{ok:true,status:200},data:{ok:true,rows:[]}};},
+  r834ValidCloudResponse:()=>true,parseCloudRows:()=>[],r836RememberOperationTransport:noop,r792RecordSyncDiagnostic:noop,
+ };
+ vm.runInNewContext(cut('async function r792FetchRawSpec(','function r792RecordSyncDiagnostic('),ctx);
+ await ctx.r792FetchRawSpec({path:'/api/tasun/merge',body:{}},'merge',()=>events.push('consume'));
+ assert.deepEqual(events,['consume','transport']);
+});
+
+test('P1 transport consumes eligibility only once, never authorizes historical or cross-account replay',()=>{
+ let marker=JSON.stringify(legacy),actor={user:'fixture',role:'write'};
+ const ctx={rOfficialMutationSnapshot:()=>marker,readSession:()=>actor,canWrite:()=>true,safeJson:JSON.parse,
+  rOfficialMutationScope:m=>m.uid?{uid:m.uid}:{uid:''},rOfficialPendingStop:()=>{throw Object.assign(Error('pending'),{code:'OFFICIAL_PENDING_UNCONFIRMED'});}};
+ vm.runInNewContext('let rOfficialFreshMutation="";'+cut('function rOfficialMarkPendingSend(','function r1092MarkLocalMutation('),ctx);
+ const prepare=()=>vm.runInNewContext('rOfficialFreshMutation={text:'+JSON.stringify(marker)+',user:"fixture",role:"write"}',ctx);
+ const state=()=>({marker,user:'fixture',role:'write',started:false});
+ assert.throws(()=>ctx.rOfficialMarkPendingSend(state(),[preview[0]]),{code:'OFFICIAL_PENDING_UNCONFIRMED'});
+ prepare();const run=state();
+ assert.equal(ctx.rOfficialMarkPendingSend(run,[preview[0]]),true);
+ assert.equal(vm.runInNewContext('rOfficialFreshMutation',ctx),'');
+ assert.throws(()=>ctx.rOfficialMarkPendingSend(state(),[preview[0]]),{code:'OFFICIAL_PENDING_UNCONFIRMED'});
+ // Distinct chunks may continue only in the same authorized operation.
+ assert.equal(ctx.rOfficialMarkPendingSend(run,[preview[1]]),true);
+ actor={user:'other',role:'write'};
+ assert.throws(()=>ctx.rOfficialMarkPendingSend(run,[preview[2]]),{code:'OFFICIAL_PENDING_UNCONFIRMED'});
+ actor={user:'fixture',role:'write'};marker='';
+ assert.throws(()=>ctx.rOfficialMarkPendingSend(run,[preview[2]]),{code:'OFFICIAL_PENDING_UNCONFIRMED'});
+ assert.equal(ctx.rOfficialMarkPendingSend(state(),[]),false);
+});
+test('P1 corrupt marker blocks mutation without removing the original record',()=>{
+ const ctx={rOfficialMutationSnapshot:()=>{throw Error('invalid marker');},toast:()=>{}};
+ vm.runInNewContext(cut('function rOfficialCanStartLocalMutation(','function rOfficialMarkPendingSend('),ctx);
+ assert.equal(ctx.rOfficialCanStartLocalMutation(),false);
+});

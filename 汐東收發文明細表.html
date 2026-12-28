@@ -3491,8 +3491,26 @@ function r793InstallStatusValueGuard(){
 
 const R1092_LOCAL_MUTATION_KEY="tasun_official_documents_local_mutation_r1089_v1";
 function r1092ReadLocalMutation(){if(window.__TASUN_DETAIL_UNSTORED_MUTATION__)return window.__TASUN_DETAIL_UNSTORED_MUTATION__;for(const store of [sessionStorage,localStorage]){try{const raw=store.getItem(R1092_LOCAL_MUTATION_KEY)||"",m=safeJson(raw,null);if(m&&m.resourceKey===RESOURCE_KEY)return m;}catch(_e){}}return null;}
-function r1092ClearLocalMutation(reason){for(const store of [sessionStorage,localStorage])try{store.removeItem(R1092_LOCAL_MUTATION_KEY);}catch(_e){}window.__TASUN_DETAIL_R1092_LOCAL_MUTATION_CLEARED__={reason:String(reason||"verified-readback"),at:Date.now()};return true;}
+function r1092ClearLocalMutation(reason){rOfficialFreshMutation="";for(const store of [sessionStorage,localStorage])try{store.removeItem(R1092_LOCAL_MUTATION_KEY);}catch(_e){}window.__TASUN_DETAIL_R1092_LOCAL_MUTATION_CLEARED__={reason:String(reason||"verified-readback"),at:Date.now()};return true;}
 let rOfficialFreshMutation="";
+function rOfficialCanStartLocalMutation(){
+ try{if(!rOfficialMutationSnapshot())return true;}catch(_e){}
+ toast("本機異動待確認，請先完成同步確認。");return false;
+}
+function rOfficialMarkPendingSend(state,chunk){
+ const marker=rOfficialMutationSnapshot(),actor=readSession();
+ if(marker!==state.marker)rOfficialPendingStop();
+ if(!marker)return false;
+ if(!actor?.user||!canWrite()||actor.user!==state.user||actor.role!==state.role)rOfficialPendingStop();
+ const target=rOfficialMutationScope(safeJson(marker,null));
+ if(!target||(target.uid&&(chunk.length!==1||chunk[0].uid!==target.uid)))rOfficialPendingStop();
+ if(!state.started){
+  if(marker!==rOfficialFreshMutation?.text||actor.user!==rOfficialFreshMutation.user||actor.role!==rOfficialFreshMutation.role)rOfficialPendingStop();
+  // Consume only at the transport boundary; a failed prerequisite read cannot consume it.
+  rOfficialFreshMutation="";state.started=true;
+ }
+ return true;
+}
 function r1092MarkLocalMutation(meta={}){
  const uid=meta.uid||meta.pk||"";
  rOfficialFreshMutation="";
@@ -4607,7 +4625,7 @@ async function r837FetchResponseJson(url,opts={},ms=4200,label="cloud",attachmen
   finally{clearTimeout(timer);if(!attachmentRead)r837ActiveFetchControllers.delete(id);}
 }
 function r837AbortActiveCloudRequests(reason){let count=0;r837ActiveFetchControllers.forEach(ctrl=>{try{if(ctrl&&!ctrl.signal.aborted){ctrl.abort(r866DetailAbortError("R866_TERMINAL_ABORT",reason||"r837-terminal"));count++;}}catch(_e){}});r837ActiveFetchControllers.clear();window.__TASUN_OFFICIAL_DOCS_R837_ABORTED_FETCH_COUNT__=count;return count;}
-async function r792FetchRawSpec(spec,mode){
+async function r792FetchRawSpec(spec,mode,beforeMergeSend){
   const method=String(spec&&spec.method||"POST").toUpperCase(),path=String(spec&&spec.path||""),url=getApiBase()+path,payload=spec&&spec.body&&typeof spec.body==="object"?spec.body:{},attachmentRead=spec?.officialAttachmentRead===true&&mode==="read"&&method==="POST"&&path==="/api/tasun/read"&&payload.resourceKey==="official-documents",variants=r836OrderOperationVariants(mode,r792BuildRequestVariants(method,payload,getBearer())),failures=[],operationStartedAt=Date.now(),operationBudgetMs=attachmentRead?24000:r867DetailOperationBudget(mode),operationDeadlineAt=operationStartedAt+operationBudgetMs,variantCapMs=attachmentRead?12000:r867DetailVariantTimeout(mode,spec&&spec.timeoutMs);
   let lastError=null;
   if(mode==="read"&&method!=="GET"&&method!=="HEAD"){
@@ -4622,6 +4640,7 @@ async function r792FetchRawSpec(spec,mode){
     const perTryMs=Math.max(R867_DETAIL_MIN_VARIANT_WINDOW_MS,Math.min(variantCapMs,remaining));
     try{
       const opts={method:method,credentials:variant.credentials,headers:variant.headers};if(method!=="GET"&&method!=="HEAD")opts.body=variant.body;
+      if(mode==="merge"&&beforeMergeSend)beforeMergeSend();
       const packet=await r837FetchResponseJson(url,opts,perTryMs,String(spec&&spec.name||"cloud")+":"+variant.name,attachmentRead),res=packet.res,data=packet.data;
       if(!res.ok||(data&&data.ok===false)){const err=new Error((data&&data.error?String(data.error)+":":"")+path+":"+res.status+":"+String(spec&&spec.name||"cloud")+":"+variant.name);err.status=res.status;throw err;}
       if(!r834ValidCloudResponse(data,mode)){const err=new Error("R837_INVALID_"+String(mode||"cloud").toUpperCase()+"_CONTRACT:"+String(spec&&spec.name||"cloud")+":"+variant.name);err.status=res.status;throw err;}
@@ -4704,18 +4723,21 @@ function r772PayloadRows(payload){const p=payload&&typeof payload==="object"?pay
 async function r774MergeResource(resourceKey,payloadRows,extra={},exactDetailDelta=false){
   if(rOfficialLocalRecoveryBusy||rOfficialLocalRecoveryHold)throw Error("LOCAL_RECOVERY_READ_ONLY");
   r774ClearDeviceCloudEndpointOverrides();const key=normalizeText(resourceKey||RESOURCE_KEY),rawWorkerConfirmation=extra&&extra.rawWorkerConfirmation===true,items=exactDetailDelta&&key===RESOURCE_KEY?rOfficialExactDeltaRows(payloadRows):rawWorkerConfirmation?r865PureWorkerRows(payloadRows,"r878-raw-worker-confirmation-merge"):r792PrepareSyncRows(payloadRows,"r792-before-merge-resource",key),chunks=r868DetailMergeChunks(items),deadlineAt=Number(extra&&extra.r868DeadlineAt||0)||0,runId=Number(extra&&extra.r868RunId||0)||0;rOfficialAssertNoDeferredReplay();let ids=r792OrderProtocolIds(Array.isArray(extra.requiredProtocolIds)&&extra.requiredProtocolIds.length?extra.requiredProtocolIds:(r774LastReadMeta&&r774LastReadMeta.resourceKey===key?r774LastReadMeta.protocolIds:[]));
+  const pendingActor=key===RESOURCE_KEY?readSession():null,pendingSend=key===RESOURCE_KEY?{marker:rOfficialMutationSnapshot(),user:pendingActor?.user,role:pendingActor?.role,started:false}:null;
   if(!ids.length){const discovery=await r774ReadResource(key,extra);ids=r792OrderProtocolIds(discovery.protocolIds);}
   const failures=[];
   for(const id of ids){try{let lastResult=null,lastRows=[];const chunkMeta=[];
     for(let index=0;index<chunks.length;index++){
       if(runId&&deadlineAt)r792AssertRun(runId,deadlineAt);const chunk=chunks[index],all=r792ProtocolSpecs(key,chunk,extra,exactDetailDelta),protocol=r792ProtocolByIds(all,[id])[0];if(!protocol)throw new Error("R868_DETAIL_PROTOCOL_NOT_FOUND:"+id);
       const envelopeBytes=r868DetailUtf8Bytes(protocol.merge.body),started=Date.now();
-      try{lastResult=await r792FetchRawSpec(protocol.merge,"merge");lastRows=Array.isArray(lastResult.rows)?lastResult.rows:[];chunkMeta.push({index:index+1,total:chunks.length,rows:chunk.length,envelopeBytes,variant:lastResult.variant,status:lastResult.status,elapsedMs:Date.now()-started,commit:"response"});}
+      let pendingChunkSent=false;
+      const beforeMergeSend=pendingSend?()=>{if(pendingChunkSent)rOfficialPendingStop();pendingChunkSent=rOfficialMarkPendingSend(pendingSend,chunk);}:undefined;
+      try{lastResult=await r792FetchRawSpec(protocol.merge,"merge",beforeMergeSend);lastRows=Array.isArray(lastResult.rows)?lastResult.rows:[];chunkMeta.push({index:index+1,total:chunks.length,rows:chunk.length,envelopeBytes,variant:lastResult.variant,status:lastResult.status,elapsedMs:Date.now()-started,commit:"response"});}
       catch(e){const errObj=r866DetailNormalizeCloudError(e,"R868_DETAIL_SINGLE_ROW_MERGE_FAILED");if(!r868DetailIsAmbiguousWriteTimeout(errObj))throw errObj;if(runId&&deadlineAt)r792AssertRun(runId,deadlineAt);const confirm=await r774ReadResource(key,{...extra,requiredProtocolIds:[id]});if(runId&&deadlineAt)r792AssertRun(runId,deadlineAt);const check=r793VerifyExpectedSubset(chunk,confirm.rows);chunkMeta.push({index:index+1,total:chunks.length,rows:chunk.length,envelopeBytes,variant:String(errObj&&errObj.message||errObj),status:0,elapsedMs:Date.now()-started,commit:check.verified?"readback-confirmed":"readback-missing",missing:check.missing.slice(0,4),contentMismatch:check.contentMismatch.slice(0,4),deletedMismatch:check.deletedMismatch.slice(0,4)});if(!check.verified){errObj.r868CommitReadback=chunkMeta[chunkMeta.length-1];throw errObj;}lastResult={data:{ok:true,r868CommitReadback:true},rows:confirm.rows,attempt:"r868-readback-confirmed-after-timeout",status:200,variant:"readback-confirmed"};lastRows=confirm.rows;}
       r792RecordSyncDiagnostic("r1078-adaptive-merge-chunk",chunkMeta[chunkMeta.length-1]);
     }
     const meta={successes:[lastResult?lastResult.attempt:"r868-empty-merge"],failures,protocolIds:[id],rowCount:items.length,resourceKey:key,apiBase:getApiBase(),chunkCount:chunks.length,chunkRows:R868_DETAIL_MERGE_CHUNK_ROWS,chunks:chunkMeta,canonicalPayloadDbOnly:true,timeoutCommitReadback:true,at:Date.now()};window.__TASUN_OFFICIAL_DOCS_R774_LAST_MERGE_META__=meta;window.__TASUN_OFFICIAL_DOCS_R792_SELECTED_WRITE_PROTOCOL__=id;window.__TASUN_R868_DETAIL_LAST_CHUNKED_MERGE__=meta;r792RecordSyncDiagnostic("r868-merge-selected",{resourceKey:key,protocolId:id,chunkCount:chunks.length,active:r774ActiveCount(items),canonicalPayloadDbOnly:true,timeoutCommitReadback:true});return {data:lastResult&&lastResult.data||{ok:true},rows:items,responseRows:lastRows,attempt:lastResult?lastResult.attempt:"r868-empty-merge",status:lastResult?lastResult.status:200,successes:meta.successes,failures,protocolIds:[id],protocolId:id,chunks:chunkMeta};
-  }catch(e){if(rOfficialSyncBaseRejected(e))throw e;failures.push({protocolId:id,error:String(e&&e.message||e),r868CommitReadback:e&&e.r868CommitReadback||null});r792RecordSyncDiagnostic("r868-merge-protocol-failed",{resourceKey:key,protocolId:id,error:String(e&&e.message||e),r868CommitReadback:e&&e.r868CommitReadback||null});}}
+  }catch(e){if(rOfficialSyncBaseRejected(e))throw e;if(pendingSend?.marker)throw e;failures.push({protocolId:id,error:String(e&&e.message||e),r868CommitReadback:e&&e.r868CommitReadback||null});r792RecordSyncDiagnostic("r868-merge-protocol-failed",{resourceKey:key,protocolId:id,error:String(e&&e.message||e),r868CommitReadback:e&&e.r868CommitReadback||null});}}
   const root=failures.length?failures[failures.length-1]:null,err=new Error("R868_NO_WRITABLE_PROTOCOL:"+ids.join(",")+(root&&root.error?":"+root.error:""));err.code="R868_NO_WRITABLE_PROTOCOL";err.failures=failures;if(root)err.rootFailure=root;throw err;
 }
 const r772ReadResource=r774ReadResource,r772MergeResource=r774MergeResource;
@@ -5406,7 +5428,6 @@ async function authoritySyncCoreR710(reason,runId){
   try{
     const marker=rOfficialMutationSnapshot(),actor=readSession();
     const fresh=!!marker&&marker===rOfficialFreshMutation?.text&&actor?.user===rOfficialFreshMutation.user&&actor?.role===rOfficialFreshMutation.role;
-    rOfficialFreshMutation="";
     const localStamp=()=>rOfficialRecoveryStable([rows,marker?rOfficialMirrorRows():r774CollectKnownLocalRows()]),stamp=localStamp();
     const guard=()=>{
       r792AssertRun(runId,deadlineAt);
@@ -5690,12 +5711,12 @@ async function r1186SyncDeleteWithReadback(uid,tombstone,initialFlight,reason){
   return syncOk===true&&state.verified===true&&state.pending!==true&&state.reason===reason&&finalReadback.verified===true&&!!(confirmedRow&&confirmedRow.deleted===true);
 }
 async function confirmDeleteR618(){
+  if(!rOfficialCanStartLocalMutation())return false;
   const uid=norm(deleteTargetUid);
   if(!uid){closeDeleteConfirmR618();return;}
   if(!canWrite()){toast("目前權限不可刪除資料。");closeDeleteConfirmR618();return;}
   const idx=rows.findIndex(function(r){return r&&r.uid===uid&&!r.deleted;});
   if(idx<0){toast("找不到選取的資料列，請重新同步後再試。");closeDeleteConfirmR618();return;}
-  if(rOfficialMutationSnapshot()){toast("本機異動待確認");return;}
   const now=Date.now(),priorSync=r710AuthoritySyncPromise;
   const deletedRow=ensureRow(Object.assign({},rows[idx],{
     deleted:true,pendingDelete:true,deletedAt:now,
@@ -7603,6 +7624,7 @@ function r696OpenExtensionForm(rec){
 }
 function r696CollectExtensionForm(){const rec={"統包申請日期":r696Value("r696RequestDate"),"統包申請文號":r696Value("r696RequestDocNo"),"申請展延至":r696Value("r696RequestedUntil"),"申請展延日數":r696Value("r696RequestedDays"),"監造收件日期":r696Value("r696SupervisorReceivedDate"),"監造審查狀態":r696Value("r696SupervisorStatus"),"監造審查意見":r696Value("r696SupervisorOpinion"),"監造回覆文號":r696Value("r696SupervisorReplyDocNo"),"監造回覆日期":r696Value("r696SupervisorReplyDate"),"核定結果":r696Value("r696DecisionResult"),"核准展延至":r696Value("r696ApprovedUntil"),"統包下次應送日":r696Value("r696NextSubmitDate"),"統包實際再送日期":r696Value("r696ActualSubmitDate"),"統包實際再送文號":r696Value("r696ActualSubmitDocNo"),"備註":r696Value("r696ExtensionNote")};if(!rec["統包下次應送日"])rec["統包下次應送日"]=rec["核准展延至"]||rec["申請展延至"];if(!rec["申請展延日數"]){const row=r696FindParent(r696ExtensionParentUid),base=norm(row&&row["現行處理期限"]||row&&row["到期日期\n(監造)"]);const d=r696DayDiff(base,rec["申請展延至"]);if(d!==null&&d>=0)rec["申請展延日數"]=String(d);}return rec;}
 async function r696SaveExtension(){
+  if(!rOfficialCanStartLocalMutation())return false;
   const row=r696FindParent(r696ExtensionParentUid);if(!row)return false;
   const list=r696ExtensionHistory(row,true),now=Date.now(),data=r696CollectExtensionForm();
   if(!data["統包申請文號"]&&!data["申請展延至"]&&!data["統包下次應送日"]){alert("請至少填寫「統包申請文號」、「申請展延至」或「統包下次應送日」。");return false;}
@@ -7614,7 +7636,8 @@ async function r696SaveExtension(){
   else{const first=r696ActiveExtensions(row).length===0;const linkState=r700ExtensionMainLinkState(row,first);rec=r696NormalizeExtensionRecord({...data,"展延紀錄UID":uuid(),"展延次數":r696ActiveExtensions(row).length+1,[R697_MAIN_FIELD_LINK_KEY]:linkState,updatedAt:now,rev:now},list.length);list.push(rec);}
   row[R696_EXTENSION_HISTORY_KEY]=list;r697SyncExtensionToMain(row,rec,previousRec);row.updatedAt=now;row.rev=Math.max(Number(row.rev||0)+1,now);computeRow(row);rows=dedupe(rows);saveLocal(true,row);renderAll();r696ExtensionFormDirty=false;r696RenderExtensionManager();$("#r696ExtensionFormPanel")?.classList.add("hide");toast("展延歷程已儲存，主表相關欄位已同步");try{await authoritySync("extension-history-save");}catch(_e){}return true;
 }
-async function r696DeleteExtension(extUid){if(!r696FeatureAllowed(R696_EXTENSION_PERMISSION.delete)){toast("目前權限不可刪除展延歷程。");return false;}if(!confirm("確定刪除此筆展延歷程？系統會保留刪除標記供雲端同步。"))return false;const row=r696FindParent(r696ExtensionParentUid);if(!row)return false;const rec=r696ExtensionHistory(row,true).find(r=>norm(r["展延紀錄UID"])===norm(extUid));if(!rec)return false;const now=Date.now();rec.deleted=true;rec.updatedAt=now;rec.rev=Math.max(Number(rec.rev||0)+1,now);row.updatedAt=now;row.rev=Math.max(Number(row.rev||0)+1,now);computeRow(row);rows=dedupe(rows);saveLocal(true,row);renderAll();r696RenderExtensionManager();toast("展延歷程已刪除");try{await authoritySync("extension-history-delete");}catch(_e){}return true;}
+async function r696DeleteExtension(extUid){
+  if(!rOfficialCanStartLocalMutation())return false;if(!r696FeatureAllowed(R696_EXTENSION_PERMISSION.delete)){toast("目前權限不可刪除展延歷程。");return false;}if(!confirm("確定刪除此筆展延歷程？系統會保留刪除標記供雲端同步。"))return false;const row=r696FindParent(r696ExtensionParentUid);if(!row)return false;const rec=r696ExtensionHistory(row,true).find(r=>norm(r["展延紀錄UID"])===norm(extUid));if(!rec)return false;const now=Date.now();rec.deleted=true;rec.updatedAt=now;rec.rev=Math.max(Number(rec.rev||0)+1,now);row.updatedAt=now;row.rev=Math.max(Number(row.rev||0)+1,now);computeRow(row);rows=dedupe(rows);saveLocal(true,row);renderAll();r696RenderExtensionManager();toast("展延歷程已刪除");try{await authoritySync("extension-history-delete");}catch(_e){}return true;}
 function r696RenderManageCell(td,row){
   td.classList.add("extensionManageCell");
   if(!r696FeatureAllowed(R696_EXTENSION_PERMISSION.view)){td.textContent="未開放";return;}
@@ -8191,7 +8214,8 @@ function bindEditCloseControllerR757(){
   return window.__TASUN_OFFICIAL_DOCS_R757_EDIT_CLOSE_CONTROLLER_BOUND__;
 }
 function bindEditCloseControllerR754(){return bindEditCloseControllerR757();}
-async function deleteRow(uid){if(!canAdmin()) return; const row=rows.find(r=>r.uid===uid); if(!row) return; if(!confirm("確定刪除此筆資料？刪除會以 tombstone 同步雲端。")) return; row.deleted=true; row.updatedAt=Date.now(); row.rev=Number(row.rev||0)+1||row.updatedAt; saveLocal(true,row); renderAll(); await authoritySync("delete"); toast("已刪除並同步。");}
+async function deleteRow(uid){
+  if(!rOfficialCanStartLocalMutation())return false;if(!canAdmin()) return; const row=rows.find(r=>r.uid===uid); if(!row) return; if(!confirm("確定刪除此筆資料？刪除會以 tombstone 同步雲端。")) return; row.deleted=true; row.updatedAt=Date.now(); row.rev=Number(row.rev||0)+1||row.updatedAt; saveLocal(true,row); renderAll(); await authoritySync("delete"); toast("已刪除並同步。");}
 function ensureXLSXLoaded(){
   return new Promise(function(resolve,reject){
     if(window.XLSX&&typeof window.XLSX.utils==="object") return resolve(window.XLSX);
@@ -8465,6 +8489,7 @@ function handleExcelImport(file){
         const rows2d=XLSX.utils.sheet_to_json(ws,{header:1,raw:false,defval:""});
         const parsed=buildImportRowsFromSheet(rows2d);
         if(!parsed.ok){showExcelImportError(parsed.errors||["格式錯誤"]);return;}
+        if(!rOfficialCanStartLocalMutation())return;
         mergeImportedRows(parsed.rows||[]);
         saveLocal();
         renderAll();
@@ -9523,7 +9548,8 @@ function r777ClearUrl(obj,field){if(!obj)return;r706UrlKeys(field).forEach(key=>
 function r777RechainStages(row){const history=r777MutableStageHistory(row),active=history.filter(stage=>stage&&!r774Boolean(stage.deleted)).sort((a,b)=>Number(a["階段序號"]||0)-Number(b["階段序號"]||0));let previous=r706Text(row["文號"]),order=0,sup=0,con=0;active.forEach(stage=>{stage["階段序號"]=++order;const type=r777StageType(stage);if(type===R706_STAGE_START){stage["同類次數"]=1;r806NormalizeStageParents(stage);previous=r706Text(row["文號"])||previous;}else{r806NormalizeStageParents(stage,previous);if(type===R706_STAGE_SUPERVISOR)stage["同類次數"]=++sup;else stage["同類次數"]=++con;previous=r706Text(stage["文號"])||previous;}});return history;}
 function r777DeleteOccurrence(occ){const row=r777FindRow(occ),entry=r859ResolutionEntryFromOccurrence(occ);if(!row||!entry)return false;r859WriteResolutionJournal([entry]);return r859ApplyResolutionEntryToRow(row,entry,true);}
 function r855HoldDuplicateDialogClosedAfterDelete(groups,phase){const current=Array.isArray(groups)?groups:r777DuplicateGroups(rows),fingerprint=r777DuplicateFingerprint(current);r854DuplicateDismissedFingerprint=fingerprint;r777DuplicateShownFingerprint=fingerprint;r777CloseDuplicateDialog(true);window.__TASUN_R855_DETAIL_DUPLICATE_POST_DELETE__={phase:String(phase||"local"),groups:current.length,occurrences:current.flat().length,fingerprint,at:Date.now()};return current;}
-async function r777DeleteSelectedDuplicates(){if(r777DuplicateDeleting||r710AuthoritySyncPromise){toast("同步處理中，請稍候再刪除。");return false;}if(!r777CanDeleteDuplicates()){toast("目前權限不可刪除重複文號。");return false;}const checked=$$("#r777DuplicateTbody input[type='checkbox']:checked");if(!checked.length){toast("請先勾選要刪除的文號位置。");return false;}const map=new Map(r777DocumentOccurrences(rows).map(item=>[item.id,item])),selected=checked.map(box=>map.get(box.value)).filter(Boolean);if(!selected.length){toast("找不到勾選的文號位置，請重新檢查。");return false;}r777DuplicateDeleting=true;const del=$("#btnR777DuplicateDelete");if(del)del.disabled=true;setStatus("刪除同步中");try{let changed=0;selected.forEach(item=>{if(r777DeleteOccurrence(item))changed++;});if(!changed)throw new Error("no occurrence changed");rows=dedupe(rows.map(row=>ensureRow(row)));saveLocal(false);let remaining=r855HoldDuplicateDialogClosedAfterDelete(r777DuplicateGroups(rows),"local-after-delete");renderAll();const synced=await authoritySync("r803-duplicate-stage-delete");if(synced!==true)throw new Error("R858_DUPLICATE_CLOUD_NOT_VERIFIED");if(!r858VerifyDuplicateDeleteReadback(selected))throw new Error("R858_DUPLICATE_OCCURRENCE_STILL_ACTIVE_AFTER_READBACK");remaining=r855HoldDuplicateDialogClosedAfterDelete(r777DuplicateGroups(rows),"cloud-readback");toast("已刪除 "+changed+" 個文號位置及該階段相關資料，並完成雲端回讀確認；重複文號檢查表已關閉"+(remaining.length?"，目前仍有 "+remaining.length+" 組重複資料，將於下次重新檢查時提示。":"，目前已無重複文號。"));return true;}catch(error){console.warn("[Tasun R855 duplicate delete]",error);setStatus("刪除同步失敗");r855HoldDuplicateDialogClosedAfterDelete(r777DuplicateGroups(rows),"delete-failed");toast("刪除同步失敗，已保留本機 tombstone 並關閉檢查表，請稍後重新同步。");return false;}finally{r777DuplicateDeleting=false;if(del)del.disabled=!r777CanDeleteDuplicates();}}
+async function r777DeleteSelectedDuplicates(){
+  if(!rOfficialCanStartLocalMutation())return false;if(r777DuplicateDeleting||r710AuthoritySyncPromise){toast("同步處理中，請稍候再刪除。");return false;}if(!r777CanDeleteDuplicates()){toast("目前權限不可刪除重複文號。");return false;}const checked=$$("#r777DuplicateTbody input[type='checkbox']:checked");if(!checked.length){toast("請先勾選要刪除的文號位置。");return false;}const map=new Map(r777DocumentOccurrences(rows).map(item=>[item.id,item])),selected=checked.map(box=>map.get(box.value)).filter(Boolean);if(!selected.length){toast("找不到勾選的文號位置，請重新檢查。");return false;}r777DuplicateDeleting=true;const del=$("#btnR777DuplicateDelete");if(del)del.disabled=true;setStatus("刪除同步中");try{let changed=0;selected.forEach(item=>{if(r777DeleteOccurrence(item))changed++;});if(!changed)throw new Error("no occurrence changed");rows=dedupe(rows.map(row=>ensureRow(row)));saveLocal(false);let remaining=r855HoldDuplicateDialogClosedAfterDelete(r777DuplicateGroups(rows),"local-after-delete");renderAll();const synced=await authoritySync("r803-duplicate-stage-delete");if(synced!==true)throw new Error("R858_DUPLICATE_CLOUD_NOT_VERIFIED");if(!r858VerifyDuplicateDeleteReadback(selected))throw new Error("R858_DUPLICATE_OCCURRENCE_STILL_ACTIVE_AFTER_READBACK");remaining=r855HoldDuplicateDialogClosedAfterDelete(r777DuplicateGroups(rows),"cloud-readback");toast("已刪除 "+changed+" 個文號位置及該階段相關資料，並完成雲端回讀確認；重複文號檢查表已關閉"+(remaining.length?"，目前仍有 "+remaining.length+" 組重複資料，將於下次重新檢查時提示。":"，目前已無重複文號。"));return true;}catch(error){console.warn("[Tasun R855 duplicate delete]",error);setStatus("刪除同步失敗");r855HoldDuplicateDialogClosedAfterDelete(r777DuplicateGroups(rows),"delete-failed");toast("刪除同步失敗，已保留本機 tombstone 並關閉檢查表，請稍後重新同步。");return false;}finally{r777DuplicateDeleting=false;if(del)del.disabled=!r777CanDeleteDuplicates();}}
 function r854DetailDuplicateManagerClick(event){const dialog=$("#r777DuplicateDialog");if(!dialog||!dialog.classList.contains("open"))return;const target=event.target&&event.target.closest?event.target.closest("button,a.r853DuplicateDocLink"):null;if(target&&dialog.contains(target)&&target.matches("a.r853DuplicateDocLink")){const map=new Map(r777DocumentOccurrences(rows).map(item=>[item.id,item])),item=map.get(target.dataset.r853OccurrenceId);if(item){r853PrepareDuplicateDetailJump(item);target.href=r853DuplicateDetailUrl(item);target.dataset.r855JumpPrepared="1";}dialog.classList.add("open");dialog.setAttribute("aria-hidden","false");dialog.dataset.r853PersistentOnJump="1";window.__TASUN_R853_DETAIL_DUPLICATE_DIALOG_PERSISTED__=true;window.__TASUN_R854_DETAIL_DUPLICATE_LAST_ACTION__={action:"docno-jump",at:Date.now()};return;}if(target&&dialog.contains(target)){const id=target.id||"";if(id==="btnR777DuplicateDelete"){event.preventDefault();event.stopPropagation();window.__TASUN_R854_DETAIL_DUPLICATE_LAST_ACTION__={action:"delete",at:Date.now()};Promise.resolve(r777DeleteSelectedDuplicates()).catch(error=>{console.warn("[Tasun R854 duplicate delete]",error);toast("刪除執行失敗，請稍後再試。");});return;}if(id==="btnR777DuplicateCancel"){event.preventDefault();event.stopPropagation();r854DismissDuplicateDialog("cancel");return;}if(id==="btnR777DuplicateClose"){event.preventDefault();event.stopPropagation();r854DismissDuplicateDialog("header-close");return;}if(id==="btnR777DuplicateFooterClose"){event.preventDefault();event.stopPropagation();r854DismissDuplicateDialog("footer-close");return;}}if(event.target===dialog)r854DismissDuplicateDialog("backdrop");}
 function r777BindDuplicateManager(){const dialog=$("#r777DuplicateDialog"),del=$("#btnR777DuplicateDelete"),cancel=$("#btnR777DuplicateCancel"),close=$("#btnR777DuplicateClose"),footer=$("#btnR777DuplicateFooterClose");if(!dialog||!del||!cancel||!close||!footer){console.error("[Tasun R854] required duplicate DOM missing; binding stopped");return false;}if(dialog.dataset.r854ButtonController==="1")return true;dialog.addEventListener("click",r854DetailDuplicateManagerClick,true);document.addEventListener("keydown",event=>{if(event.key==="Escape"&&dialog.classList.contains("open")){event.preventDefault();r854DismissDuplicateDialog("escape");}});window.__TASUN_R1082_DUPLICATE_LIFECYCLE_RESCAN_RETIRED__=true;dialog.dataset.r777Bound="1";dialog.dataset.r853DuplicateLinkBound="1";dialog.dataset.r854ButtonController="1";window.__TASUN_R854_DETAIL_DUPLICATE_BUTTON_CONTROLLER__={bound:true,mode:"delegated-dialog-capture",at:Date.now()};return true;}
 function r706StageSlots(list){let sup=1,con=1;(list||[]).forEach(row=>r706ActiveStages(row).forEach(s=>{if(s["階段類型"]===R706_STAGE_SUPERVISOR)sup=Math.max(sup,Number(s["同類次數"]||1));if(s["階段類型"]===R706_STAGE_CONTRACTOR)con=Math.max(con,Number(s["同類次數"]||1));}));const out=[];for(let i=1;i<=Math.max(sup,con);i++){if(i<=sup)out.push({type:R706_STAGE_SUPERVISOR,count:i,fields:r806StageExportFields(R706_STAGE_SUPERVISOR)});if(i<=con)out.push({type:R706_STAGE_CONTRACTOR,count:i,fields:r806StageExportFields(R706_STAGE_CONTRACTOR)});}return out;}
@@ -11359,6 +11385,7 @@ function r1111ScheduleEditSaveBackground(candidate,candidateDoc,sessionOk){
    let syncState=window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__||{};
    verified=syncOk&&syncState.verified===true&&syncState.pending!==true;
    if(!r1116EditedRowInFormalAuthority(candidate,rows)){
+    if(!rOfficialCanStartLocalMutation())return false;
     rows=dedupe(rows.concat([candidate]));
     saveLocal(true,candidate);
     r1102ScheduleInteractionRender("r1116-edit-post-sync-row-guard",candidateDoc);
@@ -11382,6 +11409,7 @@ function r1111ScheduleEditSaveBackground(candidate,candidateDoc,sessionOk){
  return true;
 }
 async function saveEdit(){
+  if(!rOfficialCanStartLocalMutation())return false;
  if(r1111EditSaveInFlight)return false;
  if(!canWrite()||(!editingUid&&!editingLogicalKeyR619))return false;
  const form=$("#editForm"),idx=findEditRowIndexR619();
@@ -11555,6 +11583,7 @@ function r706RefreshRegisterComputed(form){const get=n=>form.querySelector('[nam
 function buildRegisterForm(){const form=$("#registerForm");if(!form)return;const oldSource=r706Text(form.querySelector('[name="上階文號"]')?.value),parent=oldSource?r706FindParentByDocNo(oldSource):null,type=parent?r706Expected(parent).type:R706_STAGE_START;r706RenderRegisterFields(form,type||R706_STAGE_START,parent,oldSource);if(!form.dataset.r706Bound){form.dataset.r706Bound="1";form.addEventListener("input",ev=>{unsaved=true;r706RefreshRegisterComputed(form);if(ev.target.name==="上階文號"){clearTimeout(form._r706Timer);form._r706Timer=setTimeout(()=>{const value=r706Text(ev.target.value),p=value?r706FindParentByDocNo(value):null;if(!value||p)r706RenderRegisterFields(form,p?r706Expected(p).type:R706_STAGE_START,p,value);},220);}});}}
 buildReplyForm=function(){const section=$("#replySection");if(section)section.remove();};
 saveRegister=async function(){
+ if(!rOfficialCanStartLocalMutation())return false;
  if(!canWrite()){toast("目前權限不可新增資料。");return false;}
  const form=$("#registerForm"),data=r706Collect(form),source=r706Text(data["上階文號"]),parent=source?r706FindParentByDocNo(source):null,type=form.dataset.r706StageType||R706_STAGE_START;
  if(!source&&type!==R706_STAGE_START){toast("上階文號空白時只能建立起始文件。");return false;}if(source&&!parent){toast(rB2ParentAmbiguous(source)?"上階文號對應多筆資料，請先確認正確母文件，不可自動接續。":"找不到上階文號：『"+source+"』。");return false;}
@@ -11588,6 +11617,7 @@ function r706RefreshStageComputed(){
  if(stage["階段類型"]===R706_STAGE_START||stage["階段類型"]===R706_STAGE_CONTRACTOR){const ext=get(R777_REQUEST_DATE_FIELD),days=get(R777_EXTENSION_DAYS_FIELD),stages=r706ActiveStages(row),index=stages.findIndex(item=>item["階段UID"]===stage["階段UID"]);if(days)days.value=r777ExtensionDaysForRequest(row,stages,index,ext?.value,Number(stage["同類次數"]||1));}
 }
 async function r706SaveStage(){
+  if(!rOfficialCanStartLocalMutation())return false;
  const row=r706ActiveRows().find(r=>r.uid===r706StageParentUid);if(!row||!canWrite())return false;const originalList=r706StageHistory(row,true).map(stage=>({...stage,[R806_PARENT_DOCS_LIST_FIELD]:r806ParentDocNos(stage[R806_PARENT_DOCS_LIST_FIELD]||stage[R806_PARENT_DOCS_FIELD]||stage["來源文號"])})),list=originalList.map(stage=>({...stage,[R806_PARENT_DOCS_LIST_FIELD]:[...(stage[R806_PARENT_DOCS_LIST_FIELD]||[])]})),idx=list.findIndex(s=>s["階段UID"]===r706StageEditingUid),old=list[idx];if(idx<0||!old)return false;
  const form=$("#r706StageForm"),data=r706Collect(form),type=old["階段類型"],isStart=type===R706_STAGE_START,fields=isStart?R706_BASE_FIELDS:(type===R706_STAGE_SUPERVISOR?R706_SUPERVISOR_FIELDS:R706_CONTRACTOR_FIELDS),required=isStart?R706_REQUIRED_BASE:R706_REQUIRED_CONTRACTOR,parentEditedUids=new Set();let replyEntries=[];
  if(type===R706_STAGE_SUPERVISOR){r908RefreshReplyEntriesForm(form,row,old["同類次數"],r706ActiveStages(row));replyEntries=r908CollectSupervisorReplyEntries(form);const activeReplyEntries=replyEntries.filter(entry=>entry&&!entry.deleted);if(!activeReplyEntries.length){if(!r1123CanTombstoneLatestSupervisorStage(list,old["階段UID"])){toast("只有目前最後一個監造回覆階段可刪除；若後方仍有有效階段，請先處理後續階段。");return false;}}else{if(!r908ValidateSupervisorReplyEntries(replyEntries))return false;activeReplyEntries.forEach(entry=>entry[R901_REPLY_UNIT_FIELD]=r907ReplyUnitValues(r901RememberReplyUnit(entry[R901_REPLY_UNIT_FIELD]))[0]||"");}}else for(const field of required)if(!r706Text(data[field])){toast("請填寫必要欄位：『"+field.replace(/\n/g,"")+"』。");return false;}
@@ -11596,7 +11626,8 @@ async function r706SaveStage(){
  list.forEach((stage,i)=>{if(stage.deleted)return;if(stage["階段類型"]===R706_STAGE_START){stage["文號"]=row["文號"];stage["主旨"]=row["主旨"];}stage["階段序號"]=i+1;});r806ReconcileInheritedStageParents(list,originalList,parentEditedUids);
  row[R706_STAGE_HISTORY_KEY]=list;row.updatedAt=now;row.rev=Math.max(Number(row.rev||0)+1,now);r706ApplySummary(row);rows=dedupe(rows);saveLocal(true,row);renderAll();r706StageDirty=false;$("#r706StageForm").classList.add("hide");r706RenderManager();await authoritySync(isStart?"r742-start-stage-edit":"r742-stage-edit");toast(isStart?"起始文件已由歷程表單儲存並同步。":"階段修改已儲存並同步。");return true;
 }
-async function r706DeleteLatest(uid){const row=r706ActiveRows().find(r=>r.uid===r706StageParentUid);if(!row||!canAdmin())return false;const list=r706StageHistory(row,true),stage=list.find(s=>s["階段UID"]===uid),active=r706ActiveStages(row);if(!stage||stage["階段類型"]===R706_STAGE_START||active[active.length-1]["階段UID"]!==uid){toast("只能刪除最後一個非起始階段。");return false;}if(!confirm("確定刪除最後一個階段？系統會保留 tombstone 供雲端同步。"))return false;const now=Date.now();stage.deleted=true;stage.updatedAt=now;stage.rev=Math.max(Number(stage.rev||0)+1,now);row.updatedAt=now;row.rev=Math.max(Number(row.rev||0)+1,now);r706ApplySummary(row);rows=dedupe(rows);saveLocal(true,row);renderAll();r706StageEditingUid="";$("#r706StageForm").classList.add("hide");r706RenderManager();await authoritySync("r706-stage-delete");toast("最後階段已刪除並同步。");return true;}
+async function r706DeleteLatest(uid){
+  if(!rOfficialCanStartLocalMutation())return false;const row=r706ActiveRows().find(r=>r.uid===r706StageParentUid);if(!row||!canAdmin())return false;const list=r706StageHistory(row,true),stage=list.find(s=>s["階段UID"]===uid),active=r706ActiveStages(row);if(!stage||stage["階段類型"]===R706_STAGE_START||active[active.length-1]["階段UID"]!==uid){toast("只能刪除最後一個非起始階段。");return false;}if(!confirm("確定刪除最後一個階段？系統會保留 tombstone 供雲端同步。"))return false;const now=Date.now();stage.deleted=true;stage.updatedAt=now;stage.rev=Math.max(Number(stage.rev||0)+1,now);row.updatedAt=now;row.rev=Math.max(Number(row.rev||0)+1,now);r706ApplySummary(row);rows=dedupe(rows);saveLocal(true,row);renderAll();r706StageEditingUid="";$("#r706StageForm").classList.add("hide");r706RenderManager();await authoritySync("r706-stage-delete");toast("最後階段已刪除並同步。");return true;}
 const r706LegacyImport=buildImportRowsFromSheet;
 function r777HeaderIndexMap(fields){const map=new Map();(fields||[]).forEach((field,index)=>map.set(normalizeHeaderName(field),index));return map;}
 function r777StageBlockStarts(top,from){const starts=[];for(let col=from;col<top.length;col++){const title=r706Text(top[col]);if(title&&(/監造/.test(title)||/統包/.test(title)))starts.push(col);}return starts;}
