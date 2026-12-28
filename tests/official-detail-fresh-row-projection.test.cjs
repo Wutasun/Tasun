@@ -46,3 +46,14 @@ test('readback must preserve every unrelated raw row and retain pending if serve
 test('target real history/attachment/revision mismatch cannot clear marker',()=>{const f=fixture(),after=structuredClone(raw);after[3]=structuredClone(local[3]);for(const change of [r=>r.主旨='old',r=>r.文件處理歷程[0].階段UID='other',r=>r.文件處理歷程[0].文號__url='https://example.invalid/other',r=>r.rev=99]){const v=structuredClone(after);change(v[3]);assert.equal(f.proof(marker,local,local,v,local,true),false);}});
 test('readback release of the first raw array does not invalidate its frozen baseline',async()=>{const baseline=structuredClone(raw),f=fixture(()=>{baseline.length=0;});const out=await run(f,local,'u3',baseline);assert.equal(out.check.verified,true);assert.equal(f.sent.length,1);});
 test('a genuine unrelated local intent cannot be hidden by preparing a cloud-owned candidate',async()=>{const f=fixture(),intent=structuredClone(local);intent[4].主旨='unresolved';await assert.rejects(f.roundtrip(local,['stable-v4'],1,10000,1,'stable-v4',raw,'u3',raw,intent),/OFFICIAL_PENDING_UNCONFIRMED/);assert.equal(f.sent.length,0);});
+
+test('fresh edit with absent legacy note on unrelated raw row',async()=>{
+ const f=fixture(),intent=structuredClone(local),baseline=structuredClone(raw);intent[4]["備註"]="";
+ const out=await run(f,intent,'u3',baseline);assert.equal(out.check.verified,true);assert.equal(out.freshProjection,true);assert.deepEqual(f.sent,[[intent[3]]]);assert.equal(Object.hasOwn(f.cloud[4],"備註"),false);assert.equal(f.proof(marker,intent,intent,f.cloud,intent,true),true);assert.equal(f.proof(marker,intent,intent,f.cloud,intent,false),false);
+});
+test('reject actual or unrelated blank changes before write',async()=>{
+ for(const change of [r=>r["備註"]="real note",r=>r["unknown"]="",r=>r["主旨URL"]="",r=>r.文件處理歷程[0]["備註"]=""]){const f=fixture(),intent=structuredClone(local);change(intent[4]);await assert.rejects(run(f,intent));assert.equal(f.sent.length,0);}
+});
+test('server writes blank note to unrelated row: independent exact readback rejects',async()=>{
+ const f=fixture(rows=>{rows[4]["備註"]="";});const intent=structuredClone(local);intent[4]["備註"]="";await assert.rejects(run(f,intent));assert.equal(f.sent.length,1);
+});
