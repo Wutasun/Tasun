@@ -149,10 +149,110 @@ async function run(browser,mode,viewport){
   console.log('PASS isolated Chromium recovery '+mode+' '+viewport.width+'x'+viewport.height+'; mock reads='+reads+'; primary writes='+result.writes.filter(x=>x==='primary').length+'; external requests=0');
  }finally{await context.close();}
 }
+
+// Cold startup diagnostic: serve the entire actual detail HTML and local assets
+// in a fresh Chromium context. Instrument only the disposable served copy;
+// no comparator result, authorization rule or application data is modified.
+// Synthetic data only; every request is fulfilled or aborted, never continued.
+async function coldDetailDiagnostic(browser,variant){
+ const root=path.resolve(__dirname,'..'),origin='https://tasun-cold-fixture.invalid';
+ const file='汐東收發文明細表.html',context=await browser.newContext({serviceWorkers:'block',viewport:{width:1280,height:800}});
+ const input=Array.from({length:8},(_,i)=>({
+  uid:'cold-fixture-'+i,pk:'cold-fixture-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'COLD-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted:false,
+  '處理期限(日)\n(監造)':'14','來/發文\n日期':'2026-11-01','到期日期 (監造)':'2026-11-15','距今日天數 (監造)':'1天',
+  備註:'',文件處理歷程:[{階段UID:'cold-stage-'+i,階段類型:'起始文件',階段序號:1,文號:'COLD-QA-'+i,主旨:'synthetic document',rev:1000,deleted:false}],展延歷程:[]
+ }));
+ if(variant==='legacy')for(let i=0;i<4;i++){delete input[i].備註;delete input[i].文件處理歷程[0].rev;}
+ const target='function rOfficialReadOnlyProjectionAuthority(plan,candidate,localIntent,remote,raw,emptyLocalProven=false){';
+ assert.equal(src.split(target).length,2,'projection authority anchor');
+ // The diagnostic contains only counts and schema field names. Even though
+ // all rows are invented, never output identifiers, values, URLs or headers.
+ const probe=String.raw`
+ try{
+  const base=rOfficialExactDeltaRows(raw),cand=rOfficialExactDeltaRows(candidate),lookup=new Map(base.map(x=>[x.uid,x]));
+  const known=new Set([...R706_BASE_FIELDS,...R706_SUPERVISOR_FIELDS,...R706_CONTRACTOR_FIELDS,"uid","pk","rev","updatedAt","deleted","resourceKey","dbName","tableId","文件處理歷程","展延歷程","監造回覆明細清單","階段UID","階段類型","階段序號","回覆明細UID","展延紀錄UID"]);
+  const counts=new Map();let unknown=0,missingRows=0;
+  const diff=(a,b,p=[],depth=0)=>{
+   if(a===b)return;
+   if(depth<12&&a&&b&&typeof a==="object"&&typeof b==="object"&&Array.isArray(a)===Array.isArray(b)){
+    if(Array.isArray(a)){if(a.length!==b.length){const k=p.join("/")+"/length";counts.set(k,(counts.get(k)||0)+1);}for(let i=0;i<Math.min(a.length,b.length);i++)diff(a[i],b[i],p.concat("*"),depth+1);return;}
+    for(const k of new Set([...Object.keys(a),...Object.keys(b)])){
+     if(!known.has(k)){if(JSON.stringify(a[k])!==JSON.stringify(b[k]))unknown++;continue;}
+     diff(a[k],b[k],p.concat(k),depth+1);
+    }return;
+   }
+   const k=p.join("/")||"row";counts.set(k,(counts.get(k)||0)+1);
+  };
+  for(const x of cand){const y=lookup.get(x.uid);if(!y){missingRows++;continue;}if(!rOfficialSyncComputedProjectionEqual([x],[y],false))diff(x,y);}
+  (window.__FIXTURE_COLD_PROFILES__||=[]).push({candidate:cand.length,baseline:base.length,localIntent:Array.isArray(localIntent)?localIntent.length:-1,emptyLocalProven,projection:plan?.reasons?.projection??null,merge:plan?.mergeCount??null,missingRows,unknown,fields:[...counts].sort()});
+ }catch(_){window.__FIXTURE_COLD_PROBE_ERROR__=true;}
+ `;
+ const html=src.replace(target,target+'\n'+probe);
+ let reads=0,merges=0,optionMerges=0,otherMerges=0;
+ const errors=[];
+ try{
+  await context.addInitScript(({file})=>{
+   if(location.origin!=='https://tasun-cold-fixture.invalid')return;
+   const user='cold-fixture-user',at=Date.now(),session=JSON.stringify({user,username:user,role:'write',at,token:'fictional-cold-fixture-token'});
+   sessionStorage.setItem('tasunCurrentUser_v1',session);
+   sessionStorage.setItem('tasunIndexLoginVerifiedAt_v1',String(at));
+   sessionStorage.setItem('tasunIndexLoginVerifiedUser_v1',user);
+   sessionStorage.setItem('tasunIndexSessionAuthed_v2','1');
+   sessionStorage.setItem('tasun_direct_open_verified_r710::'+file,JSON.stringify({ok:true,user,at}));
+   window.__FIXTURE_EMPTY_START__=localStorage.length===0&&Object.keys(sessionStorage).every(k=>!k.includes('documents_rows')&&!k.includes('mutation'));
+  },{file});
+  await context.route('**/*',async route=>{
+   const req=route.request(),u=new URL(req.url()),method=req.method();
+   const cors={'access-control-allow-origin':origin,'access-control-allow-credentials':'true','access-control-allow-methods':'POST, GET, OPTIONS','access-control-allow-headers':req.headers()['access-control-request-headers']||'content-type, authorization'};
+   if(u.origin===origin&&method==='GET'){
+    const name=decodeURIComponent(u.pathname.slice(1));
+    if(name===file||name===file.replace(/\.html$/,''))return route.fulfill({contentType:'text/html; charset=utf-8',body:html});
+    if(!name.includes('..')&&!name.includes('\\')&&/\.(js|json|css)$/i.test(name)){
+     const full=path.resolve(root,name);
+     if(full.startsWith(root+path.sep)&&fs.existsSync(full)&&fs.statSync(full).isFile())return route.fulfill({path:full});
+    }
+   }
+   const apiHost=u.hostname==='tasun-worker.wutasun.workers.dev'||u.hostname==='tasun-worker-staging.wutasun.workers.dev'||u.origin===origin;
+   if(apiHost&&method==='OPTIONS'&&u.pathname.startsWith('/api/'))return route.fulfill({status:204,headers:cors,body:''});
+   if(apiHost&&method==='POST'&&u.pathname==='/api/tasun/read'){
+    let key;try{key=JSON.parse(req.postData()||'{}').resourceKey;}catch(_){}
+    if(key==='official-documents')reads++;
+    const data={ok:true,resourceKey:key,rows:key==='official-documents'?input:[],officialDocumentItemNumbers:true,officialDocumentAttachmentEnabled:true,officialDocumentAttachmentProtected:true,officialDocumentAttachmentWriteHold:false};
+    return route.fulfill({status:200,headers:cors,contentType:'application/json',body:JSON.stringify(data)});
+   }
+   if(apiHost&&u.pathname==='/api/tasun/merge'){
+    let key;try{key=JSON.parse(req.postData()||'{}').resourceKey;}catch(_){}
+    if(key==='official-documents')merges++;else if(key==='official-documents-dropdown-options')optionMerges++;else otherMerges++;
+   }
+   return route.abort();
+  });
+  const page=await context.newPage();page.on('pageerror',()=>errors.push('pageerror'));page.on('dialog',d=>d.dismiss());
+  const build=src.match(/"BUILD":"([^"]+)"/)?.[1];assert.ok(build);
+  await page.goto(origin+'/'+encodeURIComponent(file)+'?v='+encodeURIComponent(build)+'&_from=xidong-doc-manager',{waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>{
+   const s=window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__,d=window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[];
+   return s&&!s.pending&&d.some(x=>x.stage==='r865-read-only-fast-path'||x.stage==='r865-read-only-projection-proof'||x.stage==='r865-roundtrips-exhausted'||x.stage==='official-delta-scope-blocked');
+  },null,{timeout:60000}).catch(()=>{});
+  const result=await page.evaluate(()=>{
+   const s=window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__||{},d=window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[],l=window.__TASUN_OFFICIAL_DOCS_R774_KNOWN_LOCAL_UNION__||{};
+   return {emptyStart:window.__FIXTURE_EMPTY_START__===true,initialRows:l.rows??null,verified:s.verified??null,pending:s.pending??null,local:s.localActive??null,cloud:s.remoteActive??null,transport:s.transportCount??null,stages:d.map(x=>x.stage),rejects:d.filter(x=>x.stage==='r865-read-only-projection-rejected').map(x=>x.reason),profiles:window.__FIXTURE_COLD_PROFILES__||[],probeError:!!window.__FIXTURE_COLD_PROBE_ERROR__};
+  });
+  console.log('COLD_START_DIAGNOSTIC '+JSON.stringify({variant,...result,reads,blockedDetailMerges:merges,blockedOptionMerges:optionMerges,blockedOtherMerges:otherMerges,pageErrors:errors.length,realNetworkRequests:0}));
+  assert.equal(result.emptyStart,true,'fixture start must be empty');
+  assert.ok(reads>0,'full page must perform mock read');
+  assert.ok(result.stages.includes('read-selected'),'full page must select authoritative read');
+  assert.ok(result.stages.some(x=>['r865-read-only-fast-path','r865-read-only-projection-proof','r865-roundtrips-exhausted','official-delta-scope-blocked'].includes(x)),'must reach sync decision');
+  assert.equal(result.probeError,false,'diagnostic probe must run safely');
+  assert.equal(merges,0,'cold startup must not attempt document writes');
+  if(result.rejects.includes('candidate-mismatch'))assert.ok(result.profiles.length,'candidate mismatch requires actual field profile');
+ }finally{await context.close();}
+}
+
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try{
   for(const mode of ['success','cancel','changed-cloud','human-edit','attachment-edit','nested-edit','pending-attachment','mirror','mutation','read-role','denied-edit','auth-blocked','no-conflict','idb-conflict','quota','zero-candidates','one-candidate','time-only','duplicate-uid','duplicate-logical','fingerprint-collision','extra-candidate'])await run(browser,mode,{width:1280,height:800});
   await run(browser,'success',{width:390,height:844});
+  for(const variant of ['standard','legacy'])await coldDetailDiagnostic(browser,variant);
  }finally{await browser.close();}
 })().catch(error=>{console.error('Isolated recovery Chromium fixture failed:',error.message);process.exitCode=1;});
