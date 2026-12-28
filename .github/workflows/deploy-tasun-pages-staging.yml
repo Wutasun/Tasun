@@ -44,33 +44,51 @@ jobs:
           set -euo pipefail
           test "$GITHUB_SHA" = "$EXPECTED_SHA"
           python3 - <<'PY'
-          import json, urllib.request
+          import json, re, subprocess
           origin = 'https://tasun-auth-roster-preview.tasun-g3-pr104-preview.pages.dev'
           worker = 'https://tasun-worker-staging.wutasun.workers.dev/api/tasun/'
-          class NoRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self, *args):
-                  return None
-          client = urllib.request.build_opener(NoRedirect)
-          with client.open(urllib.request.Request(origin + '/'), timeout=15) as res:
-              if res.status != 200:
-                  raise SystemExit('Staging alias unavailable')
-          with client.open(urllib.request.Request(worker + 'health'), timeout=15) as res:
-              health = json.loads(res.read())
-              if (res.status != 200 or health.get('ok') is not True or
-                  health.get('service') != 'tasun-worker' or health.get('autoVersionRelease') is not False or
-                  health.get('workerRevision') != 'auth-roster-session-identity-cors-releaseguard-20261204-r6'):
-                  raise SystemExit('Staging release hold or Worker revision unconfirmed')
+
+          def fail(message):
+              print('::error::' + message, flush=True)
+              raise SystemExit(1)
+
+          # Same public client as the Pages readiness check. Do not follow
+          # redirects, send credentials, or log response bodies or cookies.
+          def probe(label, url, expected, *options):
+              result = subprocess.run(['curl', '--disable', '--silent', '--proto', '=https',
+                  '--max-time', '15', '--write-out', '%{stderr}%{response_code}\n%{header_json}',
+                  *options, url], capture_output=True)
+              if result.returncode:
+                  fail(f'{label}: curl exit {result.returncode}')
+              status, _, raw = result.stderr.partition(b'\n')
+              headers = json.loads(raw)
+              if status != str(expected).encode():
+                  ray = headers.get('cf-ray', [''])[0]
+                  suffix = f' (CF-Ray {ray})' if re.fullmatch(r'[a-fA-F0-9]+-[A-Z]{3}', ray) else ''
+                  fail(f'{label}: HTTP {int(status)} expected {expected}{suffix}')
+              return result.stdout, headers
+
+          probe('Staging Pages homepage', origin + '/', 200, '--output', '/dev/null')
+          body, _ = probe('Staging Worker health', worker + 'health', 200)
+          try:
+              health = json.loads(body)
+          except ValueError:
+              fail('Staging Worker health: invalid JSON')
+          if (not isinstance(health, dict) or health.get('ok') is not True or
+              health.get('service') != 'tasun-worker' or health.get('autoVersionRelease') is not False or
+              health.get('workerRevision') != 'auth-roster-session-identity-cors-releaseguard-20261204-r6'):
+              fail('Staging release hold or Worker revision unconfirmed')
           # The pinned Worker advertises this header only for an enabled
           # attachment policy and exact Origin. Never send an upload or a session.
           for resource in ('official-documents', 'material', 'inspection'):
-              req = urllib.request.Request(worker + resource + '/attachment/upload', method='OPTIONS',
-                  headers={'Origin': origin, 'Access-Control-Request-Method': 'POST',
-                           'Access-Control-Request-Headers': 'content-type,x-tasun-attachment-meta'})
-              with client.open(req, timeout=15) as res:
-                  allowed = {x.strip().lower() for x in res.headers.get('Access-Control-Allow-Headers', '').split(',')}
-                  if (res.status != 204 or res.headers.get('Access-Control-Allow-Origin') != origin or
-                      'content-type' not in allowed or allowed.intersection({'*','x-tasun-attachment-meta'})):
-                      raise SystemExit('Attachment isolation unconfirmed: ' + resource)
+              _, headers = probe(resource + ' attachment preflight', worker + resource + '/attachment/upload', 204,
+                  '--request', 'OPTIONS', '--header', 'Origin: ' + origin,
+                  '--header', 'Access-Control-Request-Method: POST',
+                  '--header', 'Access-Control-Request-Headers: content-type,x-tasun-attachment-meta')
+              allowed = {x.strip().lower() for line in headers.get('access-control-allow-headers', []) for x in line.split(',')}
+              if (headers.get('access-control-allow-origin') != [origin] or
+                  'content-type' not in allowed or allowed.intersection({'*','x-tasun-attachment-meta'})):
+                  fail('Attachment isolation unconfirmed: ' + resource)
           print('Staging alias reachable; release disabled; no attachment grants for this Origin.')
           PY
 
@@ -243,7 +261,7 @@ jobs:
         if: ${{ github.ref == 'refs/heads/fix/xidong-safe-subset' }}
         run: |
           python3 - <<'PY'
-          import json, os, pathlib, re, time, urllib.parse, urllib.request
+          import json, os, pathlib, re, subprocess, time, urllib.parse, urllib.request
           account, project, branch = (os.environ[k] for k in ('CLOUDFLARE_ACCOUNT_ID','PAGES_PROJECT','PREVIEW_BRANCH'))
           origin = f'https://{branch}.{project}.pages.dev'
           class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -263,13 +281,18 @@ jobs:
                   break
           else:
               raise SystemExit('Deployment ID not verified')
+          public_env = {k: v for k, v in os.environ.items() if not k.startswith('CLOUDFLARE_')}
           for name in ['tasun-version.json','汐東收發文明細表.html','汐東收發文登錄表.html']:
               expected = (pathlib.Path('dist') / name).read_bytes()
               path = urllib.parse.quote(name.removesuffix('.html'))
               for attempt in range(8):
-                  with client.open(origin + '/' + path + '?check=' + os.environ['GITHUB_SHA'], timeout=15) as res:
-                      if res.status == 200 and res.read() == expected:
-                          break
+                  result = subprocess.run(['curl', '--disable', '--silent', '--proto', '=https', '--max-time', '15',
+                      '--write-out', '%{stderr}%{response_code}', origin + '/' + path + '?check=' + os.environ['GITHUB_SHA']],
+                      capture_output=True, env=public_env)
+                  if result.returncode or result.stderr != b'200':
+                      raise SystemExit('Preview HTTP check failed: ' + name)
+                  if result.stdout == expected:
+                      break
                   time.sleep(5)
               else:
                   raise SystemExit('Live preview differs from remapped artifact: ' + name)
