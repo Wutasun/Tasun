@@ -28,8 +28,55 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # An exact-SHA dispatch with both confirmations off performs only this
+  # credential-free check. Repeat it immediately before an approved deploy.
+  check-preview-isolation:
+    if: ${{ github.ref == 'refs/heads/fix/xidong-safe-subset' && github.event_name == 'workflow_dispatch' && github.sha == inputs.expected_sha }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 3
+    steps:
+      - name: Check Staging alias, release hold and attachment Origin isolation
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          python3 - <<'PY'
+          import json, urllib.request
+          origin = 'https://tasun-auth-roster-preview.tasun-g3-pr104-preview.pages.dev'
+          worker = 'https://tasun-worker-staging.wutasun.workers.dev/api/tasun/'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          client = urllib.request.build_opener(NoRedirect)
+          with client.open(urllib.request.Request(origin + '/'), timeout=15) as res:
+              if res.status != 200:
+                  raise SystemExit('Staging alias unavailable')
+          with client.open(urllib.request.Request(worker + 'health'), timeout=15) as res:
+              health = json.loads(res.read())
+              if (res.status != 200 or health.get('ok') is not True or
+                  health.get('service') != 'tasun-worker' or health.get('autoVersionRelease') is not False or
+                  health.get('workerRevision') != 'auth-roster-session-identity-cors-releaseguard-20261204-r6'):
+                  raise SystemExit('Staging release hold or Worker revision unconfirmed')
+          # The pinned Worker advertises this header only for an enabled
+          # attachment policy and exact Origin. Never send an upload or a session.
+          for resource in ('official-documents', 'material', 'inspection'):
+              req = urllib.request.Request(worker + resource + '/attachment/upload', method='OPTIONS',
+                  headers={'Origin': origin, 'Access-Control-Request-Method': 'POST',
+                           'Access-Control-Request-Headers': 'content-type,x-tasun-attachment-meta'})
+              with client.open(req, timeout=15) as res:
+                  allowed = {x.strip().lower() for x in res.headers.get('Access-Control-Allow-Headers', '').split(',')}
+                  if (res.status != 204 or res.headers.get('Access-Control-Allow-Origin') != origin or
+                      'content-type' not in allowed or allowed.intersection({'*','x-tasun-attachment-meta'})):
+                      raise SystemExit('Attachment isolation unconfirmed: ' + resource)
+          print('Staging alias reachable; release disabled; no attachment grants for this Origin.')
+          PY
+
   deploy-staging-preview:
-    if: ${{ (github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || ((github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' || github.ref == 'refs/heads/fix/xidong-safe-subset') && github.event_name == 'workflow_dispatch' && inputs.confirm_staging && inputs.confirm_isolation) }}
+    needs: check-preview-isolation
+    if: ${{ !cancelled() && (github.ref != 'refs/heads/fix/xidong-safe-subset' || needs.check-preview-isolation.result == 'success') && ((github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || ((github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' || github.ref == 'refs/heads/fix/xidong-safe-subset') && github.event_name == 'workflow_dispatch' && inputs.confirm_staging && inputs.confirm_isolation)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -191,3 +238,39 @@ jobs:
           done
           test "$ready" = 1
           echo 'Staging Pages preview returned HTTP 200.'
+
+      - name: Verify the deployed preview and report its deployment ID
+        if: ${{ github.ref == 'refs/heads/fix/xidong-safe-subset' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, time, urllib.parse, urllib.request
+          account, project, branch = (os.environ[k] for k in ('CLOUDFLARE_ACCOUNT_ID','PAGES_PROJECT','PREVIEW_BRANCH'))
+          origin = f'https://{branch}.{project}.pages.dev'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          client = urllib.request.build_opener(NoRedirect)
+          req = urllib.request.Request(f'https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/{project}/deployments?env=preview',
+              headers={'Authorization': 'Bearer ' + os.environ['CLOUDFLARE_API_TOKEN']})
+          with client.open(req, timeout=20) as res:
+              items = json.load(res)['result']
+          for item in items:
+              meta = item['deployment_trigger']['metadata']
+              if (item['environment'] == 'preview' and meta['branch'] == branch and
+                  meta['commit_hash'] == os.environ['GITHUB_SHA'] and item['latest_stage']['status'] == 'success'
+                  and re.fullmatch(r'[0-9a-f-]{36}', item['id'])):
+                  print('::notice title=Staging Pages deployment::' + item['id'], flush=True)
+                  break
+          else:
+              raise SystemExit('Deployment ID not verified')
+          for name in ['tasun-version.json','汐東收發文明細表.html','汐東收發文登錄表.html']:
+              expected = (pathlib.Path('dist') / name).read_bytes()
+              path = urllib.parse.quote(name.removesuffix('.html'))
+              for attempt in range(8):
+                  with client.open(origin + '/' + path + '?check=' + os.environ['GITHUB_SHA'], timeout=15) as res:
+                      if res.status == 200 and res.read() == expected:
+                          break
+                  time.sleep(5)
+              else:
+                  raise SystemExit('Live preview differs from remapped artifact: ' + name)
+          PY
