@@ -82,3 +82,17 @@ test('projection cannot mask actual local intent or bypass journal hold',async()
  }
  const f=fixture(undefined,null,true);await assert.rejects(readOnlyRun(f));assert.equal(f.sent.length,0);
 });
+
+test('cloud-only startup: explicitly proven empty local input permits complete zero-write projection',async()=>{
+ const f=fixture(undefined,null);
+ const out=await f.roundtrip(projectionOnly,['stable-v4'],1,10000,1,'stable-v4',raw,'',raw,[],true);
+ assert.equal(out.rawReadOnlyAuthority,true);assert.equal(out.check.exact,true);assert.equal(f.sent.length,0);assert.deepEqual(out.expected,raw);assert.deepEqual(f.cloud,raw);
+});
+test('empty projection without original local emptiness proof must reject',async()=>{
+ const f=fixture(undefined,null);await assert.rejects(f.roundtrip(projectionOnly,['stable-v4'],1,10000,1,'stable-v4',raw,'',raw,[],false));assert.equal(f.sent.length,0);
+});
+test('empty local proof does not waive pending, journal, nonempty intent or raw coverage checks',async()=>{
+ for(const [mark,journal,base,intent] of [[marker,false,raw,[]],[null,true,raw,[]],[null,false,raw.slice(1),[]],[null,false,raw,projectionOnly.slice(1)],[null,false,raw,null]]){
+  const f=fixture(undefined,mark,journal);await assert.rejects(f.roundtrip(projectionOnly,['stable-v4'],1,10000,1,'stable-v4',raw,'',base,intent,true));assert.equal(f.sent.length,0);
+ }
+});

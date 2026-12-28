@@ -5333,20 +5333,24 @@ function rOfficialClassifyTransportPair(row,raw,hasMutation){
  return "business";
 }
 // A zero-write plan is not by itself proof of a read-only projection.
-function rOfficialReadOnlyProjectionAuthority(plan,candidate,localIntent,remote,raw){
+function rOfficialReadOnlyProjectionAuthority(plan,candidate,localIntent,remote,raw,emptyLocalProven=false){
+ const reject=reason=>{r792RecordSyncDiagnostic("r865-read-only-projection-rejected",{reason,scalarOnly:true,mergeCount:0});return null;};
  try{
   const r=plan?.reasons;
-  if(!r||!r.projection||r.content!==r.projection||plan.rows.length||plan.mergeCount||plan.deltaCount||r.missing||r.deleted||r.attachment||r.identity||unsaved||rOfficialMutationSnapshot()||rOfficialSyncSubsetJournalHold())return null;
+  if(!r||!r.projection||r.content!==r.projection||plan.rows.length||plan.mergeCount||plan.deltaCount||r.missing||r.deleted||r.attachment||r.identity)return reject("plan-not-projection-only");
+  if(unsaved||rOfficialMutationSnapshot()||rOfficialSyncSubsetJournalHold())return reject("local-mutation-or-journal");
   const baseline=rOfficialExactDeltaRows(raw),actual=rOfficialExactDeltaRows(remote);
-  if(!baseline.length||baseline.length!==actual.length)return null;
+  if(!baseline.length||baseline.length!==actual.length)return reject("raw-coverage");
   const byUid=new Map(baseline.map(row=>[row.uid,row]));
-  if(!actual.every(row=>rOfficialRecoveryStable(row)===rOfficialRecoveryStable(byUid.get(row.uid))))return null;
-  for(const rows of [candidate,localIntent]){
-   const exact=rOfficialExactDeltaRows(rows);
-   if(!rOfficialSyncComputedProjectionEqual(exact,baseline,false))return null;
-  }
+  if(!actual.every(row=>rOfficialRecoveryStable(row)===rOfficialRecoveryStable(byUid.get(row.uid))))return reject("raw-generation-mismatch");
+  if(!rOfficialSyncComputedProjectionEqual(rOfficialExactDeltaRows(candidate),baseline,false))return reject("candidate-mismatch");
+  const intent=rOfficialExactDeltaRows(localIntent);
+  // Empty input is admissible only when the controller captured no local rows
+  // before preparation. Never infer emptiness from a rendered row count.
+  if(intent.length===0){if(emptyLocalProven!==true)return reject("empty-local-unproven");}
+  else if(!rOfficialSyncComputedProjectionEqual(intent,baseline,false))return reject("local-intent-mismatch");
   return baseline;
- }catch(_e){return null;}
+ }catch(_e){return reject("invalid-or-ambiguous-input");}
 }
 function r837BuildMergePlan(expected,remote,reason){
   const exp=rOfficialExactDeltaRows(Array.isArray(expected)?expected:[]),got=r865PureWorkerRows(Array.isArray(remote)?remote:[],"merge-plan-remote"),gm=new Map(got.map(r=>[r865PureWorkerLogicalKey(r),r])),delta=[],reasons={missing:0,deleted:0,content:0,metadata:0,metadataAdopted:0,projection:0,attachment:0,identity:0};
@@ -5378,7 +5382,7 @@ function r793RepairReadbackMismatch(candidate,remote,check,attempt){
   const missing=new Set(check&&check.missing||[]),stale=new Set(check&&check.stale||[]),remoteOwners=r793UidOwnerMap(remote),used=new Map(),now=Date.now()+Math.max(1,Number(attempt)||1);let changed=0;
   const repaired=dedupe(candidate).map(raw=>{let r=ensureRow({...raw}),key=logicalKey(r),uid=norm(r.uid||r.pk);if(missing.has(key)){let next=r793StableUidForLogicalKey(key,"m"+Math.max(1,Number(attempt)||1)),n=1;while((remoteOwners.has(next)&&remoteOwners.get(next)!==key)||(used.has(next)&&used.get(next)!==key))next=r793StableUidForLogicalKey(key,"m"+Math.max(1,Number(attempt)||1)+"-"+(++n));r.uid=next;r.pk=next;r.updatedAt=Math.max(r772TimeMs(r.updatedAt,0),now);r.rev=Math.max(Number(r.rev||0)+1,r.updatedAt);uid=next;changed++;}else if(stale.has(key)){r.updatedAt=Math.max(r772TimeMs(r.updatedAt,0)+1,now);r.rev=Math.max(Number(r.rev||0)+1,r.updatedAt);changed++;}used.set(uid,key);return ensureRow(r);});const out=r793EnsureUidLogicalKeyUniqueness(remote,repaired,"readback-repair-"+attempt);r792RecordSyncDiagnostic("readback-repair",{attempt,changed,missing:Array.from(missing).slice(0,8),stale:Array.from(stale).slice(0,8),active:r774ActiveCount(out)});return out;
 }
-async function r792AttemptAuthoritativeRoundTrip(expected,protocolIds,attempt,deadlineAt,runId,initialProtocolId,initialRemote,freshRowUid="",initialRaw=null,localIntent=null){
+async function r792AttemptAuthoritativeRoundTrip(expected,protocolIds,attempt,deadlineAt,runId,initialProtocolId,initialRemote,freshRowUid="",initialRaw=null,localIntent=null,emptyLocalProven=false){
   const failures=[];for(const id of r792OrderProtocolIds(protocolIds)){try{
     r792AssertRun(runId,deadlineAt);let preRemote;if(id===initialProtocolId&&Array.isArray(initialRemote))preRemote=r865PureWorkerRows(initialRemote,"r865-initial-remote");else{const pre=await cloudRead([id]);r792AssertRun(runId,deadlineAt);preRemote=r865PureWorkerRows(pre.rows,"r865-pre-read");}
     let candidate=r859ApplyDuplicateResolutionJournal(r793EnsureUidLogicalKeyUniqueness(preRemote,r792PrepareSyncRows(expected,"r865-before-delta-merge-"+id+"-"+attempt,RESOURCE_KEY),"r865-protocol-"+id+"-attempt-"+attempt),"r865-roundtrip-candidate-"+id+"-"+attempt,expected);
@@ -5393,7 +5397,7 @@ async function r792AttemptAuthoritativeRoundTrip(expected,protocolIds,attempt,de
       if(!preRemote.every(row=>rOfficialRecoveryStable(row)===rOfficialRecoveryStable(rawIndex.get(row.uid))))rOfficialPendingStop();
     }
     let plan=r837BuildMergePlan(candidate,preRemote,id+"-"+attempt),remote=r865PureWorkerRows(preRemote,"r865-pre-read-verify"),readback={rows:preRemote,protocolId:id};
-    const projectionAuthority=!scoped&&id===initialProtocolId?rOfficialReadOnlyProjectionAuthority(plan,candidate,localIntent,remote,initialRaw):null;
+    const projectionAuthority=!scoped&&id===initialProtocolId?rOfficialReadOnlyProjectionAuthority(plan,candidate,localIntent,remote,initialRaw,emptyLocalProven):null;
     if(projectionAuthority){
       const proof=r877VerifyPureWorkerSnapshot(projectionAuthority,remote);
       if(!proof.exact)rOfficialPendingStop();
@@ -5517,7 +5521,7 @@ async function authoritySyncCoreR710(reason,runId){
        still follows the strict read -> merge -> readback path below. */
     if(selected&&canWrite()&&!selected.mergePlan.readOnlyFastPath){const confirmationRow=remoteFirst.find(r=>r&&typeof r==="object"&&r835IsR506TestProbeRow(r))||remoteFirst.find(r=>r&&typeof r==="object"&&r774Boolean(r.deleted))||remoteFirst.find(r=>r&&typeof r==="object")||null;if(!confirmationRow)throw Object.assign(new Error("R878_WRITABLE_CONFIRMATION_ROW_MISSING"),{code:"R878_CONFIRMATION_MISSING"});await cloudMerge([confirmationRow],[initialProtocol],{deadlineAt,runId,rawWorkerConfirmation:true});r792AssertRun(runId,deadlineAt);const confirmationReadback=await cloudRead([initialProtocol]);r792AssertRun(runId,deadlineAt);const confirmedRemote=r865PureWorkerRows(confirmationReadback.rows,"r878-writable-confirmation-readback"),confirmationCheck=testGenerated?r877VerifyPureWorkerSnapshot([confirmationRow],confirmedRemote):r793VerifyExpectedSubset(expected,confirmedRemote);if(!confirmationCheck.verified)throw Object.assign(new Error("R878_WRITABLE_CONFIRMATION_ROW_READBACK_MISMATCH"),{code:"R878_CONFIRMATION_MISMATCH",check:confirmationCheck});const confirmedExpected=testGenerated?confirmedRemote:expected;selected={protocolId:initialProtocol,remote:confirmedRemote,expected:confirmedExpected,check:confirmationCheck,readback:confirmationReadback,mergePlan:{rows:[confirmationRow],deltaCount:0,mergeCount:1,confirmationOnly:true,readOnlyFastPath:false,rawWorkerConfirmation:true,secondReadAuthority:testGenerated}};r792RecordSyncDiagnostic("r878-writable-read-raw-merge-second-read-authority",{verified:true,expectedActive:confirmationCheck.expectedActive,remoteActive:r774ActiveCount(confirmedRemote),confirmationRows:1,rawWorkerConfirmation:true,secondReadAuthority:testGenerated});}
     if(recovering&&!selected)rOfficialPendingStop();
-    if(canWrite()&&!selected){let lastError=null;const protocolIds=[initialProtocol];while(!selected&&attempts<(pending?1:R774_MAX_ROUNDTRIP_ATTEMPTS)){attempts++;try{selected=await r792AttemptAuthoritativeRoundTrip(expected,protocolIds,attempts,deadlineAt,runId,initialProtocol,remoteFirst,fresh?rOfficialMutationScope(pending)?.uid||"":"",first.snapshots?.[0]?.rawRows,localPreview);}catch(e){lastError=e;if(rOfficialSyncBaseRejected(e)||e?.code==="OFFICIAL_ITEM_ASSIGNMENT_UNCONFIRMED")throw e;if(e&&e.code==="R792_SUPERSEDED")throw e;if(e&&e.code==="R792_DEADLINE")break;}}if(!selected&&lastError)r792RecordSyncDiagnostic("r865-roundtrips-exhausted",{error:String(lastError&&lastError.message||lastError),attempts});}
+    if(canWrite()&&!selected){let lastError=null;const protocolIds=[initialProtocol];while(!selected&&attempts<(pending?1:R774_MAX_ROUNDTRIP_ATTEMPTS)){attempts++;try{selected=await r792AttemptAuthoritativeRoundTrip(expected,protocolIds,attempts,deadlineAt,runId,initialProtocol,remoteFirst,fresh?rOfficialMutationScope(pending)?.uid||"":"",first.snapshots?.[0]?.rawRows,localPreview,!testGenerated&&!pending&&localRaw.length===0&&localPreview.length===0);}catch(e){lastError=e;if(rOfficialSyncBaseRejected(e)||e?.code==="OFFICIAL_ITEM_ASSIGNMENT_UNCONFIRMED")throw e;if(e&&e.code==="R792_SUPERSEDED")throw e;if(e&&e.code==="R792_DEADLINE")break;}}if(!selected&&lastError)r792RecordSyncDiagnostic("r865-roundtrips-exhausted",{error:String(lastError&&lastError.message||lastError),attempts});}
     r792AssertRun(runId,deadlineAt);if(!selected){r774ClearFalseConfirmedMarkers();const remoteActive=r774ActiveCount(remoteFirst),prefix=canWrite()?"同步未完成":"待管理者同步",message=prefix+"(本端"+r774ActiveCount(expected)+"/雲端"+remoteActive+"/通道0/1)";r774SetRoundTripState({verified:false,pending:false,reason:why,attempts,localActive:r774ActiveCount(expected),remoteActive,localTotal:expected.length,remoteTotal:remoteFirst.length,digest:r774DatasetDigest(expected),message,transportCount:0,readableProtocols:[initialProtocol],r865TestGenerationCloudFirst:testGenerated,diagnostics:(window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[]).slice(-20)});window.__TASUN_OFFICIAL_DOCS_CLOUD_LAST_FAILURE_AT_R519__=Date.now();r792SetStatusForRun(runId,message,{confirmed:false});window.__TASUN_R1070_TERMINAL_RENDER_REQUIRED__=r1070NeedsTerminalRender(startDigest);if(window.__TASUN_R1070_TERMINAL_RENDER_REQUIRED__)r836ScheduleSyncTerminalRender("r865-roundtrip-not-selected");return false;}
     const protocolId=selected.protocolId,remote=r865PureWorkerRows(selected.remote,"r865-cloud-readback-verified"),finalCheck=testGenerated||selected.rawReadOnlyAuthority===true?r877VerifyPureWorkerSnapshot(selected.expected,remote):r793VerifyExpectedSubset(selected.expected,remote);window.__TASUN_OFFICIAL_DOCS_R863_FINAL_READBACK_VERIFY__={verified:finalCheck.verified,missing:finalCheck.missing.slice(0,12),contentMismatch:finalCheck.contentMismatch.slice(0,12),deletedMismatch:finalCheck.deletedMismatch.slice(0,12),metadataOnly:finalCheck.metadataOnly.slice(0,12),extra:finalCheck.extra.slice(0,12),at:Date.now()};if(!finalCheck.verified){const e=new Error("R865_FINAL_RAW_READBACK_MISMATCH");e.code="R865_FINAL_MISMATCH";throw e;}
     guard();
