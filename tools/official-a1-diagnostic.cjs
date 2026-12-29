@@ -104,6 +104,7 @@ function installGuard(expected,api,allow,profile){
   summary:snapshot
  });
  fixed(window,'__TASUN_A1_READONLY_DIAGNOSTIC__',apiObject);
+ console.info('A1_GUARD_READY');
 }
 const CSP="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' "+API+"/api/tasun/read "+API+"/api/tasun/auth/read "+API+"/api/tasun/me "+API+"/api/tasun/health "+API+"/api/auth/public; form-action 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none';";
 function buildDiagnosticPage(source){
@@ -123,7 +124,10 @@ function buildDiagnosticPage(source){
  // No original scripts run on any other origin. The same-origin, fresh,
  // Access-protected preview and the existing login must be separately verified.
  const encoded=JSON.stringify(inner).replace(/</g,'\\u003c');
- return '<!doctype html><html lang="zh-Hant"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="'+CSP+'"><title>A-1 diagnostic only</title></head><body><p>Staging A-1 diagnostic: wrong origin or not started.</p><script>if(location.origin==='+JSON.stringify(ORIGIN)+'&&["/汐東收發文明細表","/汐東收發文明細表.html"].includes(decodeURIComponent(location.pathname))){document.open();document.write('+encoded+');document.close();}</script></body></html>';
+ // Keep the full HTML inert until the wrapper parser is finished. Never
+ // execute the source on a wrong origin, or if the preflight guard fails.
+ const bootstrap='(function(){const expected='+JSON.stringify(ORIGIN)+';const allowed=location.origin===expected&&["/汐東收發文明細表","/汐東收發文明細表.html"].includes(decodeURIComponent(location.pathname));if(!allowed){console.info("A1_WRONG_ORIGIN");return;}console.info("A1_WRAPPER_ALLOWED");document.addEventListener("DOMContentLoaded",function(){try{const payload=JSON.parse(document.getElementById("tasun-a1-inert-page").textContent);if(typeof payload!=="string"||!payload.includes("tasun-a1-readonly-guard"))throw Error("payload");console.info("A1_WRAPPER_PAYLOAD_READY");document.open();document.write(payload);document.close();}catch(_){console.info("A1_WRAPPER_LOAD_FAILED");}}, {once:true});})();';
+ return '<!doctype html><html lang="zh-Hant"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="'+CSP+'"><title>A-1 diagnostic only</title></head><body><p>Staging A-1 diagnostic: wrong origin or not started.</p><script type="application/json" id="tasun-a1-inert-page">'+encoded+'</script><script id="tasun-a1-wrapper">'+bootstrap+'</script></body></html>';
 }
 module.exports={ORIGIN,API,FILE,READ_KEYS,isAllowedRequest,fieldProfile,installGuard,buildDiagnosticPage};
 if(require.main===module){

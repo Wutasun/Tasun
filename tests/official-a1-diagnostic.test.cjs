@@ -24,12 +24,16 @@ test('A1 profile emits allowlisted paths and counts only; never raw fields',()=>
 test('A1 generation retains strict comparison and rejects anchor drift',()=>{
  const src=fs.readFileSync(path.resolve(__dirname,'..',FILE),'utf8');
  const html=buildDiagnosticPage(src);
- const payload=html.match(/document\.write\((".*")\);document\.close/)[1];
+ const payload=html.match(/<script type="application\/json" id="tasun-a1-inert-page">([\s\S]*?)<\/script>/)[1];
  const inner=JSON.parse(payload);
  assert.ok(inner.indexOf('tasun-a1-readonly-guard')<inner.indexOf('tasun-r779-page-config'));
  assert.ok(inner.includes('if(!rOfficialSyncComputedProjectionEqual(rOfficialExactDeltaRows(candidate),baseline,false))return reject("candidate-mismatch");'));
  assert.ok(inner.includes('captureInput(runId,localRaw.length,localPreview.length'));
  assert.ok(inner.includes('return window.__TASUN_A1_READONLY_DIAGNOSTIC__.blockMerge();'));
- assert.ok(html.includes('location.origin==='));
+ assert.ok(html.includes('location.origin===expected'));
+ assert.ok(html.includes('DOMContentLoaded'));
+ assert.ok(html.includes('A1_WRAPPER_PAYLOAD_READY'));
+ const bootstrap=html.match(/<script id="tasun-a1-wrapper">([\s\S]*?)<\/script>/)[1];
+ assert.doesNotThrow(()=>new Function(bootstrap));
  assert.throws(()=>buildDiagnosticPage(src.replace('if(!rOfficialSyncComputedProjectionEqual(rOfficialExactDeltaRows(candidate),baseline,false))','if(false)')),/anchor changed/);
 });
