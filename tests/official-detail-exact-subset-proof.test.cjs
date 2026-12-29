@@ -214,7 +214,7 @@ for(const name of ['saveEdit','r696SaveExtension','r696DeleteExtension','deleteR
   const end=line.endsWith('}')?lineEnd:nextLine.endsWith('}')?nextEnd:source.indexOf('\n}',start)+2;
   assert.ok(end>start,name);
   const fn=source.slice(start,end);
-  const ctx={rOfficialMutationSnapshot:()=>JSON.stringify(legacy),toast:()=>{},
+  const ctx={window:{},rOfficialMutationSnapshot:()=>JSON.stringify(legacy),toast:()=>{},
    canWrite:()=>true,canAdmin:()=>true,r1111EditSaveInFlight:false,editingUid:'u0',editingLogicalKeyR619:'',
    r696FeatureAllowed:()=>true,R696_EXTENSION_PERMISSION:{delete:true},r777DuplicateDeleting:false,r710AuthoritySyncPromise:null,r777CanDeleteDuplicates:()=>true,
    r696FindParent:()=>{throw Error('live data accessed before guard');},r696ExtensionParentUid:'u0',
@@ -260,7 +260,13 @@ test('P1 transport consumes eligibility only once, never authorizes historical o
  assert.equal(ctx.rOfficialMarkPendingSend(state(),[]),false);
 });
 test('P1 corrupt marker blocks mutation without removing the original record',()=>{
- const ctx={rOfficialMutationSnapshot:()=>{throw Error('invalid marker');},toast:()=>{}};
+ const ctx={window:{},rOfficialMutationSnapshot:()=>{throw Error('invalid marker');},toast:()=>{}};
+ vm.runInNewContext(cut('function rOfficialCanStartLocalMutation(','function rOfficialMarkPendingSend('),ctx);
+ assert.equal(ctx.rOfficialCanStartLocalMutation(),false);
+});
+
+test('A5 active preview vetoes mutation even without an existing marker',()=>{
+ const ctx={window:{__TASUN_A5_PREVIEW_ACTIVE__:true},rOfficialMutationSnapshot:()=>{throw Error('must not access mutation state');},toast:()=>{}};
  vm.runInNewContext(cut('function rOfficialCanStartLocalMutation(','function rOfficialMarkPendingSend('),ctx);
  assert.equal(ctx.rOfficialCanStartLocalMutation(),false);
 });

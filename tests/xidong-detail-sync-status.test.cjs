@@ -82,7 +82,7 @@ test('unverified idle state remains no-sync and verified readback remains synced
 });
 test('background cloud preview cannot render concurrently with startup init', async () => {
   const window = {};
-  const context = vm.createContext({ window, r710InitStarting: true, Date });
+  const context = vm.createContext({ window, rOfficialColdReadOnlyHold:false, r710InitStarting: true, Date });
   vm.runInContext(adoptionSource, context);
   assert.equal(await context.r1092AdoptPrefetchAsVisiblePreview(320, { background: true }), false);
   assert.equal(window.__TASUN_R1092_BACKGROUND_PREFETCH_ADOPTION_DEFERRED__?.reason, 'formal-init-owns-render');
@@ -113,4 +113,13 @@ test('delete drains an older sync and reports success only after verified tombst
   assert.match(confirmSource, /saveLocal\(true,deletedRow\)/);
   assert.match(confirmSource, /const syncReason="detail-delete-r1186"/);
   assert.match(confirmSource, /if\(confirmed\)toast\("已刪除 1 筆資料，且雲端讀回確認完成。"/);
+});
+
+test('A5 prefetch never persists a cold unconfirmed generation', async()=>{
+ for(const active of [true,false]){
+  const window={__TASUN_A5_PREVIEW_ACTIVE__:active};
+  const context=vm.createContext({window,rOfficialColdReadOnlyHold:!active,r710InitStarting:false});
+  vm.runInContext(adoptionSource,context);
+  assert.equal(await context.r1092AdoptPrefetchAsVisiblePreview(320),false);
+ }
 });
