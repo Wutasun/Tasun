@@ -167,11 +167,12 @@ async function coldDetailDiagnostic(browser,variant){
  assert.equal(src.split(target).length,2,'projection authority anchor');
  // The diagnostic contains only counts and schema field names. Even though
  // all rows are invented, never output identifiers, values, URLs or headers.
- const probe=String.raw`
+ const profileHelper=String.raw`
+ function fixtureColdProfile(candidate,raw,kind,localIntent=[],emptyLocalProven=false,plan=null){
  try{
   const base=rOfficialExactDeltaRows(raw),cand=rOfficialExactDeltaRows(candidate),lookup=new Map(base.map(x=>[x.uid,x]));
   const known=new Set([...R706_BASE_FIELDS,...R706_SUPERVISOR_FIELDS,...R706_CONTRACTOR_FIELDS,"uid","pk","rev","updatedAt","deleted","resourceKey","dbName","tableId","文件處理歷程","展延歷程","監造回覆明細清單","階段UID","階段類型","階段序號","回覆明細UID","展延紀錄UID"]);
-  const counts=new Map();let unknown=0,missingRows=0;
+  const counts=new Map();let unknown=0,missingRows=0,strictMismatchRows=0;
   const diff=(a,b,p=[],depth=0)=>{
    if(a===b)return;
    if(depth<12&&a&&b&&typeof a==="object"&&typeof b==="object"&&Array.isArray(a)===Array.isArray(b)){
@@ -183,12 +184,38 @@ async function coldDetailDiagnostic(browser,variant){
    }
    const k=p.join("/")||"row";counts.set(k,(counts.get(k)||0)+1);
   };
-  for(const x of cand){const y=lookup.get(x.uid);if(!y){missingRows++;continue;}if(!rOfficialSyncComputedProjectionEqual([x],[y],false))diff(x,y);}
-  (window.__FIXTURE_COLD_PROFILES__||=[]).push({candidate:cand.length,baseline:base.length,localIntent:Array.isArray(localIntent)?localIntent.length:-1,emptyLocalProven,projection:plan?.reasons?.projection??null,merge:plan?.mergeCount??null,missingRows,unknown,fields:[...counts].sort()});
+  for(const x of cand){const y=lookup.get(x.uid);if(!y){missingRows++;continue;}if(!rOfficialSyncComputedProjectionEqual([x],[y],false))strictMismatchRows++;diff(x,y);}
+  (window.__FIXTURE_COLD_PROFILES__||=[]).push({kind,strictMismatchRows,candidate:cand.length,baseline:base.length,localIntent:Array.isArray(localIntent)?localIntent.length:-1,emptyLocalProven,projection:plan?.reasons?.projection??null,merge:plan?.mergeCount??null,missingRows,unknown,fields:[...counts].sort()});
  }catch(_){window.__FIXTURE_COLD_PROBE_ERROR__=true;}
+ }
  `;
- const html=src.replace(target,target+'\n'+probe);
- let reads=0,merges=0,optionMerges=0,otherMerges=0;
+ // Retain scalar events across the controller's diagnostic-array reset, and
+ // sample its actual input immediately before consuming the initial read.
+ const beforeRead=",first=await r1078InitialCloudRead(runId,deadlineAt);guard();";
+ const diagnostic="function r792RecordSyncDiagnostic(stage,detail){";
+ const previewPoint="const preview=r792PrepareSyncRows(r835CollapseKnownLocalRows(JSON.parse(JSON.stringify(expected)),\"r837-preview\"),\"r837-preview\",RESOURCE_KEY);";
+ for(const anchor of [beforeRead,diagnostic,previewPoint])assert.equal(src.split(anchor).length,2,'cold diagnostic source anchor');
+ const capture=String.raw`
+ ;(window.__FIXTURE_COLD_INPUTS__||=[]).push({
+  runId,localRaw:localRaw.length,localPreview:localPreview.length,
+  mutation:!!marker||!!r1092ReadLocalMutation(),journal:rOfficialSyncSubsetJournalHold(),
+  unsaved:!!unsaved,testGenerated:!!testGenerated
+ });
+ const first=await r1078InitialCloudRead(runId,deadlineAt);
+ (window.__FIXTURE_COLD_READS__||=[]).push({runId,raw:first.snapshots?.[0]?.rawRows?.length??null,prepared:first.rows?.length??null,protocolSelected:!!first.protocolId});
+ guard();
+ `;
+ const captureStage=String.raw`
+ if(stage==="read-selected"&&detail?.resourceKey===RESOURCE_KEY){
+  (window.__FIXTURE_COLD_SELECTED__||=[]).push({raw:detail.rawRows,active:detail.active,protocolSelected:!!detail.protocolId});
+ }
+ `;
+ const html=src.replace(target,profileHelper+'\n'+target+'\nfixtureColdProfile(candidate,raw,"authority-candidate",localIntent,emptyLocalProven,plan);')
+  .replace(beforeRead,capture)
+  .replace(diagnostic,diagnostic+'\n'+captureStage)
+  .replace(previewPoint,previewPoint+'\nfixtureColdProfile(preview,first.snapshots?.[0]?.rawRows,"initial-preview",localPreview,!testGenerated&&!pending&&localRaw.length===0&&localPreview.length===0);');
+ let reads=0,merges=0,optionMerges=0,otherMerges=0,gateReleased=false,gateTimedOut=false,page;
+
  const errors=[];
  try{
   await context.addInitScript(({file})=>{
@@ -216,7 +243,13 @@ async function coldDetailDiagnostic(browser,variant){
    if(apiHost&&method==='OPTIONS'&&u.pathname.startsWith('/api/'))return route.fulfill({status:204,headers:cors,body:''});
    if(apiHost&&method==='POST'&&u.pathname==='/api/tasun/read'){
     let key;try{key=JSON.parse(req.postData()||'{}').resourceKey;}catch(_){}
-    if(key==='official-documents')reads++;
+    if(key==='official-documents'){
+     reads++;
+     // Hold only the first synthetic response until the unmodified controller
+     // actually captures its local input. This models a slower cloud read and
+     // prevents the 300 ms startup preview from pre-populating the baseline.
+     if(reads===1){try{await page.waitForFunction(()=>window.__FIXTURE_COLD_INPUTS__?.length>0,null,{timeout:8000});gateReleased=true;}catch(_){gateTimedOut=true;return route.abort();}}
+    }
     const data={ok:true,resourceKey:key,rows:key==='official-documents'?input:[],officialDocumentItemNumbers:true,officialDocumentAttachmentEnabled:true,officialDocumentAttachmentProtected:true,officialDocumentAttachmentWriteHold:false};
     return route.fulfill({status:200,headers:cors,contentType:'application/json',body:JSON.stringify(data)});
    }
@@ -226,25 +259,39 @@ async function coldDetailDiagnostic(browser,variant){
    }
    return route.abort();
   });
-  const page=await context.newPage();page.on('pageerror',()=>errors.push('pageerror'));page.on('dialog',d=>d.dismiss());
+  page=await context.newPage();page.on('pageerror',()=>errors.push('pageerror'));page.on('dialog',d=>d.dismiss());
   const build=src.match(/"BUILD":"([^"]+)"/)?.[1];assert.ok(build);
   await page.goto(origin+'/'+encodeURIComponent(file)+'?v='+encodeURIComponent(build)+'&_from=xidong-doc-manager',{waitUntil:'domcontentloaded'});
+  let decisionTimedOut=false;
   await page.waitForFunction(()=>{
    const s=window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__,d=window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[];
    return s&&!s.pending&&d.some(x=>x.stage==='r865-read-only-fast-path'||x.stage==='r865-read-only-projection-proof'||x.stage==='r865-roundtrips-exhausted'||x.stage==='official-delta-scope-blocked');
-  },null,{timeout:60000}).catch(()=>{});
+  },null,{timeout:60000}).catch(()=>{decisionTimedOut=true;});
   const result=await page.evaluate(()=>{
    const s=window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__||{},d=window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[],l=window.__TASUN_OFFICIAL_DOCS_R774_KNOWN_LOCAL_UNION__||{};
-   return {emptyStart:window.__FIXTURE_EMPTY_START__===true,initialRows:l.rows??null,verified:s.verified??null,pending:s.pending??null,local:s.localActive??null,cloud:s.remoteActive??null,transport:s.transportCount??null,stages:d.map(x=>x.stage),rejects:d.filter(x=>x.stage==='r865-read-only-projection-rejected').map(x=>x.reason),profiles:window.__FIXTURE_COLD_PROFILES__||[],probeError:!!window.__FIXTURE_COLD_PROBE_ERROR__};
+   return {emptyStart:window.__FIXTURE_EMPTY_START__===true,finalObservedUnionRows:l.rows??null,controllerInputs:window.__FIXTURE_COLD_INPUTS__||[],controllerReads:window.__FIXTURE_COLD_READS__||[],selectedReads:window.__FIXTURE_COLD_SELECTED__||[],verified:s.verified??null,pending:s.pending??null,local:s.localActive??null,cloud:s.remoteActive??null,transport:s.transportCount??null,stages:d.map(x=>x.stage),rejects:d.filter(x=>x.stage==='r865-read-only-projection-rejected').map(x=>x.reason),profiles:window.__FIXTURE_COLD_PROFILES__||[],probeError:!!window.__FIXTURE_COLD_PROBE_ERROR__};
   });
-  console.log('COLD_START_DIAGNOSTIC '+JSON.stringify({variant,...result,reads,blockedDetailMerges:merges,blockedOptionMerges:optionMerges,blockedOtherMerges:otherMerges,pageErrors:errors.length,realNetworkRequests:0}));
+  console.log('COLD_START_DIAGNOSTIC '+JSON.stringify({variant,...result,reads,gateReleased,gateTimedOut,decisionTimedOut,blockedDetailMerges:merges,blockedOptionMerges:optionMerges,blockedOtherMerges:otherMerges,pageErrors:errors.length,realNetworkRequests:0}));
   assert.equal(result.emptyStart,true,'fixture start must be empty');
   assert.ok(reads>0,'full page must perform mock read');
-  assert.ok(result.stages.includes('read-selected'),'full page must select authoritative read');
+  assert.equal(gateReleased,true,'first simulated read must wait for actual controller input');
+  assert.equal(gateTimedOut,false,'controller must reach initial read without fixture deadlock');
+  assert.equal(decisionTimedOut,false,'controller must reach terminal sync decision');
+  const initial=result.controllerInputs[0];
+  assert.ok(initial,'controller input must be captured');
+  assert.equal(initial.localRaw,0,'controller localRaw before initial read');
+  assert.equal(initial.localPreview,0,'controller localPreview before initial read');
+  assert.equal(initial.mutation,false,'no mutation');
+  assert.equal(initial.journal,false,'no journal');
+  assert.equal(initial.unsaved,false,'no unsaved edit');
+  assert.equal(initial.testGenerated,false,'no special test-generation bypass');
+  assert.ok(result.selectedReads.some(x=>x.raw===8&&x.active===8&&x.protocolSelected),'authoritative read-selected evidence for eight rows');
+  assert.ok(result.controllerReads.some(x=>x.runId===initial.runId&&x.raw===8&&x.prepared===8&&x.protocolSelected),'same controller consumes authoritative eight-row read');
   assert.ok(result.stages.some(x=>['r865-read-only-fast-path','r865-read-only-projection-proof','r865-roundtrips-exhausted','official-delta-scope-blocked'].includes(x)),'must reach sync decision');
   assert.equal(result.probeError,false,'diagnostic probe must run safely');
+  assert.ok(result.profiles.some(x=>x.kind==='initial-preview'&&x.candidate===8&&x.baseline===8&&x.emptyLocalProven===true),'empty controller initial candidate/raw profile required');
   assert.equal(merges,0,'cold startup must not attempt document writes');
-  if(result.rejects.includes('candidate-mismatch'))assert.ok(result.profiles.length,'candidate mismatch requires actual field profile');
+  if(result.rejects.includes('candidate-mismatch'))assert.ok(result.profiles.some(x=>x.kind==='authority-candidate'&&x.strictMismatchRows>0),'candidate mismatch requires actual authority-candidate field profile');
  }finally{await context.close();}
 }
 
@@ -253,6 +300,8 @@ async function coldDetailDiagnostic(browser,variant){
  try{
   for(const mode of ['success','cancel','changed-cloud','human-edit','attachment-edit','nested-edit','pending-attachment','mirror','mutation','read-role','denied-edit','auth-blocked','no-conflict','idb-conflict','quota','zero-candidates','one-candidate','time-only','duplicate-uid','duplicate-logical','fingerprint-collision','extra-candidate'])await run(browser,mode,{width:1280,height:800});
   await run(browser,'success',{width:390,height:844});
-  for(const variant of ['standard','legacy'])await coldDetailDiagnostic(browser,variant);
+  const coldFailures=[];
+  for(const variant of ['standard','legacy']){try{await coldDetailDiagnostic(browser,variant);}catch(e){coldFailures.push(variant);console.error('COLD_START_FAILURE '+variant+': '+e.message);}}
+  assert.deepEqual(coldFailures,[],'both cold startup diagnostic scenarios must complete');
  }finally{await browser.close();}
 })().catch(error=>{console.error('Isolated recovery Chromium fixture failed:',error.message);process.exitCode=1;});
