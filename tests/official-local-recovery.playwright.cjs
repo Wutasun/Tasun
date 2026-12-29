@@ -280,7 +280,7 @@ async function coldDetailDiagnostic(browser,variant,seedState){
   let decisionTimedOut=false;
   await page.waitForFunction(()=>{
    const s=window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__,d=window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[];
-   return s&&!s.pending&&d.some(x=>x.stage==='r865-read-only-fast-path'||x.stage==='r865-read-only-projection-proof'||x.stage==='r865-roundtrips-exhausted'||x.stage==='official-delta-scope-blocked');
+   return s&&!s.pending&&d.some(x=>x.stage==='r865-read-only-fast-path'||x.stage==='r865-read-only-projection-proof'||x.stage==='r865-roundtrips-exhausted'||x.stage==='official-delta-scope-blocked'||x.stage==='official-cold-readonly-hold');
   },null,{timeout:60000}).catch(()=>{decisionTimedOut=true;});
   const result=await page.evaluate(()=>{
    const s=window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__||{},d=window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[],l=window.__TASUN_OFFICIAL_DOCS_R774_KNOWN_LOCAL_UNION__||{};
@@ -309,11 +309,12 @@ async function coldDetailDiagnostic(browser,variant,seedState){
   assert.equal(initial.testGenerated,false,'no special test-generation bypass');
   assert.ok(result.selectedReads.some(x=>x.raw===8&&x.active===8&&x.protocolSelected),'authoritative read-selected evidence for eight rows');
   assert.ok(result.controllerReads.some(x=>x.runId===initial.runId&&x.raw===8&&x.prepared===8&&x.protocolSelected),'same controller consumes authoritative eight-row read');
-  assert.ok(result.stages.some(x=>['r865-read-only-fast-path','r865-read-only-projection-proof','r865-roundtrips-exhausted','official-delta-scope-blocked'].includes(x)),'must reach sync decision');
+  assert.ok(result.stages.some(x=>['r865-read-only-fast-path','r865-read-only-projection-proof','r865-roundtrips-exhausted','official-delta-scope-blocked','official-cold-readonly-hold'].includes(x)),'must reach sync decision');
   assert.equal(result.probeError,false,'diagnostic probe must run safely');
   assert.ok(result.profiles.some(x=>x.kind==='initial-preview'&&x.candidate===8&&x.baseline===8&&x.emptyLocalProven===true),'empty controller initial candidate/raw profile required');
   assert.equal(merges,0,'cold startup must not attempt document writes');
   if(variant==='calibrated-control'||variant==='calibrated-counters')assert.equal(result.verified,true,'calibrated control/computed-only startup should verify');
+  else {assert.equal(result.verified,false,'unproven cold startup stays unconfirmed');assert.ok(result.stages.includes('official-cold-readonly-hold'),'explicit hold required');}
   if(result.rejects.includes('candidate-mismatch'))assert.ok(result.profiles.some(x=>x.kind==='authority-candidate'&&x.strictMismatchRows>0),'candidate mismatch requires actual authority-candidate field profile');
  }finally{await context.close();}
 }

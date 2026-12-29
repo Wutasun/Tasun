@@ -87,6 +87,7 @@ async function runPending(mode){
  const code=source.slice(stableStart,stableEnd)+cut('function r1092ClearLocalMutation(','function r519CloudConfirmStorageKey(')+
   cut('function r710ReadOne(','function r710AfterPaint(')+
   cut('function rOfficialMutationScope(','function rOfficialSyncSubsetJournalHold(')+
+  cut('let rOfficialColdReadOnlyHold=false;','async function r792AttemptAuthoritativeRoundTrip(')+
   cut('async function authoritySyncCoreR710(','function r837EnsureTerminalSyncState(');
  const ok=await vm.runInNewContext(code+'\nauthoritySyncCoreR710("open",1)',ctx);
  if(mode==='reload'){
@@ -199,6 +200,7 @@ test('P1 initial cloud read failure preserves same-session first-send eligibilit
  for(const name of 'r774DatasetDigest r894ReadVerifiedDigest r1092ReusableVerifiedReceipt r894BackgroundReason r858SetDuplicateCloudAuthoritative r774ClearDeviceCloudEndpointOverrides r774ClearFalseConfirmedMarkers r774SetRoundTripState r792SetStatusForRun r792AssertRun r865LooksLikeR506ConcatenatedGeneration r836FindTestHydrationMarker r876DetailTestInvocationMarker rOfficialSyncBaseRejected'.split(' '))ctx[name]=noop;
  const code=source.slice(stableStart,stableEnd)+cut('function r1092ClearLocalMutation(','function r519CloudConfirmStorageKey(')+
   cut('function r710ReadOne(','function r710AfterPaint(')+cut('function rOfficialMutationScope(','function rOfficialSyncExactCloudSubset(')+
+  cut('let rOfficialColdReadOnlyHold=false;','async function r792AttemptAuthoritativeRoundTrip(')+
   cut('async function authoritySyncCoreR710(','function r837EnsureTerminalSyncState(');
  vm.runInNewContext(code,ctx);
  await vm.runInNewContext('rOfficialFreshMutation={text:sessionStorage.getItem("marker"),user:"fixture",role:"write"};authoritySyncCoreR710("open",1)',ctx);
