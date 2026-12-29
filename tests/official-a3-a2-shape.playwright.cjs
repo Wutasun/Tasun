@@ -1,0 +1,210 @@
+'use strict';
+// A-3: exact candidate HTML + Worker hydration in a disposable Chromium
+// fixture; only A-2 aggregate shape, no actual D1 rows or credentials.
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {chromium}=require('playwright');
+const src=fs.readFileSync(path.resolve(__dirname,'..','汐東收發文明細表.html'),'utf8');
+const worker=fs.readFileSync(path.resolve(__dirname,'..','tasun-api/worker_tasun.js'),'utf8');
+const cut=(a,b)=>{const i=worker.indexOf(a),j=worker.indexOf(b,i);assert.ok(i>=0&&j>i,'Worker source anchor');return worker.slice(i,j);};
+const hydrateAndDedupe=new Function(cut('function norm(v) {','\nfunction decodeHeaderValue(')+'\n'+cut('function dedupeHydratedRows(','\nasync function getUser(')+'\nreturn rows=>dedupeHydratedRows(rows.map(hydrateRow));')();
+async function a3Diagnostic(browser,variant,seedState){
+ const root=path.resolve(__dirname,'..'),origin='https://tasun-cold-fixture.invalid';
+ const file='汐東收發文明細表.html',context=await browser.newContext({serviceWorkers:'block',viewport:{width:1280,height:800}});
+ const calibrated=variant!=='a2-sparse';
+ const input=calibrated?structuredClone(seedState.rows):Array.from({length:8},(_,i)=>({
+  uid:'cold-fixture-'+i,pk:'cold-fixture-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'COLD-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted:false,
+  '處理期限(日)\n(監造)':'14','來/發文\n日期':'2026-11-01','到期日期 (監造)':'2026-11-15','距今日天數 (監造)':'1天',
+  備註:'',文件處理歷程:[{階段UID:'cold-stage-'+i,階段類型:'起始文件',階段序號:1,文號:'COLD-QA-'+i,主旨:'synthetic document',rev:1000,deleted:false}],展延歷程:[]
+ }));
+ if(!calibrated){
+  const extra={階段UID:'cold-stage-extra',階段類型:'監造回覆',階段序號:2,文號:'COLD-QA-REPLY',主旨:'synthetic reply',rev:1000,updatedAt:1000,deleted:false};
+  input[0].文件處理歷程.push(extra);
+ }
+ // A-2 proves existence, not value or type. All variants retain both
+ // root blank note and nested rev; only synthetic types/values vary.
+ if(calibrated&&variant==='a2-rev-string')input[4].文件處理歷程[0].rev=String(input[4].文件處理歷程[0].rev);
+ if(calibrated&&variant==='a2-rev-zero')input[4].文件處理歷程[0].rev=0;
+ if(calibrated&&variant==='a2-rev-fraction')input[4].文件處理歷程[0].rev=1.5;
+ if(calibrated&&variant==='a2-note-space')input[4].備註=' ';
+
+ // Keep the original sparse fixtures and their zero-write assertions intact.
+ // The calibrated cases use only synthetic data obtained from the actual
+ // page's disposable initial preview, not from any real cloud or storage.
+ if(calibrated){
+  assert.ok(Array.isArray(input)&&input.length===8&&input.every(r=>typeof r.uid==='string'&&r.uid.startsWith('cold-fixture-')),'calibrated synthetic baseline required');
+  if(variant!=='a2-control')for(let i=0;i<4;i++){
+   input[i]['距今日天數 (監造)']='7777天';
+   input[i]['距今日天數\n(監造)']='7777天';
+  }
+  // Place the strict-only difference on an independent fifth row so that
+  // four computed-only deltas are not contaminated by this schema difference.
+ }
+ // Exercise actual Worker hydration/dedupe helpers, no Worker request.
+ const shape=rows=>({rows:rows.length,blankNotes:rows.filter(r=>typeof r.備註==='string'&&!r.備註.trim()).length,historyRows:rows.filter(r=>Array.isArray(r.文件處理歷程)).length,entries:rows.reduce((n,r)=>n+(r.文件處理歷程?.length||0),0),revs:rows.reduce((n,r)=>n+(r.文件處理歷程||[]).filter(s=>Object.hasOwn(s,'rev')&&s.rev!==null).length,0)});
+ const expectedShape={rows:8,blankNotes:8,historyRows:8,entries:9,revs:9};
+ assert.deepEqual(shape(input),expectedShape,'A2 observed structure');
+ const dbRows=input.map(row=>({resourceKey:'official-documents',uid:row.uid,data:JSON.stringify(row),updatedAt:row.updatedAt,rev:row.rev,deleted:0}));
+ const workerRows=hydrateAndDedupe(dbRows);
+ assert.deepEqual(shape(workerRows),expectedShape,'actual Worker hydration shape');
+ const target='function rOfficialReadOnlyProjectionAuthority(plan,candidate,localIntent,remote,raw,emptyLocalProven=false){';
+ assert.equal(src.split(target).length,2,'projection authority anchor');
+ // The diagnostic contains only counts and schema field names. Even though
+ // all rows are invented, never output identifiers, values, URLs or headers.
+ const profileHelper=String.raw`
+ function fixtureColdProfile(candidate,raw,kind,localIntent=[],emptyLocalProven=false,plan=null){
+ try{
+  const base=rOfficialExactDeltaRows(raw),cand=rOfficialExactDeltaRows(candidate),lookup=new Map(base.map(x=>[x.uid,x]));
+  const known=new Set([...R706_BASE_FIELDS,...R706_SUPERVISOR_FIELDS,...R706_CONTRACTOR_FIELDS,"uid","pk","rev","updatedAt","deleted","resourceKey","dbName","tableId","文件處理歷程","展延歷程","監造回覆明細清單","階段UID","階段類型","階段序號","回覆明細UID","展延紀錄UID"]);
+  const counts=new Map();let unknown=0,missingRows=0,strictMismatchRows=0;
+ const add=(path,kind)=>{const k=path+' ['+kind+']';counts.set(k,(counts.get(k)||0)+1);};
+  const diff=(a,b,p=[],depth=0)=>{
+   if(a===b)return;
+   if(depth<12&&a&&b&&typeof a==="object"&&typeof b==="object"&&Array.isArray(a)===Array.isArray(b)){
+    if(Array.isArray(a)){if(a.length!==b.length){const k=p.join("/")+"/length";counts.set(k,(counts.get(k)||0)+1);}for(let i=0;i<Math.min(a.length,b.length);i++)diff(a[i],b[i],p.concat("*"),depth+1);return;}
+    for(const k of new Set([...Object.keys(a),...Object.keys(b)])){
+     if(!known.has(k)){if(JSON.stringify(a[k])!==JSON.stringify(b[k]))unknown++;continue;}
+     const q=p.concat(k);if(!Object.hasOwn(a,k))add(q.join("/"),"missing-candidate");else if(!Object.hasOwn(b,k))add(q.join("/"),"added-candidate");else diff(a[k],b[k],q,depth+1);
+    }return;
+   }
+   const k=p.join("/")||"row";add(k,typeof a!==typeof b?"type":"value");
+  };
+  for(const x of cand){const y=lookup.get(x.uid);if(!y){missingRows++;continue;}if(!rOfficialSyncComputedProjectionEqual([x],[y],false))strictMismatchRows++;diff(x,y);}
+  (window.__FIXTURE_COLD_PROFILES__||=[]).push({kind,strictMismatchRows,candidate:cand.length,baseline:base.length,localIntent:Array.isArray(localIntent)?localIntent.length:-1,emptyLocalProven,content:plan?.reasons?.content??null,projection:plan?.reasons?.projection??null,delta:plan?.deltaCount??null,merge:plan?.mergeCount??null,missingRows,unknown,fields:[...counts].sort()});
+ }catch(_){window.__FIXTURE_COLD_PROBE_ERROR__=true;}
+ }
+ `;
+ // Retain scalar events across the controller's diagnostic-array reset, and
+ // sample its actual input immediately before consuming the initial read.
+ const beforeRead=",first=await r1078InitialCloudRead(runId,deadlineAt);guard();";
+ const candidatePoint='let candidate=r859ApplyDuplicateResolutionJournal(r793EnsureUidLogicalKeyUniqueness(preRemote,r792PrepareSyncRows(expected,"r865-before-delta-merge-"+id+"-"+attempt,RESOURCE_KEY),"r865-protocol-"+id+"-attempt-"+attempt),"r865-roundtrip-candidate-"+id+"-"+attempt,expected);';
+ const rawPoint='const pending=marker&&JSON.parse(marker),recovering=!!pending&&!fresh;';
+ for(const anchor of [candidatePoint,rawPoint])assert.equal(src.split(anchor).length,2,'A3 exact source anchor');
+ // Split the existing nested expression into its exact ordered calls, with
+ // scalar-only observations. No substitute normalization or comparator.
+ const candidateTrace='const a3Prepared=r792PrepareSyncRows(expected,"r865-before-delta-merge-"+id+"-"+attempt,RESOURCE_KEY);fixtureColdProfile(a3Prepared,initialRaw,"candidate-prepare");const a3Unique=r793EnsureUidLogicalKeyUniqueness(preRemote,a3Prepared,"r865-protocol-"+id+"-attempt-"+attempt);fixtureColdProfile(a3Unique,initialRaw,"candidate-uid");let candidate=r859ApplyDuplicateResolutionJournal(a3Unique,"r865-roundtrip-candidate-"+id+"-"+attempt,expected);fixtureColdProfile(candidate,initialRaw,"candidate-journal");';
+ 
+ const diagnostic="function r792RecordSyncDiagnostic(stage,detail){";
+ const previewPoint="const preview=r792PrepareSyncRows(r835CollapseKnownLocalRows(JSON.parse(JSON.stringify(expected)),\"r837-preview\"),\"r837-preview\",RESOURCE_KEY);";
+ for(const anchor of [beforeRead,diagnostic,previewPoint])assert.equal(src.split(anchor).length,2,'cold diagnostic source anchor');
+ const capture=String.raw`
+ ;(window.__FIXTURE_COLD_INPUTS__||=[]).push({
+  runId,localRaw:localRaw.length,localPreview:localPreview.length,
+  mutation:!!marker||!!r1092ReadLocalMutation(),journal:rOfficialSyncSubsetJournalHold(),
+  unsaved:!!unsaved,testGenerated:!!testGenerated
+ });
+ const first=await r1078InitialCloudRead(runId,deadlineAt);
+ (window.__FIXTURE_COLD_READS__||=[]).push({runId,raw:first.snapshots?.[0]?.rawRows?.length??null,prepared:first.rows?.length??null,protocolSelected:!!first.protocolId});
+ guard();
+ `;
+ const captureStage=String.raw`
+ if(stage==="read-selected"&&detail?.resourceKey===RESOURCE_KEY){
+  (window.__FIXTURE_COLD_SELECTED__||=[]).push({raw:detail.rawRows,active:detail.active,protocolSelected:!!detail.protocolId});
+ }
+ `;
+ const html=src.replace(target,profileHelper+'\n'+target+'\nfixtureColdProfile(candidate,raw,"authority-candidate",localIntent,emptyLocalProven,plan);')
+  .replace(beforeRead,capture)
+  .replace(rawPoint,'fixtureColdProfile(first.rows,first.snapshots?.[0]?.rawRows,"worker-pure-read");'+rawPoint)
+  .replace(candidatePoint,candidateTrace)
+  .replace(diagnostic,diagnostic+'\n'+captureStage)
+  .replace(previewPoint,previewPoint+'\nfixtureColdProfile(preview,first.snapshots?.[0]?.rawRows,"initial-preview",localPreview,!testGenerated&&!pending&&localRaw.length===0&&localPreview.length===0);'+(variant==='a2-sparse'?'\nwindow.__FIXTURE_COLD_SYNTHETIC_SEED__=structuredClone(preview);':''));
+ let reads=0,merges=0,optionMerges=0,otherMerges=0,gateReleased=false,gateTimedOut=false,page;
+
+ const errors=[];
+ try{
+  await context.addInitScript(({file})=>{
+   if(location.origin!=='https://tasun-cold-fixture.invalid')return;
+   const user='cold-fixture-user',at=Date.now(),session=JSON.stringify({user,username:user,role:'write',at,token:'fictional-cold-fixture-token'});
+   sessionStorage.setItem('tasunCurrentUser_v1',session);
+   sessionStorage.setItem('tasunIndexLoginVerifiedAt_v1',String(at));
+   sessionStorage.setItem('tasunIndexLoginVerifiedUser_v1',user);
+   sessionStorage.setItem('tasunIndexSessionAuthed_v2','1');
+   sessionStorage.setItem('tasun_direct_open_verified_r710::'+file,JSON.stringify({ok:true,user,at}));
+   window.__FIXTURE_EMPTY_START__=localStorage.length===0&&Object.keys(sessionStorage).every(k=>!k.includes('documents_rows')&&!k.includes('mutation'));
+  },{file});
+  await context.route('**/*',async route=>{
+   const req=route.request(),u=new URL(req.url()),method=req.method();
+   const cors={'access-control-allow-origin':origin,'access-control-allow-credentials':'true','access-control-allow-methods':'POST, GET, OPTIONS','access-control-allow-headers':req.headers()['access-control-request-headers']||'content-type, authorization'};
+   if(u.origin===origin&&method==='GET'){
+    const name=decodeURIComponent(u.pathname.slice(1));
+    if(name===file||name===file.replace(/\.html$/,''))return route.fulfill({contentType:'text/html; charset=utf-8',body:html});
+    if(!name.includes('..')&&!name.includes('\\')&&/\.(js|json|css)$/i.test(name)){
+     const full=path.resolve(root,name);
+     if(full.startsWith(root+path.sep)&&fs.existsSync(full)&&fs.statSync(full).isFile())return route.fulfill({path:full});
+    }
+   }
+   const apiHost=u.hostname==='tasun-worker.wutasun.workers.dev'||u.hostname==='tasun-worker-staging.wutasun.workers.dev'||u.origin===origin;
+   if(apiHost&&method==='OPTIONS'&&u.pathname.startsWith('/api/'))return route.fulfill({status:204,headers:cors,body:''});
+   if(apiHost&&method==='POST'&&u.pathname==='/api/tasun/read'){
+    let key;try{key=JSON.parse(req.postData()||'{}').resourceKey;}catch(_){}
+    if(key==='official-documents'){
+     reads++;
+     // Hold only the first synthetic response until the unmodified controller
+     // actually captures its local input. This models a slower cloud read and
+     // prevents the 300 ms startup preview from pre-populating the baseline.
+     if(reads===1){try{await page.waitForFunction(()=>window.__FIXTURE_COLD_INPUTS__?.length>0,null,{timeout:8000});gateReleased=true;}catch(_){gateTimedOut=true;return route.abort();}}
+    }
+    const data={ok:true,resourceKey:key,rows:key==='official-documents'?workerRows:[],officialDocumentItemNumbers:true,officialDocumentAttachmentEnabled:true,officialDocumentAttachmentProtected:true,officialDocumentAttachmentWriteHold:false};
+    return route.fulfill({status:200,headers:cors,contentType:'application/json',body:JSON.stringify(data)});
+   }
+   if(apiHost&&u.pathname==='/api/tasun/merge'){
+    let key;try{key=JSON.parse(req.postData()||'{}').resourceKey;}catch(_){}
+    if(key==='official-documents')merges++;else if(key==='official-documents-dropdown-options')optionMerges++;else otherMerges++;
+   }
+   return route.abort();
+  });
+  page=await context.newPage();page.on('pageerror',()=>errors.push('pageerror'));page.on('dialog',d=>d.dismiss());
+  const build=src.match(/"BUILD":"([^"]+)"/)?.[1];assert.ok(build);
+  await page.goto(origin+'/'+encodeURIComponent(file)+'?v='+encodeURIComponent(build)+'&_from=xidong-doc-manager',{waitUntil:'domcontentloaded'});
+  let decisionTimedOut=false;
+  await page.waitForFunction(()=>{
+   const s=window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__,d=window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[];
+   return s&&!s.pending&&d.some(x=>x.stage==='r865-read-only-fast-path'||x.stage==='r865-read-only-projection-proof'||x.stage==='r865-roundtrips-exhausted'||x.stage==='official-delta-scope-blocked');
+  },null,{timeout:60000}).catch(()=>{decisionTimedOut=true;});
+  const result=await page.evaluate(()=>{
+   const s=window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__||{},d=window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[],l=window.__TASUN_OFFICIAL_DOCS_R774_KNOWN_LOCAL_UNION__||{};
+   return {emptyStart:window.__FIXTURE_EMPTY_START__===true,finalObservedUnionRows:l.rows??null,controllerInputs:window.__FIXTURE_COLD_INPUTS__||[],controllerReads:window.__FIXTURE_COLD_READS__||[],selectedReads:window.__FIXTURE_COLD_SELECTED__||[],verified:s.verified??null,pending:s.pending??null,local:s.localActive??null,cloud:s.remoteActive??null,transport:s.transportCount??null,stages:d.map(x=>x.stage),rejects:d.filter(x=>x.stage==='r865-read-only-projection-rejected').map(x=>x.reason),profiles:window.__FIXTURE_COLD_PROFILES__||[],probeError:!!window.__FIXTURE_COLD_PROBE_ERROR__};
+  });
+  // The synthetic normalized baseline is transferred in test-process memory
+  // only. Never print rows, values, identifiers or session data.
+  if(variant==='a2-sparse'){
+   const seed=await page.evaluate(()=>window.__FIXTURE_COLD_SYNTHETIC_SEED__||null);
+   if(Array.isArray(seed)&&seed.length===8&&seed.every(r=>typeof r.uid==='string'&&r.uid.startsWith('cold-fixture-')))seedState.rows=seed;
+  }
+  const matchesStaging=result.rejects.includes('candidate-mismatch')&&result.profiles.some(x=>x.kind==='authority-candidate'&&x.content===4&&x.projection===4&&x.delta===0&&x.merge===0)&&merges===0;
+  console.log('A3_DIAGNOSTIC '+JSON.stringify({variant,inputShape:expectedShape,...result,reads,gateReleased,gateTimedOut,decisionTimedOut,matchesStaging,blockedDetailMerges:merges,blockedOptionMerges:optionMerges,blockedOtherMerges:otherMerges,pageErrors:errors.length,realNetworkRequests:0}));
+  assert.equal(result.emptyStart,true,'fixture start must be empty');
+  assert.ok(reads>0,'full page must perform mock read');
+  assert.equal(gateReleased,true,'first simulated read must wait for actual controller input');
+  assert.equal(gateTimedOut,false,'controller must reach initial read without fixture deadlock');
+  assert.equal(decisionTimedOut,false,'controller must reach terminal sync decision');
+  const initial=result.controllerInputs[0];
+  assert.ok(initial,'controller input must be captured');
+  assert.equal(initial.localRaw,0,'controller localRaw before initial read');
+  assert.equal(initial.localPreview,0,'controller localPreview before initial read');
+  assert.equal(initial.mutation,false,'no mutation');
+  assert.equal(initial.journal,false,'no journal');
+  assert.equal(initial.unsaved,false,'no unsaved edit');
+  assert.equal(initial.testGenerated,false,'no special test-generation bypass');
+  assert.ok(result.selectedReads.some(x=>x.raw===8&&x.active===8&&x.protocolSelected),'authoritative read-selected evidence for eight rows');
+  assert.ok(result.controllerReads.some(x=>x.runId===initial.runId&&x.raw===8&&x.prepared===8&&x.protocolSelected),'same controller consumes authoritative eight-row read');
+  assert.ok(result.stages.some(x=>['r865-read-only-fast-path','r865-read-only-projection-proof','r865-roundtrips-exhausted','official-delta-scope-blocked'].includes(x)),'must reach sync decision');
+  assert.equal(result.probeError,false,'diagnostic probe must run safely');
+  assert.ok(result.profiles.some(x=>x.kind==='initial-preview'&&x.candidate===8&&x.baseline===8&&x.emptyLocalProven===true),'empty controller initial candidate/raw profile required');
+  assert.equal(merges,0,'cold startup must not attempt document writes');
+  if(variant==='a2-control'||variant==='a2-counters')assert.equal(result.verified,true,'canonical control/computed-only startup should verify');
+  assert.ok(result.profiles.some(x=>x.kind==='worker-pure-read'&&x.strictMismatchRows===0),'pure Worker read trace');
+  if(result.rejects.includes('candidate-mismatch'))assert.ok(result.profiles.some(x=>x.kind==='authority-candidate'&&x.strictMismatchRows>0),'candidate mismatch requires actual authority-candidate field profile');
+ }finally{await context.close();}
+}
+
+(async()=>{
+ const browser=await chromium.launch({headless:true});
+ try{
+  const seedState={rows:null},failures=[];
+  for(const variant of ['a2-sparse','a2-control','a2-counters','a2-rev-string','a2-rev-zero','a2-rev-fraction','a2-note-space']){
+   try{await a3Diagnostic(browser,variant,seedState);}catch(e){failures.push(variant);console.error('A3_FAILURE '+variant+': '+e.message);}
+  }
+  // Preserve zero-write safety assertions, even for the known sparse failure.
+  assert.deepEqual(failures,[],'A3 fixture or zero-write safety failures');
+ }finally{await browser.close();}
+})().catch(e=>{console.error('A3 final: '+e.message);process.exitCode=1;});
