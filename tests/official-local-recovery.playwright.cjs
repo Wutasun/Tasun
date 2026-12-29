@@ -154,15 +154,30 @@ async function run(browser,mode,viewport){
 // in a fresh Chromium context. Instrument only the disposable served copy;
 // no comparator result, authorization rule or application data is modified.
 // Synthetic data only; every request is fulfilled or aborted, never continued.
-async function coldDetailDiagnostic(browser,variant){
+async function coldDetailDiagnostic(browser,variant,seedState){
  const root=path.resolve(__dirname,'..'),origin='https://tasun-cold-fixture.invalid';
  const file='汐東收發文明細表.html',context=await browser.newContext({serviceWorkers:'block',viewport:{width:1280,height:800}});
- const input=Array.from({length:8},(_,i)=>({
+ const calibrated=variant.startsWith('calibrated-');
+ const input=calibrated?structuredClone(seedState.rows):Array.from({length:8},(_,i)=>({
   uid:'cold-fixture-'+i,pk:'cold-fixture-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'COLD-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted:false,
   '處理期限(日)\n(監造)':'14','來/發文\n日期':'2026-11-01','到期日期 (監造)':'2026-11-15','距今日天數 (監造)':'1天',
   備註:'',文件處理歷程:[{階段UID:'cold-stage-'+i,階段類型:'起始文件',階段序號:1,文號:'COLD-QA-'+i,主旨:'synthetic document',rev:1000,deleted:false}],展延歷程:[]
  }));
  if(variant==='legacy')for(let i=0;i<4;i++){delete input[i].備註;delete input[i].文件處理歷程[0].rev;}
+ // Keep the original sparse fixtures and their zero-write assertions intact.
+ // The calibrated cases use only synthetic data obtained from the actual
+ // page's disposable initial preview, not from any real cloud or storage.
+ if(calibrated){
+  assert.ok(Array.isArray(input)&&input.length===8&&input.every(r=>typeof r.uid==='string'&&r.uid.startsWith('cold-fixture-')),'calibrated synthetic baseline required');
+  if(variant!=='calibrated-control')for(let i=0;i<4;i++){
+   input[i]['距今日天數 (監造)']='7777天';
+   input[i]['距今日天數\n(監造)']='7777天';
+  }
+  // Place the strict-only difference on an independent fifth row so that
+  // four computed-only deltas are not contaminated by this schema difference.
+  if(variant==='calibrated-note'){assert.ok(Object.hasOwn(input[4],'備註')&&input[4].備註==='','synthetic root blank note baseline');delete input[4].備註;}
+  if(variant==='calibrated-rev'){assert.ok(input[4].文件處理歷程?.length&&Object.hasOwn(input[4].文件處理歷程[0],'rev'),'synthetic history revision baseline');delete input[4].文件處理歷程[0].rev;}
+ }
  const target='function rOfficialReadOnlyProjectionAuthority(plan,candidate,localIntent,remote,raw,emptyLocalProven=false){';
  assert.equal(src.split(target).length,2,'projection authority anchor');
  // The diagnostic contains only counts and schema field names. Even though
@@ -185,7 +200,7 @@ async function coldDetailDiagnostic(browser,variant){
    const k=p.join("/")||"row";counts.set(k,(counts.get(k)||0)+1);
   };
   for(const x of cand){const y=lookup.get(x.uid);if(!y){missingRows++;continue;}if(!rOfficialSyncComputedProjectionEqual([x],[y],false))strictMismatchRows++;diff(x,y);}
-  (window.__FIXTURE_COLD_PROFILES__||=[]).push({kind,strictMismatchRows,candidate:cand.length,baseline:base.length,localIntent:Array.isArray(localIntent)?localIntent.length:-1,emptyLocalProven,projection:plan?.reasons?.projection??null,merge:plan?.mergeCount??null,missingRows,unknown,fields:[...counts].sort()});
+  (window.__FIXTURE_COLD_PROFILES__||=[]).push({kind,strictMismatchRows,candidate:cand.length,baseline:base.length,localIntent:Array.isArray(localIntent)?localIntent.length:-1,emptyLocalProven,content:plan?.reasons?.content??null,projection:plan?.reasons?.projection??null,delta:plan?.deltaCount??null,merge:plan?.mergeCount??null,missingRows,unknown,fields:[...counts].sort()});
  }catch(_){window.__FIXTURE_COLD_PROBE_ERROR__=true;}
  }
  `;
@@ -213,7 +228,7 @@ async function coldDetailDiagnostic(browser,variant){
  const html=src.replace(target,profileHelper+'\n'+target+'\nfixtureColdProfile(candidate,raw,"authority-candidate",localIntent,emptyLocalProven,plan);')
   .replace(beforeRead,capture)
   .replace(diagnostic,diagnostic+'\n'+captureStage)
-  .replace(previewPoint,previewPoint+'\nfixtureColdProfile(preview,first.snapshots?.[0]?.rawRows,"initial-preview",localPreview,!testGenerated&&!pending&&localRaw.length===0&&localPreview.length===0);');
+  .replace(previewPoint,previewPoint+'\nfixtureColdProfile(preview,first.snapshots?.[0]?.rawRows,"initial-preview",localPreview,!testGenerated&&!pending&&localRaw.length===0&&localPreview.length===0);'+(variant==='standard'?'\nwindow.__FIXTURE_COLD_SYNTHETIC_SEED__=structuredClone(preview);':''));
  let reads=0,merges=0,optionMerges=0,otherMerges=0,gateReleased=false,gateTimedOut=false,page;
 
  const errors=[];
@@ -271,7 +286,14 @@ async function coldDetailDiagnostic(browser,variant){
    const s=window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__||{},d=window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[],l=window.__TASUN_OFFICIAL_DOCS_R774_KNOWN_LOCAL_UNION__||{};
    return {emptyStart:window.__FIXTURE_EMPTY_START__===true,finalObservedUnionRows:l.rows??null,controllerInputs:window.__FIXTURE_COLD_INPUTS__||[],controllerReads:window.__FIXTURE_COLD_READS__||[],selectedReads:window.__FIXTURE_COLD_SELECTED__||[],verified:s.verified??null,pending:s.pending??null,local:s.localActive??null,cloud:s.remoteActive??null,transport:s.transportCount??null,stages:d.map(x=>x.stage),rejects:d.filter(x=>x.stage==='r865-read-only-projection-rejected').map(x=>x.reason),profiles:window.__FIXTURE_COLD_PROFILES__||[],probeError:!!window.__FIXTURE_COLD_PROBE_ERROR__};
   });
-  console.log('COLD_START_DIAGNOSTIC '+JSON.stringify({variant,...result,reads,gateReleased,gateTimedOut,decisionTimedOut,blockedDetailMerges:merges,blockedOptionMerges:optionMerges,blockedOtherMerges:otherMerges,pageErrors:errors.length,realNetworkRequests:0}));
+  // The synthetic normalized baseline is transferred in test-process memory
+  // only. Never print rows, values, identifiers or session data.
+  if(variant==='standard'){
+   const seed=await page.evaluate(()=>window.__FIXTURE_COLD_SYNTHETIC_SEED__||null);
+   if(Array.isArray(seed)&&seed.length===8&&seed.every(r=>typeof r.uid==='string'&&r.uid.startsWith('cold-fixture-')))seedState.rows=seed;
+  }
+  const matchesStaging=result.rejects.includes('candidate-mismatch')&&result.profiles.some(x=>x.kind==='authority-candidate'&&x.content===4&&x.projection===4&&x.delta===0&&x.merge===0)&&merges===0;
+  console.log('COLD_START_DIAGNOSTIC '+JSON.stringify({variant,...result,reads,gateReleased,gateTimedOut,decisionTimedOut,matchesStaging,blockedDetailMerges:merges,blockedOptionMerges:optionMerges,blockedOtherMerges:otherMerges,pageErrors:errors.length,realNetworkRequests:0}));
   assert.equal(result.emptyStart,true,'fixture start must be empty');
   assert.ok(reads>0,'full page must perform mock read');
   assert.equal(gateReleased,true,'first simulated read must wait for actual controller input');
@@ -291,6 +313,7 @@ async function coldDetailDiagnostic(browser,variant){
   assert.equal(result.probeError,false,'diagnostic probe must run safely');
   assert.ok(result.profiles.some(x=>x.kind==='initial-preview'&&x.candidate===8&&x.baseline===8&&x.emptyLocalProven===true),'empty controller initial candidate/raw profile required');
   assert.equal(merges,0,'cold startup must not attempt document writes');
+  if(variant==='calibrated-control'||variant==='calibrated-counters')assert.equal(result.verified,true,'calibrated control/computed-only startup should verify');
   if(result.rejects.includes('candidate-mismatch'))assert.ok(result.profiles.some(x=>x.kind==='authority-candidate'&&x.strictMismatchRows>0),'candidate mismatch requires actual authority-candidate field profile');
  }finally{await context.close();}
 }
@@ -300,8 +323,8 @@ async function coldDetailDiagnostic(browser,variant){
  try{
   for(const mode of ['success','cancel','changed-cloud','human-edit','attachment-edit','nested-edit','pending-attachment','mirror','mutation','read-role','denied-edit','auth-blocked','no-conflict','idb-conflict','quota','zero-candidates','one-candidate','time-only','duplicate-uid','duplicate-logical','fingerprint-collision','extra-candidate'])await run(browser,mode,{width:1280,height:800});
   await run(browser,'success',{width:390,height:844});
-  const coldFailures=[];
-  for(const variant of ['standard','legacy']){try{await coldDetailDiagnostic(browser,variant);}catch(e){coldFailures.push(variant);console.error('COLD_START_FAILURE '+variant+': '+e.message);}}
-  assert.deepEqual(coldFailures,[],'both cold startup diagnostic scenarios must complete');
+  const coldFailures=[],seedState={rows:null};
+  for(const variant of ['standard','legacy','calibrated-control','calibrated-counters','calibrated-note','calibrated-rev']){try{await coldDetailDiagnostic(browser,variant,seedState);}catch(e){coldFailures.push(variant);console.error('COLD_START_FAILURE '+variant+': '+e.message);}}
+  assert.deepEqual(coldFailures,[],'all cold startup diagnostic scenarios must complete without safety failure');
  }finally{await browser.close();}
 })().catch(error=>{console.error('Isolated recovery Chromium fixture failed:',error.message);process.exitCode=1;});
