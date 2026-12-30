@@ -65,7 +65,7 @@ finally { $request.Dispose(); $client.Dispose() }
 $ErrorActionPreference = 'Stop'
 $p = [System.Diagnostics.Process]::new()
 $p.StartInfo.FileName = 'curl.exe'
-$p.StartInfo.Arguments = '-q --noproxy * --http1.1 -sS --max-time 15 --config -'
+$p.StartInfo.Arguments = '-q --noproxy 127.0.0.1 --http1.1 -sS --max-time 15 --config -'
 $p.StartInfo.UseShellExecute = $false
 $p.StartInfo.RedirectStandardInput = $true
 $p.StartInfo.RedirectStandardOutput = $true
@@ -83,10 +83,12 @@ try {
       'header = "Content-Length:"'
       'header = "Transfer-Encoding:"'
     ) -join [Environment]::NewLine
-    $p.StandardInput.WriteLine($cfg)
-    $p.StandardInput.Close()
+    $bytes = [Text.Encoding]::ASCII.GetBytes($cfg + [Environment]::NewLine)
+    $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $p.StandardInput.BaseStream.Flush()
+    $p.StandardInput.BaseStream.Close()
     if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'TIMEOUT' }
-    if ($p.ExitCode -ne 0) { throw 'CURL_FAILED' }
+    if ($p.ExitCode -ne 0) { throw ('FICTIONAL_CURL_FAILED ' + $p.ExitCode + ': ' + $err.GetAwaiter().GetResult()) }
     $out.GetAwaiter().GetResult()
 } finally { $p.Dispose() }
 `;
