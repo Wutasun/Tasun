@@ -49,10 +49,12 @@ const ps=async(body,source=local)=>{
  "$ErrorActionPreference = 'Stop'",
  "$global:TasunA730Attempted = $true",
  "$global:TasunA732Attempted = $true",
- "$global:TasunA729Session = @{Token=(ConvertTo-SecureString '"+token+"' -AsPlainText -Force);ExpiresUtc=[datetime]::UtcNow.AddHours(3)}"
+ "function New-FictionalSecure([string]$value) { $secret=[Security.SecureString]::new(); foreach($ch in $value.ToCharArray()) { $secret.AppendChar($ch) }; $secret.MakeReadOnly(); return $secret }",
+ "$global:TasunA729Session = @{Token=(New-FictionalSecure '"+token+"');ExpiresUtc=[datetime]::UtcNow.AddHours(3)}"
  ].join('\n');
  const trailer="\nWrite-Host ('ATTEMPTED: ' + [bool]$global:TasunA734Attempted)\nWrite-Host ('PRIOR_MARKS: ' + ($global:TasunA730Attempted -and $global:TasunA732Attempted))";
- const {stdout,stderr}=await exec('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(prelude+'\n'+source+'\n'+body+trailer,'utf16le').toString('base64')],{timeout:65000,maxBuffer:1024*1024});
+ let stdout,stderr;
+ try { ({stdout,stderr}=await exec('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(prelude+'\n'+source+'\n'+body+trailer,'utf16le').toString('base64')],{timeout:65000,maxBuffer:1024*1024})); } catch { throw Error('WINDOWS_FIXTURE_PROCESS_FAILED'); }
  assert.ok(!stdout.includes(token)&&!stderr.includes(token)&&!stdout.includes(poison)&&!stderr.includes(poison),'no credential or raw body output');
  assert.match(stdout,/PRIOR_MARKS: True/);
  return stdout;
@@ -80,7 +82,7 @@ try{
  await test('baseline version rejected',prep+'\n'+invoke(baseline),{expect:/CLIENT_STOP_STAGE: SETTINGS_EVIDENCE/});
  await test('short version rejected',prep+'\n'+invoke('12345678'),{expect:/CLIENT_STOP_STAGE: SETTINGS_EVIDENCE/});
  await test('expired session rejected',prep+"\n$global:TasunA729Session.ExpiresUtc=[datetime]::UtcNow.AddMinutes(-1)\n"+invoke(newVersion),{expect:/CLIENT_STOP_STAGE: SESSION_WINDOW/});
- await test('bad token rejected',prep+"\n$global:TasunA729Session.Token=ConvertTo-SecureString 'invalid' -AsPlainText -Force\n"+invoke(newVersion),{expect:/CLIENT_STOP_STAGE: TOKEN_FORMAT/});
+ await test('bad token rejected',prep+"\n$global:TasunA729Session.Token=New-FictionalSecure 'invalid'\n"+invoke(newVersion),{expect:/CLIENT_STOP_STAGE: TOKEN_FORMAT/});
  await test('success one shot and second blocked',prep+'\n'+invoke(newVersion)+'\n'+invoke(newVersion),{expect:/HTTP_STATUS: 200[\s\S]*DATASET CHECK: PASS[\s\S]*CLIENT_STOP_STAGE: PREPARED/,requests:1});
  await test('disabled rejection preserves status',prep+'\n'+invoke(newVersion),{expect:/HTTP_STATUS: 503[\s\S]*ERROR_CODE: DIAGNOSTIC_DISABLED[\s\S]*PYTHON_STOP_STAGE: SERVER_REJECTION/,requests:1,response:'disabled'});
  await test('authority rejection preserves status',prep+'\n'+invoke(newVersion),{expect:/HTTP_STATUS: 403[\s\S]*ERROR_CODE: AUTHORITY_UNCONFIRMED/,requests:1,response:'authority'});
