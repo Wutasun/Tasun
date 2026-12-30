@@ -1,17 +1,43 @@
 // Windows PowerShell 5.1 and curl against the actual local workerd HTTP ingress.
 import {createRequire} from 'node:module';
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import os from 'node:os';
+import net from 'node:net';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 const exec=promisify(execFile);
 const req=createRequire(path.join(process.env.A731_RUNTIME,'package.json'));
-const {Miniflare}=createRequire(req.resolve('wrangler/package.json'))('miniflare');
-const mf=new Miniflare({host:'127.0.0.1',port:0,cf:false,workers:[{name:'a731-local-only',modules:true,modulesRoot:process.cwd(),scriptPath:path.resolve('tests/fixtures/a731-ingress-worker.mjs'),compatibilityDate:'2026-02-14'}]});
+const localRequire=createRequire(req.resolve('wrangler/package.json'));
+const {build}=localRequire('esbuild');
+const workerd=localRequire.resolve('@cloudflare/workerd-windows-64/bin/workerd.exe');
+const temp=mkdtempSync(path.join(os.tmpdir(),'a731-'));
+await build({entryPoints:[path.resolve('tests/fixtures/a731-ingress-worker.mjs')],bundle:true,format:'esm',platform:'neutral',outfile:path.join(temp,'fixture.mjs')});
+const reservation=net.createServer();
+await new Promise((resolve,reject)=>{reservation.once('error',reject);reservation.listen(0,'127.0.0.1',resolve);});
+const port=reservation.address().port;
+await new Promise(resolve=>reservation.close(resolve));
+writeFileSync(path.join(temp,'config.capnp'),`using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+ services = [(name="main",worker=(modules=[(name="fixture.mjs",esModule=embed "fixture.mjs")],compatibilityDate="2026-02-14"))],
+ sockets = [(name="http",address="127.0.0.1:${port}",http=(),service="main")]
+);`);
+const server=spawn(workerd,['serve',path.join(temp,'config.capnp')],{stdio:['ignore','pipe','pipe'],windowsHide:true});
+let serverError=null;
+server.on('error',e=>{serverError=e;});
+server.stdout.on('data',b=>process.stdout.write(b));
+server.stderr.on('data',b=>process.stderr.write(b));
 try{
- const base=await mf.ready;
- assert.equal(base.hostname,'127.0.0.1');
- const url=new URL('/api/tasun/official-documents/dataset-readonly',base).href;
+ let ready=false;
+ for(let i=0;i<100;i++){
+  if(serverError||server.exitCode!==null)throw Error('LOCAL_WORKERD_START_FAILED');
+  ready=await new Promise(resolve=>{const s=net.connect(port,'127.0.0.1');s.once('connect',()=>{s.destroy();resolve(true);});s.once('error',()=>{s.destroy();resolve(false);});});
+  if(ready)break;
+  await new Promise(resolve=>setTimeout(resolve,100));
+ }
+ assert.ok(ready,'loopback listener ready');
+ const url='http://127.0.0.1:'+port+'/api/tasun/official-documents/dataset-readonly';
  const origin='https://tasun-auth-roster-preview.tasun-g3-pr104-preview.pages.dev';
  const ps=async(mode)=>{
   const script=`
@@ -43,4 +69,4 @@ finally { $request.Dispose(); $client.Dispose() }
   console.log(key,JSON.stringify(v));
  }
  console.log('A731_TRANSPORT_PROBE_COMPLETE');
-}finally{await mf.dispose();}
+}finally{if(server.exitCode===null){server.kill();await new Promise(resolve=>{server.once('close',resolve);setTimeout(resolve,3000).unref();});}rmSync(temp,{recursive:true,force:true});}
