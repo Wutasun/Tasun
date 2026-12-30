@@ -72,7 +72,15 @@ $cfg = @(
   'header = "Content-Length:"'
   'header = "Transfer-Encoding:"'
 ) -join [Environment]::NewLine
-$result = $cfg | & curl.exe -q --noproxy 127.0.0.1 --http1.1 -sS --max-time 15 --config -
+$py = @'
+import sys, subprocess
+config = sys.stdin.buffer.read().decode('utf-8-sig').encode('ascii')
+reply = subprocess.run(['curl.exe','-q','--noproxy','127.0.0.1','--http1.1','-sS','--max-time','15','--config','-'], input=config, capture_output=True, timeout=20)
+if reply.returncode:
+    sys.exit(1)
+sys.stdout.buffer.write(reply.stdout)
+'@
+$result = $cfg | & python.exe -c $py
 if ($LASTEXITCODE -ne 0) { throw ('FICTIONAL_CURL_FAILED ' + $LASTEXITCODE) }
 $result -join [Environment]::NewLine
 
