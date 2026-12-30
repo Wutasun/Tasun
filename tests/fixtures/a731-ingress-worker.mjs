@@ -7,8 +7,8 @@ const matrix={users:{[admin]:{'汐東收發文明細表.html':{page_access:true,
 const iso=n=>new Date(Math.floor(n/1000)*1000).toISOString().replace('.000Z','Z');
 export default {async fetch(request){
  const url=new URL(request.url),now=Date.now(),calls=[];
- const meta={bodyNull:request.body===null,bodyUsed:request.bodyUsed,length:request.headers.get('content-length'),transfer:request.headers.get('transfer-encoding')};
- const fail=()=>{throw Error('FORBIDDEN_SQL');};
+ const meta={bodyNull:request.body===null,bodyUsed:request.bodyUsed,length:request.headers.get('content-length'),transfer:request.headers.get('transfer-encoding'),fictionalBearerMatched:request.headers.get('authorization')==='Bearer fictional-a731-stdin-only'};
+ const fail=()=>{calls.push('FORBIDDEN_SQL');throw Error('FORBIDDEN_SQL');};
  const env={STAGING_PREVIEW_CORS_PROJECT_DOMAIN:PROJECT,TASUN_OFFICIAL_DATASET_DIAGNOSTIC_ENABLED:'1',TASUN_OFFICIAL_DATASET_DIAGNOSTIC_ADMIN:admin,TASUN_OFFICIAL_DATASET_DIAGNOSTIC_NOT_BEFORE:iso(now-60000),TASUN_OFFICIAL_DATASET_DIAGNOSTIC_EXPIRES_ON:iso(now+600000),DB:{batch:fail,exec:fail,prepare(sql){
   const grant=sql==='SELECT json FROM tasun_store WHERE id=?';
   const snap=sql==='SELECT resourceKey, uid, data, updatedAt, rev, deleted FROM tasun_rows WHERE resourceKey IN (?, ?) ORDER BY resourceKey ASC, updatedAt DESC, uid ASC LIMIT 10001';
