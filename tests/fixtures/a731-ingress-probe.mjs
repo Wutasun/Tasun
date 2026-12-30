@@ -7,7 +7,7 @@ import path from 'node:path';
 const exec=promisify(execFile);
 const req=createRequire(path.join(process.env.A731_RUNTIME,'package.json'));
 const {Miniflare}=createRequire(req.resolve('wrangler/package.json'))('miniflare');
-const mf=new Miniflare({modules:true,modulesRoot:process.cwd(),scriptPath:path.resolve('tests/fixtures/a731-ingress-worker.mjs'),compatibilityDate:'2026-02-14',host:'127.0.0.1',port:0,cf:false});
+const mf=new Miniflare({host:'127.0.0.1',port:0,cf:false,workers:[{name:'a731-local-only',modules:true,modulesRoot:process.cwd(),scriptPath:path.resolve('tests/fixtures/a731-ingress-worker.mjs'),compatibilityDate:'2026-02-14'}]});
 try{
  const base=await mf.ready;
  assert.equal(base.hostname,'127.0.0.1');
