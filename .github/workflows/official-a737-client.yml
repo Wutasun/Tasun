@@ -1,0 +1,43 @@
+name: A7-37 isolated Windows client safety
+on:
+  push:
+    branches: [test/a737-diagnostic-client-isolated]
+permissions:
+  contents: read
+jobs:
+  offline-guards:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Offline PowerShell guard tests (no credentials or HTTP)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = Join-Path $PWD 'tools/tasun-a737-diagnostic-client.ps1'
+          $tokens = $null; $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw 'PARSE_FAILED' }
+          function Assert-True($value, $name) { if (-not $value) { throw $name }; Write-Host "PASS: $name" }
+          $global:TasunA730Attempted = $true
+          $global:TasunA732Attempted = $true
+          $global:TasunA734Attempted = $true
+          $global:TasunA737Attempted = $false
+          $global:TasunA729Session = $null
+          . $path
+          Assert-True ($null -eq $global:TasunA737Prepared) 'load is inert'
+          $out = Initialize-TasunA737Client -IsolationConfirmation 'invalid' 6>&1 | Out-String
+          Assert-True ($out -match 'PREPARE_STOP: ISOLATION') 'reject invalid attestation'
+          $out = Initialize-TasunA737Client -IsolationConfirmation 'STAGING BASELINE DISABLED AND IDLE CONFIRMED' 6>&1 | Out-String
+          Assert-True ($out -match 'PREPARE_STOP: SESSION') 'reject missing session'
+          $global:TasunA737Attempted = $true
+          $out = Invoke-TasunA737Client -EnabledVersion 'invalid' -Confirmation 'invalid' 6>&1 | Out-String
+          Assert-True ($out -match 'CLIENT_STOP_STAGE: PREPARED') 'reject repeat attempt'
+          Assert-True ($global:TasunA730Attempted -and $global:TasunA732Attempted -and $global:TasunA734Attempted) 'history preserved'
+          $src = Get-Content -LiteralPath $path -Raw
+          Assert-True ($src.Contains('e09af94c-e769-4725-a973-65092ff53913')) 'fixed baseline'
+          Assert-True ($src.Contains("'--retry', '0'")) 'no retry'
+          Assert-True ($src.Contains("print('TOTAL_ANOMALIES:', total)")) 'aggregate output'
+          Write-Host 'OFFLINE_GUARDS_PASS; no live session, SQL or HTTP'
