@@ -60,7 +60,50 @@ finally { $request.Dispose(); $client.Dispose() }
   return JSON.parse((await exec('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{timeout:25000})).stdout.trim());
  };
  const curl=async(args=[])=>JSON.parse((await exec('curl.exe',['-q','--noproxy','*','-sS','--max-time','15','-X','POST','-H','Origin: '+origin,...args,url],{timeout:25000})).stdout);
- const report={powershellNull:await ps('null'),powershellZero:await ps('zero'),powershellNonempty:await ps('nonempty'),curlDefault:await curl(),curlZeroLength:await curl(['-H','Content-Length: 0']),curlNonempty:await curl(['--data-binary','{}'])};
+ const curlStdin=async()=>{
+  const script=`
+$ErrorActionPreference = 'Stop'
+$p = [System.Diagnostics.Process]::new()
+$p.StartInfo.FileName = 'curl.exe'
+$p.StartInfo.Arguments = '-q --noproxy * --http1.1 -sS --max-time 15 --config -'
+$p.StartInfo.UseShellExecute = $false
+$p.StartInfo.RedirectStandardInput = $true
+$p.StartInfo.RedirectStandardOutput = $true
+$p.StartInfo.RedirectStandardError = $true
+$p.StartInfo.CreateNoWindow = $true
+try {
+    if (!$p.Start()) { throw 'START_FAILED' }
+    $out = $p.StandardOutput.ReadToEndAsync()
+    $err = $p.StandardError.ReadToEndAsync()
+    $cfg = @(
+      'url = "${url}"'
+      'request = "POST"'
+      'header = "Origin: ${origin}"'
+      'header = "Authorization: Bearer fictional-a731-stdin-only"'
+      'header = "Content-Length:"'
+      'header = "Transfer-Encoding:"'
+    ) -join "`n"
+    $p.StandardInput.WriteLine($cfg)
+    $p.StandardInput.Close()
+    if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'TIMEOUT' }
+    if ($p.ExitCode -ne 0) { throw 'CURL_FAILED' }
+    $out.GetAwaiter().GetResult()
+} finally { $p.Dispose() }
+`;
+  return JSON.parse((await exec('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{timeout:25000})).stdout.trim());
+ };
+ const report={powershellNull:await ps('null'),powershellZero:await ps('zero'),powershellNonempty:await ps('nonempty'),curlDefault:await curl(),curlZeroLength:await curl(['-H','Content-Length: 0']),curlNonempty:await curl(['--data-binary','{}']),curlStdin:await curlStdin()};
+ assert.equal(report.powershellNull.status,400);
+ assert.equal(report.powershellNull.meta.bodyNull,false);
+ assert.equal(report.powershellNull.meta.length,'0');
+ assert.equal(report.powershellZero.status,400);
+ assert.equal(report.curlZeroLength.status,400);
+ assert.equal(report.curlDefault.status,200);
+ assert.equal(report.curlStdin.status,200);
+ assert.equal(report.curlStdin.meta.bodyNull,true);
+ assert.equal(report.curlStdin.meta.length,null);
+ assert.equal(report.curlStdin.meta.transfer,null);
+ assert.equal(report.curlStdin.meta.fictionalBearerMatched,true);
  for(const [key,v] of Object.entries(report)){
   assert.ok([200,400].includes(v.status),key);
   if(key.toLowerCase().includes('nonempty'))assert.equal(v.status,400,key);
