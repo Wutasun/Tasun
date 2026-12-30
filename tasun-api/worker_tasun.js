@@ -85,6 +85,18 @@ export default {
         return json(result.body,result.status,headers);
       }
 
+      // A-7-23: isolated Staging dataset diagnostic; never enter schema initialization.
+      if (path === '/api/tasun/official-documents/dataset-readonly' || path.startsWith('/api/tasun/official-documents/dataset-readonly/')) {
+        const headers = new Headers(cors);
+        headers.set('Cache-Control', 'no-store');
+        try {
+          const {handleOfficialDatasetReadonly} = await import('./official-dataset-readonly-candidate.mjs');
+          const result = await handleOfficialDatasetReadonly({request,env,hydrateRow,dedupeHydratedRows,
+            requireSession:()=>requireSession(request,env,{requireAdmin:true,allowAccessHeader:false,allowBrowserSessionBridge:false})});
+          return json(result.body,result.status,headers);
+        } catch (_) { return json({ok:false,error:'DIAGNOSTIC_UNAVAILABLE'},503,headers); }
+      }
+
       // r86：正式同步端點先自動確認 D1 基本表存在，避免 GitHub Pages 前端正常但雲端 read/merge 失敗。
       await ensureSchema(env);
 
