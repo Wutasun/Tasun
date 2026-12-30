@@ -88,11 +88,12 @@ $result -join [Environment]::NewLine
   return JSON.parse((await exec('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{timeout:25000})).stdout.trim());
  };
  const report={powershellNull:await ps('null'),powershellZero:await ps('zero'),powershellNonempty:await ps('nonempty'),curlDefault:await curl(),curlZeroLength:await curl(['-H','Content-Length: 0']),curlNonempty:await curl(['--data-binary','{}']),curlStdin:await curlStdin()};
- assert.equal(report.powershellNull.status,400);
+ assert.equal(report.powershellNull.status,200);
  assert.equal(report.powershellNull.meta.bodyNull,false);
  assert.equal(report.powershellNull.meta.length,'0');
- assert.equal(report.powershellZero.status,400);
- assert.equal(report.curlZeroLength.status,400);
+ // A-7-35: zero-byte streams are accepted; transport metadata and negative checks remain.
+ assert.equal(report.powershellZero.status,200);
+ assert.equal(report.curlZeroLength.status,200);
  assert.equal(report.curlDefault.status,200);
  assert.equal(report.curlStdin.status,200);
  assert.equal(report.curlStdin.meta.bodyNull,true);
@@ -100,7 +101,7 @@ $result -join [Environment]::NewLine
  assert.equal(report.curlStdin.meta.transfer,null);
  assert.equal(report.curlStdin.meta.fictionalBearerMatched,true);
  for(const [key,v] of Object.entries(report)){
-  assert.ok([200,400].includes(v.status),key);
+  assert.equal(v.status,key.toLowerCase().includes('nonempty')?400:200,key);
   if(key.toLowerCase().includes('nonempty'))assert.equal(v.status,400,key);
   if(v.status===400){assert.equal(v.authCalls,0);assert.deepEqual(v.calls,[]);}
   else{assert.equal(v.authCalls,2);assert.deepEqual(v.calls,['grant','snapshot','snapshot','grant']);}
