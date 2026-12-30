@@ -451,7 +451,7 @@ test('known attachment-base rejection is terminal for transport and roundtrip, n
  assert.equal(isRejected(Object.assign(Error('OFFICIAL_ATTACHMENT_BASE_REQUIRED:/api/tasun/merge:409'),{status:409})),true);
  assert.equal(isRejected(Object.assign(Error('OFFICIAL_ATTACHMENT_BASE_REQUIRED'),{status:500})),false);
  assert.equal(isRejected(Object.assign(Error('OTHER_CONFLICT'),{status:409})),false);
- assert.match(src,/mode==="merge"&&rOfficialSyncBaseRejected\(errObj\)/);
+ assert.match(src,/mode==="merge"&&\(rOfficialSyncBaseRejected\(errObj\)\|\|r1092ReadLocalMutation\(\)\)/);
  assert.match(src,/if\(rOfficialSyncBaseRejected\(e\)\)throw e;/);
  assert.match(src,/同步未完成\(附件基準衝突\)/);
 });
@@ -478,8 +478,8 @@ test('accepted cloud authority with display-only alias projection uses the raw s
  }
  assert.equal(raw[0].derived,'yesterday');assert.equal(Object.hasOwn(raw[0],'文號URL'),false);
  assert.match(src,/cloudReadOnlyCandidate=rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,localPreview,remoteFirst,/);
- assert.match(src,/const rawReadOnly=\(cloudReadOnlyCandidate&&rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,rows,remoteFirst,/);
- assert.match(src,/cloudCoversLocal\?JSON\.parse\(JSON\.stringify\(expected\)\):expected/);
+ assert.match(src,/const rawReadOnly=recovering\|\|\(cloudReadOnlyCandidate&&rOfficialSyncRawAuthorityEligible\(cloudCoversLocal,preview,remoteFirst,/);
+ assert.match(src,/const preview=r792PrepareSyncRows\(r835CollapseKnownLocalRows\(JSON\.parse\(JSON\.stringify\(expected\)\)/);
  assert.match(src,/testGenerated\|\|rawReadOnly\?r877VerifyPureWorkerSnapshot\(expected,remoteFirst\)/);
 });
 
@@ -513,7 +513,7 @@ test('computed date projection and proven current document link do not create a 
  assert.equal(raw[0]['距今日天數\n(監造)'],'剩2天');
  assert.match(src,/projectionOnly=\(rOfficialSyncSameProjection/);
  assert.match(src,/rOfficialSyncComputedProjectionEqual\(localPreview,remoteFirst,/);
- assert.match(src,/rOfficialSyncComputedProjectionEqual\(rows,remoteFirst,/);
+ assert.match(src,/rOfficialSyncComputedProjectionEqual\(preview,remoteFirst,/);
 });
 
 
@@ -625,7 +625,7 @@ test('prepared detail delta survives plan, cloud merge, resource merge and envel
   'const RESOURCE_KEY="official-documents",PAGE_KEY="fixture",PAGE_FILE="fixture.html",DB_NAME="fixture",TABLE_ID="fixture";',
   'const window={},unsaved=false,rOfficialLocalRecoveryBusy=false,rOfficialLocalRecoveryHold=false,R868_DETAIL_MERGE_CHUNK_ROWS=64;let r774LastReadMeta=null;const sent=[];',
   'const normalizeText=v=>String(v??""),logicalKey=r=>"doc::"+r.文號,r865PureWorkerLogicalKey=logicalKey,r865PureWorkerRows=r=>r,r774Boolean=Boolean,r865ComparableBusinessSignature=r=>JSON.stringify(r),r835MetadataEquivalent=(a,b)=>a.uid===b.uid&&a.rev===b.rev&&a.updatedAt===b.updatedAt;',
-  'const r1092ReadLocalMutation=()=>null,r792RecordSyncDiagnostic=()=>{},r774ClearDeviceCloudEndpointOverrides=()=>{},rOfficialAssertNoDeferredReplay=()=>{},r792OrderProtocolIds=r=>r,r792ProtocolByIds=(a,b)=>a.filter(x=>b.includes(x.id)),r868DetailMergeChunks=r=>r.length?[r]:[],r868DetailUtf8Bytes=v=>JSON.stringify(v).length,r792AssertRun=()=>{},r774BridgeBody=x=>x,getApiBase=()=>"fixture",r774ActiveCount=r=>r.length;',
+  'const r1092ReadLocalMutation=()=>null,rOfficialMutationSnapshot=()=>"",readSession=()=>({user:"fixture",role:"write"}),r792RecordSyncDiagnostic=()=>{},r774ClearDeviceCloudEndpointOverrides=()=>{},rOfficialAssertNoDeferredReplay=()=>{},r792OrderProtocolIds=r=>r,r792ProtocolByIds=(a,b)=>a.filter(x=>b.includes(x.id)),r868DetailMergeChunks=r=>r.length?[r]:[],r868DetailUtf8Bytes=v=>JSON.stringify(v).length,r792AssertRun=()=>{},r774BridgeBody=x=>x,getApiBase=()=>"fixture",r774ActiveCount=r=>r.length;',
   'const r792PrepareSyncRows=()=>{throw Error("delta was reprojected")},r792FetchRawSpec=async(spec,mode)=>{sent.push({spec,mode});return {data:{ok:true},rows:[],status:200,attempt:"fixture",variant:"fixture"};};',
   'const r701CurrentProcessingDocSource=(r,h)=>({record:h[0],field:"統包申請文號",value:h[0].統包申請文號,url:h[0].統包申請文號URL});',
   cut('function rOfficialSyncComputedProjectionEqual(','\n// R1258 local-only recovery'),
