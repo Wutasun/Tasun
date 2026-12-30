@@ -10,7 +10,7 @@ const hydrateAndDedupe=new Function(cut('function norm(v) {','\nfunction decodeH
 async function a3Diagnostic(browser,variant,seedState){
  const root=path.resolve(__dirname,'..'),origin='https://tasun-cold-fixture.invalid';
  const file='汐東收發文明細表.html',context=await browser.newContext({serviceWorkers:'block',viewport:{width:1280,height:800}});
- const a712=variant==='a712-stage-deleted';
+ const a712=variant==='a712-stage-deleted',a719=process.argv.includes('--a719');
  const calibrated=variant!=='a2-sparse'&&!a712;
  const input=calibrated?structuredClone(seedState.rows):Array.from({length:8},(_,i)=>({
   uid:'cold-fixture-'+i,pk:'cold-fixture-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'COLD-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted:false,
@@ -112,9 +112,9 @@ async function a3Diagnostic(browser,variant,seedState){
 
  const pendingAnchor='let r715OptionSyncPromise=null;';
  assert.equal(html.split(pendingAnchor).length,2);
- html=html.replace(pendingAnchor,pendingAnchor+'window.__FIXTURE_A74_OPTION_PENDING__=()=>!!r715OptionSyncPromise;');
+ html=html.replace(pendingAnchor,pendingAnchor+'window.__FIXTURE_A74_OPTION_PENDING__=()=>!!r715OptionSyncPromise;'+(a719?'window.__FIXTURE_A719_COLD__=()=>rOfficialColdReadOnlyHold;window.__FIXTURE_A719_OPTION_TEST__=async()=>{const key=R1092_LOCAL_MUTATION_KEY,marker="fictional-a719-invalid-marker";const store=r715ReadStore();store.fields.fixture={one:{value:"one",updatedAt:1,rev:1,deleted:false}};r715WriteStore(store);localStorage.setItem(key,marker);sessionStorage.setItem(key,marker);const ok=await r715SyncOptionStore();return {ok,retained:localStorage.getItem(key)===marker&&sessionStorage.getItem(key)===marker,optionRetained:r715ReadStore().fields.fixture?.one?.value==="one",deferred:window.__TASUN_R880_OPTION_SYNC_DIAGNOSTIC__?.deferred===true};};':''));
  let reads=0,merges=0,optionMerges=0,otherMerges=0,gateReleased=false,gateTimedOut=false,page;
- let optionReads=0,optionReadsCompleted=0,afterRetry=false,retryVerified=false;
+ let optionReads=0,optionReadsCompleted=0,afterRetry=false,retryVerified=false,warmVerified=false,pendingPreserved=false,otherWrites=0;
 
 
  const errors=[];
@@ -159,7 +159,7 @@ async function a3Diagnostic(browser,variant,seedState){
    if(apiHost&&u.pathname==='/api/tasun/merge'){
     let key;try{key=JSON.parse(req.postData()||'{}').resourceKey;}catch(_){}
     if(key==='official-documents')merges++;else if(key==='official-documents-dropdown-options')optionMerges++;else otherMerges++;
-   }
+   }else if(a719&&!['GET','HEAD','OPTIONS'].includes(method))otherWrites++;
    return route.abort();
   });
   page=await context.newPage();page.on('pageerror',()=>errors.push('pageerror'));page.on('dialog',d=>d.dismiss());
@@ -231,7 +231,22 @@ async function a3Diagnostic(browser,variant,seedState){
    while(optionReads<=beforeOptions||optionReadsCompleted<optionReads){assert.ok(Date.now()<deadline,'post-verification option read not observed');await new Promise(resolve=>setTimeout(resolve,25));}
    await page.waitForFunction(()=>window.__FIXTURE_A74_OPTION_PENDING__?.()===false,null,{timeout:12000});
    retryVerified=true;
-
+   if(a719){
+    // Reopen only this disposable context with the verified synthetic local rows.
+    // A genuine non-cold controller run is required, not a forced hold flag.
+    const warmRead=reads,warmOptions=optionReads;
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.waitForFunction(()=>window.__FIXTURE_COLD_INPUTS__?.some(x=>x.localRaw>0&&x.localPreview>0)&&window.__FIXTURE_A719_COLD__?.()===false&&window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__?.verified===true&&window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__?.pending===false,null,{timeout:30000});
+    const warmDeadline=Date.now()+12000;
+    while(reads<=warmRead||optionReads<=warmOptions||optionReadsCompleted<optionReads){assert.ok(Date.now()<warmDeadline,'warm document/option read required');await new Promise(resolve=>setTimeout(resolve,25));}
+    await page.waitForFunction(()=>window.__FIXTURE_A74_OPTION_PENDING__?.()===false&&window.__TASUN_R880_OPTION_SYNC_DIAGNOSTIC__?.ok===true,null,{timeout:12000});
+    assert.equal(merges,0);assert.equal(optionMerges,0,'warm equal empty option store must not merge');
+    warmVerified=true;
+    const pending=await page.evaluate(()=>window.__FIXTURE_A719_OPTION_TEST__());
+    assert.deepEqual(pending,{ok:false,retained:true,optionRetained:true,deferred:true});
+    pendingPreserved=true;
+    console.log('A719_BROWSER warm no-op and pending option delta retained; zero merges');
+   }
   }
   if(variant==='a2-rev-string'){
    const result=await page.evaluate(()=>{const key='tasun_official_documents_local_mutation_r1089_v1',marker='fictional-invalid-marker';localStorage.setItem(key,marker);window.dispatchEvent(new StorageEvent('storage',{key}));return {preview:!!document.getElementById('rOfficialA5Preview'),retained:localStorage.getItem(key)===marker};});
@@ -245,8 +260,10 @@ async function a3Diagnostic(browser,variant,seedState){
   assert.equal(merges,0,'final document merge count');
   assert.equal(optionMerges,0,'final option merge count including delayed traffic');
   assert.equal(otherMerges,0,'final other merge count');
+  if(a719){console.log('A719_FINAL '+JSON.stringify({warmVerified,pendingPreserved,otherWrites,documentMerges:merges,optionMerges,otherMerges,pageErrors:errors.length,realNetwork:0}));assert.equal(otherWrites,0);assert.equal(errors.length,0);}
  }
  if(!a712)assert.equal(retryVerified,true,'retry plus option settlement required');
+ if(a719){assert.equal(warmVerified,true);assert.equal(pendingPreserved,true);}
 }
 
 (async()=>{
