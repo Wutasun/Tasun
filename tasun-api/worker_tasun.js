@@ -35,6 +35,11 @@ export default {
     const cors = corsHeaders(request, env);
     const stagingReleaseBlocked = Boolean(norm(env.STAGING_PREVIEW_CORS_PROJECT_DOMAIN)) || url.hostname.toLowerCase() === 'tasun-worker-staging.wutasun.workers.dev';
 
+    // A-7-27 BEGIN LOGIN_TARGET
+    const stagingReadonlyLogin = path === '/api/tasun/login' &&
+      url.origin === 'https://tasun-worker-staging.wutasun.workers.dev' &&
+      env.STAGING_PREVIEW_CORS_PROJECT_DOMAIN === 'tasun-g3-pr104-preview.pages.dev';
+    // A-7-27 END LOGIN_TARGET
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: cors });
     }
@@ -85,8 +90,26 @@ export default {
         return json(result.body,result.status,headers);
       }
 
+      // A-7-23: isolated Staging dataset diagnostic; never enter schema initialization.
+      if (path === '/api/tasun/official-documents/dataset-readonly' || path.startsWith('/api/tasun/official-documents/dataset-readonly/')) {
+        const headers = new Headers(cors);
+        headers.set('Cache-Control', 'no-store');
+        try {
+          const {handleOfficialDatasetReadonly} = await import('./official-dataset-readonly-candidate.mjs');
+          const result = await handleOfficialDatasetReadonly({request,env,hydrateRow,dedupeHydratedRows,
+            requireSession:()=>requireSession(request,env,{requireAdmin:true,allowAccessHeader:false,allowBrowserSessionBridge:false})});
+          return json(result.body,result.status,headers);
+        } catch (_) { return json({ok:false,error:'DIAGNOSTIC_UNAVAILABLE'},503,headers); }
+      }
+
       // r86：正式同步端點先自動確認 D1 基本表存在，避免 GitHub Pages 前端正常但雲端 read/merge 失敗。
-      await ensureSchema(env);
+      // A-7-27 BEGIN INITIALIZATION
+      if (path === '/api/tasun/login' && stagingReleaseBlocked && !stagingReadonlyLogin) {
+        return json({ok:false,error:'STAGING_LOGIN_CONFIGURATION'},503,cors);
+      }
+      // Only the exact Staging login skips bootstrap; all existing routes retain their path.
+      if (!stagingReadonlyLogin) await ensureSchema(env);
+      // A-7-27 END INITIALIZATION
 
       if (path === '/api/tasun/login') {
         if (request.method !== 'POST') return json({ ok: false, error: 'METHOD' }, 405, cors);
@@ -111,6 +134,9 @@ export default {
         const h = new Headers(cors);
         h.set('content-type', 'application/json; charset=utf-8');
         h.set('set-cookie', cookieValue('tasun_session_v4', token, { maxAge: 8 * 60 * 60 }));
+        // A-7-27 BEGIN NO_STORE
+        if (stagingReadonlyLogin) h.set('Cache-Control','no-store');
+        // A-7-27 END NO_STORE
         return new Response(JSON.stringify({ ok: true, user: username, role, exp, token }), { status: 200, headers: h });
       }
 
@@ -521,6 +547,9 @@ export default {
 
       return json({ ok: false, error: 'NOT_FOUND', path }, 404, cors);
     } catch (err) {
+      // A-7-27 BEGIN FAIL_CLOSED
+      if (stagingReadonlyLogin) return json({ok:false,error:'AUTH_UNAVAILABLE'},503,cors);
+      // A-7-27 END FAIL_CLOSED
       const status = Number(err && err.status) || 500;
       return json({ ok: false, error: String(err && err.code ? err.code : 'INTERNAL'), detail: String(err && err.message ? err.message : err) }, status, cors);
     }
