@@ -9,11 +9,11 @@ on:
         default: false
         type: boolean
       expected_sha:
-        description: "PR #243: exact approved candidate commit SHA"
+        description: "PR #243 / #247: exact approved candidate commit SHA"
         required: false
         type: string
       confirm_isolation:
-        description: "PR #243: independently verified Staging bindings, test accounts/data and rollback baseline"
+        description: "PR #243 / #247: independently verified Staging bindings, test accounts/data, disabled dataset diagnostic and rollback baseline"
         required: false
         default: false
         type: boolean
@@ -48,9 +48,9 @@ jobs:
           fi
           case "$GITHUB_REF" in
             refs/heads/fix/auth-authoritative-login-main-20261116|refs/heads/fix/staging-auth-release-gate-20261203) ;;
-            refs/heads/fix/detail-sync-transport-projection-r1261)
+            refs/heads/fix/detail-sync-transport-projection-r1261|refs/heads/fix/staging-official-dataset-readonly-a723)
               if [[ "$CONFIRM_ISOLATION" != "true" || ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ || "$EXPECTED_SHA" != "$GITHUB_SHA" ]]; then
-                echo "::error::PR #243 requires independently verified isolation and exact approved SHA."; exit 1
+                echo "::error::PR #243 / #247 requires independently verified isolation and exact approved SHA."; exit 1
               fi ;;
             *) echo "::error::Selected branch is not authorized for Staging deployment."; exit 1 ;;
           esac
@@ -61,6 +61,9 @@ jobs:
 
       - name: Check out selected branch
         uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Verify Staging-only target
         shell: bash
@@ -72,7 +75,7 @@ jobs:
           test -f "$config"
           grep -Fxq 'name = "tasun-worker-staging"' "$config"
           grep -Fxq 'database_id = "ca30bb1d-314a-44e3-b889-08b30a0eba27"' "$config"
-          if [[ "$GITHUB_REF" = "refs/heads/fix/detail-sync-transport-projection-r1261" ]]; then
+          if [[ "$GITHUB_REF" = "refs/heads/fix/detail-sync-transport-projection-r1261" || "$GITHUB_REF" = "refs/heads/fix/staging-official-dataset-readonly-a723" ]]; then
             grep -Fxq 'TASUN_OFFICIAL_ITEM_NUMBERS = "1"' "$config"
             python3 - <<'PY'
           import tomllib
@@ -90,11 +93,35 @@ jobs:
             exit 1
           fi
 
+      - name: Verify PR 247 exact checkout and locked disabled diagnostic baseline
+        if: ${{ github.ref == 'refs/heads/fix/staging-official-dataset-readonly-a723' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object tasun-api/wrangler.staging.toml)" = "b14e05eeb0d82d029a91af7c44aabbd70559122b"
+          test "$(git hash-object tasun-api/wrangler.toml)" = "2a3093e134fcae8ae1e442d5bebd40ff639f34a8"
+          python3 -I - <<'PY'
+          import tomllib
+          from pathlib import Path
+          s = tomllib.loads(Path("tasun-api/wrangler.staging.toml").read_text())
+          p = tomllib.loads(Path("tasun-api/wrangler.toml").read_text())
+          assert s["name"] == "tasun-worker-staging" and p["name"] == "tasun-worker"
+          assert s["main"] == "worker_tasun.js" and s["preview_urls"] is False
+          assert not any(k in s for k in ("env", "route", "routes"))
+          assert len(s["d1_databases"]) == 1
+          d = s["d1_databases"][0]
+          assert d["binding"] == "DB" and d["database_name"] == "tasun-g3-pr104-20261030-ae7468f9"
+          assert d["database_id"] not in {x["database_id"] for x in p["d1_databases"]}
+          assert s["vars"]["STAGING_PREVIEW_CORS_PROJECT_DOMAIN"] == "tasun-g3-pr104-preview.pages.dev"
+          assert s["vars"].get("TASUN_OFFICIAL_DATASET_DIAGNOSTIC_ENABLED", "0") == "0"
+          PY
+
       - name: Deploy using the Staging configuration
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: "tasun-api"
-          command: ${{ github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' && 'deploy --config wrangler.staging.toml --keep-vars' || 'deploy --config wrangler.staging.toml' }}
+          command: ${{ (github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' || github.ref == 'refs/heads/fix/staging-official-dataset-readonly-a723') && 'deploy --config wrangler.staging.toml --keep-vars' || 'deploy --config wrangler.staging.toml' }}
           wranglerVersion: "4"
