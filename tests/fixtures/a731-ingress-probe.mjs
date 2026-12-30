@@ -82,7 +82,7 @@ try {
       'header = "Authorization: Bearer fictional-a731-stdin-only"'
       'header = "Content-Length:"'
       'header = "Transfer-Encoding:"'
-    ) -join "`n"
+    ) -join [Environment]::NewLine
     $p.StandardInput.WriteLine($cfg)
     $p.StandardInput.Close()
     if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'TIMEOUT' }
