@@ -63,34 +63,19 @@ finally { $request.Dispose(); $client.Dispose() }
  const curlStdin=async()=>{
   const script=`
 $ErrorActionPreference = 'Stop'
-$p = [System.Diagnostics.Process]::new()
-$p.StartInfo.FileName = 'curl.exe'
-$p.StartInfo.Arguments = '-q --noproxy 127.0.0.1 --http1.1 -sS --max-time 15 --config -'
-$p.StartInfo.UseShellExecute = $false
-$p.StartInfo.RedirectStandardInput = $true
-$p.StartInfo.RedirectStandardOutput = $true
-$p.StartInfo.RedirectStandardError = $true
-$p.StartInfo.CreateNoWindow = $true
-try {
-    if (!$p.Start()) { throw 'START_FAILED' }
-    $out = $p.StandardOutput.ReadToEndAsync()
-    $err = $p.StandardError.ReadToEndAsync()
-    $cfg = @(
-      'url = "${url}"'
-      'request = "POST"'
-      'header = "Origin: ${origin}"'
-      'header = "Authorization: Bearer fictional-a731-stdin-only"'
-      'header = "Content-Length:"'
-      'header = "Transfer-Encoding:"'
-    ) -join [Environment]::NewLine
-    $bytes = [Text.Encoding]::ASCII.GetBytes($cfg + [Environment]::NewLine)
-    $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-    $p.StandardInput.BaseStream.Flush()
-    $p.StandardInput.BaseStream.Close()
-    if (!$p.WaitForExit(20000)) { $p.Kill(); throw 'TIMEOUT' }
-    if ($p.ExitCode -ne 0) { throw ('FICTIONAL_CURL_FAILED ' + $p.ExitCode + ': ' + $err.GetAwaiter().GetResult()) }
-    $out.GetAwaiter().GetResult()
-} finally { $p.Dispose() }
+$OutputEncoding = [System.Text.ASCIIEncoding]::new()
+$cfg = @(
+  'url = "${url}"'
+  'request = "POST"'
+  'header = "Origin: ${origin}"'
+  'header = "Authorization: Bearer fictional-a731-stdin-only"'
+  'header = "Content-Length:"'
+  'header = "Transfer-Encoding:"'
+) -join [Environment]::NewLine
+$result = $cfg | & curl.exe -q --noproxy 127.0.0.1 --http1.1 -sS --max-time 15 --config -
+if ($LASTEXITCODE -ne 0) { throw ('FICTIONAL_CURL_FAILED ' + $LASTEXITCODE) }
+$result -join [Environment]::NewLine
+
 `;
   return JSON.parse((await exec('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{timeout:25000})).stdout.trim());
  };
