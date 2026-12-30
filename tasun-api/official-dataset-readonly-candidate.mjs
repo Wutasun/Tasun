@@ -82,6 +82,28 @@ function inspect(raw,hydrateRow,dedupeHydratedRows){
  }
  return {counts,anomalies};
 }
+// A-7-35: a transport may represent zero bytes as a non-null stream.
+// Read at most one chunk, with a fixed deadline; never accept payload bytes.
+async function emptyDiagnosticBody(request){
+ if(request.bodyUsed||!['0',null].includes(request.headers.get('content-length')))return false;
+ if(request.body===null)return true;
+ let reader,timer;
+ try{
+  reader=request.body.getReader();
+  const result=await Promise.race([
+   reader.read(),
+   new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1000);})
+  ]);
+  return result!==null&&result.done===true&&result.value===undefined;
+ }catch{return false;}
+ finally{
+  clearTimeout(timer);
+  if(reader){
+   try{void reader.cancel().catch(()=>{});}catch{}
+   try{reader.releaseLock();}catch{}
+  }
+ }
+}
 export async function handleOfficialDatasetReadonly({request,env,requireSession,hydrateRow,dedupeHydratedRows,now=Date.now}){
  try{
   const url=new URL(request.url);
@@ -91,7 +113,7 @@ export async function handleOfficialDatasetReadonly({request,env,requireSession,
   if(!active()||!text(admin)||admin.length>256||!env.DB)return fail(503,'DIAGNOSTIC_DISABLED');
   if(url.pathname!==PATH||request.method!=='POST')return fail(405,'METHOD');
   if(request.headers.get('Origin')!==ORIGIN)return fail(403,'FORBIDDEN');
-  if(url.search||request.bodyUsed||request.body!==null||!['0',null].includes(request.headers.get('content-length')))return fail(400,'BAD_INPUT');
+  if(url.search||!await emptyDiagnosticBody(request))return fail(400,'BAD_INPUT');
   async function authorize(){
    if(!active())return false;
    const auth=await requireSession(),me=auth?.me;
