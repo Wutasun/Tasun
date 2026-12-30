@@ -10,7 +10,8 @@ const hydrateAndDedupe=new Function(cut('function norm(v) {','\nfunction decodeH
 async function a3Diagnostic(browser,variant,seedState){
  const root=path.resolve(__dirname,'..'),origin='https://tasun-cold-fixture.invalid';
  const file='汐東收發文明細表.html',context=await browser.newContext({serviceWorkers:'block',viewport:{width:1280,height:800}});
- const calibrated=variant!=='a2-sparse';
+ const a712=variant==='a712-stage-deleted';
+ const calibrated=variant!=='a2-sparse'&&!a712;
  const input=calibrated?structuredClone(seedState.rows):Array.from({length:8},(_,i)=>({
   uid:'cold-fixture-'+i,pk:'cold-fixture-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'COLD-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted:false,
   '處理期限(日)\n(監造)':'14','來/發文\n日期':'2026-11-01','到期日期 (監造)':'2026-11-15','距今日天數 (監造)':'1天',
@@ -20,6 +21,7 @@ async function a3Diagnostic(browser,variant,seedState){
   const extra={階段UID:'cold-stage-extra',階段類型:'監造回覆',階段序號:2,文號:'COLD-QA-REPLY',主旨:'synthetic reply',rev:1000,updatedAt:1000,deleted:false};
   input[0].文件處理歷程.push(extra);
  }
+ if(a712){input[0].文件處理歷程[0].deleted='false';input[0].文件處理歷程[1].deleted=true;}
  // A-2 proves existence, not value or type. All variants retain both
  // root blank note and nested rev; only synthetic types/values vary.
  if(calibrated&&variant==='a2-rev-string')input[4].文件處理歷程[0].rev=String(input[4].文件處理歷程[0].rev);
@@ -106,7 +108,7 @@ async function a3Diagnostic(browser,variant,seedState){
   .replace(rawPoint,'fixtureColdProfile(first.rows,first.snapshots?.[0]?.rawRows,"worker-pure-read");'+rawPoint)
   .replace(candidatePoint,candidateTrace)
   .replace(diagnostic,diagnostic+'\n'+captureStage)
-  .replace(previewPoint,previewPoint+'\nfixtureColdProfile(preview,first.snapshots?.[0]?.rawRows,"initial-preview",localPreview,!testGenerated&&!pending&&localRaw.length===0&&localPreview.length===0);'+(variant==='a2-sparse'?'\nwindow.__FIXTURE_COLD_SYNTHETIC_SEED__=structuredClone(preview);':''));
+  .replace(previewPoint,previewPoint+'\nfixtureColdProfile(preview,first.snapshots?.[0]?.rawRows,"initial-preview",localPreview,!testGenerated&&!pending&&localRaw.length===0&&localPreview.length===0);'+(variant==='a2-sparse'||a712?'\nwindow.__FIXTURE_COLD_SYNTHETIC_SEED__=structuredClone(preview);':''));
 
  const pendingAnchor='let r715OptionSyncPromise=null;';
  assert.equal(html.split(pendingAnchor).length,2);
@@ -179,6 +181,14 @@ async function a3Diagnostic(browser,variant,seedState){
    const seed=await page.evaluate(()=>window.__FIXTURE_COLD_SYNTHETIC_SEED__||null);
    if(Array.isArray(seed)&&seed.length===8&&seed.every(r=>typeof r.uid==='string'&&r.uid.startsWith('cold-fixture-')))seedState.rows=seed;
   }
+  if(a712){
+   const flags=await page.evaluate(()=>{const row=window.__FIXTURE_COLD_SYNTHETIC_SEED__?.find(r=>r.uid==='cold-fixture-0');const list=row?.文件處理歷程||[];return {active:list.find(s=>s.階段UID==='cold-stage-0')?.deleted,tombstone:list.find(s=>s.階段UID==='cold-stage-extra')?.deleted};});
+   assert.deepEqual(flags,{active:false,tombstone:true},'controller projection must retain active stage and true tombstone');
+   assert.equal(input[0].文件處理歷程[0].deleted,'false','synthetic raw marker unchanged');
+   assert.equal(workerRows.find(r=>r.uid==='cold-fixture-0').文件處理歷程[0].deleted,'false','mock cloud raw marker unchanged');
+   await page.waitForFunction(()=>window.__FIXTURE_A74_OPTION_PENDING__?.()===false,null,{timeout:12000});
+   console.log('A712_CONTROLLER stage flags preserved; no raw write; option sync settled');
+  }
   const matchesStaging=result.rejects.includes('candidate-mismatch')&&result.profiles.some(x=>x.kind==='authority-candidate'&&x.content===4&&x.projection===4&&x.delta===0&&x.merge===0)&&merges===0;
   console.log('A5_DIAGNOSTIC '+JSON.stringify({variant,inputShape:expectedShape,...result,reads,gateReleased,gateTimedOut,decisionTimedOut,matchesStaging,blockedDetailMerges:merges,blockedOptionMerges:optionMerges,blockedOtherMerges:otherMerges,pageErrors:errors.length,realNetworkRequests:0}));
   assert.equal(result.emptyStart,true,'fixture start must be empty');
@@ -236,14 +246,15 @@ async function a3Diagnostic(browser,variant,seedState){
   assert.equal(optionMerges,0,'final option merge count including delayed traffic');
   assert.equal(otherMerges,0,'final other merge count');
  }
- assert.equal(retryVerified,true,'retry plus option settlement required');
+ if(!a712)assert.equal(retryVerified,true,'retry plus option settlement required');
 }
 
 (async()=>{
  const browser=await chromium.launch({headless:true});
  try{
   const seedState={rows:null},failures=[];
-  for(const variant of ['a2-sparse']){
+  const variants=process.argv.includes('--a712')?['a712-stage-deleted']:['a2-sparse'];
+  for(const variant of variants){
    try{await a3Diagnostic(browser,variant,seedState);}catch(e){failures.push(variant);console.error('A5_FAILURE '+variant+': '+e.message);}
   }
   // Preserve zero-write safety assertions, even for the known sparse failure.
