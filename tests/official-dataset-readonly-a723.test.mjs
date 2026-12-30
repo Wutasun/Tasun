@@ -89,3 +89,21 @@ test('logical dedupe loss is not called complete',async()=>{const f=fixture();co
 test('option schema corruption and invalid stage deleted marker fail',async()=>{const f=fixture();const a=JSON.parse(f.rows[0].data);a.文件處理歷程[0].deleted='unknown';f.rows[0].data=JSON.stringify(a);const b=JSON.parse(f.rows[2].data);b.schema='unknown';f.rows[2].data=JSON.stringify(b);const v=await run(f);assert.equal(v.status,409);assert.equal(v.body.anomalies.invalidOption,1);assert.equal(v.body.anomalies.invalidStage,1);});
 test('limit exceeds 5000 per resource cannot be called complete',async()=>{const f=fixture();f.rows=Array.from({length:5001},(_,i)=>row(DOC,'fictional-'+i,{項次:String(i+1),文件處理歷程:[]}));const v=await run(f);assert.equal(v.status,503);assert.equal(f.snapshots,1);});
 test('empty snapshot is explicitly distinguished from historical completeness',async()=>{const f=fixture();f.rows=[];const v=await run(f);assert.equal(v.status,200);assert.equal(v.body.emptyDocuments,true);assert.equal(v.body.scope,'STAGING_CLOUD_SNAPSHOT_ONLY');});
+
+
+ // A-7-35: only empty byte streams may pass the ingress check.
+ for(const length of [undefined,'0'])test('A735 empty stream '+String(length),async()=>{
+  const f=fixture(), stream=new ReadableStream({start(c){c.close();}});
+  const req=new Request(HOST+PATH,{method:'POST',duplex:'half',body:stream,headers:{Origin:ORIGIN,Authorization:'Bearer '+token(),...(length===undefined?{}:{'content-length':length})}});
+  const res=await worker.fetch(req,f.env);assert.equal(res.status,200);
+  assert.deepEqual(f.calls,['user','auth','grant','snapshot','snapshot','user','auth','grant']);
+ });
+ for(const [name,make,length] of [
+  ['nonempty',()=>new ReadableStream({start(c){c.enqueue(new Uint8Array([32]));c.close();}}),'0'],
+  ['invalid length',()=>new ReadableStream({start(c){c.close();}}),'1'],
+  ['error',()=>new ReadableStream({start(c){c.error(Error('fictional'));}}),undefined],
+  ['timeout',()=>new ReadableStream({}),undefined]
+ ])test('A735 rejects '+name,async()=>{
+  const f=fixture(),req=new Request(HOST+PATH,{method:'POST',duplex:'half',body:make(),headers:{Origin:ORIGIN,Authorization:'Bearer '+token(),...(length===undefined?{}:{'content-length':length})}});
+  const res=await worker.fetch(req,f.env);assert.equal(res.status,400);assert.deepEqual(f.calls,[]);
+ });
