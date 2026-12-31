@@ -19,3 +19,21 @@ for(const page of pages){
 }
 
 test('A15 production controllers gate merge branches, register passive read selects cloud or holds before persistence',()=>{const d=fs.readFileSync(path.join(__dirname,'..',pages[0]),'utf8'),r=fs.readFileSync(path.join(__dirname,'..',pages[1]),'utf8');assert.match(d,/if\(canWrite\(\)&&!selected&&rA15AllowBusinessMerge\(/);assert.match(r,/if\(a15Allow&&canWrite\(\)&&!selected\)/);assert.match(r,/cloudCoversLocal=!a15Allow\|\|/);assert.ok(r.indexOf('a15-readonly-hold')<r.indexOf('rows=expected.slice();persistRowsToLocal'));});
+
+test('A15 partial cache proof requires same identity, item, protected data and strictly newer cloud version for subject differences',()=>{
+ const src=fs.readFileSync(path.join(__dirname,'..',pages[0]),'utf8');
+ const start=src.indexOf('function rA15ProvePartialCloudCache('),end=src.indexOf('async function authoritySyncCoreR710(',start);
+ assert.ok(start>=0&&end>start);
+ const canonical=v=>JSON.stringify((function sort(x){return Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;})(v));
+ const exact=rows=>{if(!Array.isArray(rows)||new Set(rows.map(r=>r.uid)).size!==rows.length||new Set(rows.map(r=>r.文號)).size!==rows.length)throw Error('ambiguous');return structuredClone(rows);};
+ const f=new Function('rOfficialExactDeltaRows','rOfficialRecoveryStable','rOfficialItemNumber','rOfficialItemText','r865PureWorkerLogicalKey','r774Boolean','rOfficialDuplicateReplayAttachmentSafe','rOfficialSyncComputedProjectionEqual','r792PrepareSyncRows','RESOURCE_KEY',src.slice(start,end)+';return {prove:rA15ProvePartialCloudCache,same:rA15SameRawGeneration};')(exact,canonical,r=>Number(r.項次),r=>String(r.項次),r=>r.文號,Boolean,(a,b)=>canonical(a.附件)===canonical(b.附件),(a,b)=>canonical(a)===canonical(b),x=>x,'official-documents');
+ const row=(uid,n)=>({uid,pk:uid,resourceKey:'official-documents',文號:uid,項次:String(n),主旨:'new',rev:10,updatedAt:10,deleted:false,附件:'fictional-link',文件處理歷程:[{uid:'h',主旨:'retained'}]});
+ const cloud=[row('u1',1),row('u2',2)],old={...cloud[0],主旨:'old',rev:9,updatedAt:9};
+ assert.equal(f.prove([old],cloud),true);
+ assert.equal(f.prove([cloud[0]],cloud),true);
+ for(const altered of [{...old,附件:'other'},{...old,文件處理歷程:[]},{...old,rev:10},{...old,updatedAt:11},{...old,項次:'9'},{...old,uid:'missing'},{...old,deleted:true},{...old,resourceKey:'other'},{...cloud[0],主旨:'conflict'}])assert.equal(f.prove([altered],cloud),false);
+ assert.equal(f.prove([old],[cloud[0],{...cloud[1],項次:'1'}]),false);
+ assert.equal(f.same(cloud,[cloud[1],cloud[0]]),true);
+ assert.equal(f.same(cloud,[cloud[0],{...cloud[1],rev:11}]),false);
+ assert.equal(f.same(cloud,[cloud[0],cloud[0]]),false);
+});

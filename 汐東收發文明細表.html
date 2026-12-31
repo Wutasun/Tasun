@@ -5614,6 +5614,45 @@ async function r1078InitialCloudRead(runId,deadlineAt){
 function rA15AllowBusinessMerge({explicitMutation=false,pendingUnknown=false,unsaved=false}={}){
  return explicitMutation===true&&pendingUnknown===false&&unsaved===false;
 }
+// A15: a partial cache is not a competing cloud generation. Only recognize
+// exact rows or the existing display projection of an older subject-only row.
+// Other business, identity, item, history or attachment differences stay on hold.
+function rA15ProvePartialCloudCache(local,raw){
+ try{
+  const remote=rOfficialExactDeltaRows(raw);
+  if(!Array.isArray(local)||!local.length||!remote.length||remote.length>=5000)return false;
+  const byUid=new Map(remote.map(r=>[r.uid,r])),items=new Set(),seen=new Set();
+  const valid=r=>r&&typeof r.uid==="string"&&r.uid.trim()===r.uid&&r.uid.length>0&&r.resourceKey===RESOURCE_KEY&&(!r.pk||r.pk===r.uid)&&[r.rev,r.updatedAt].every(v=>Number.isSafeInteger(v)&&v>0);
+  for(const r of remote){
+   if(!valid(r)||typeof r.deleted!=="boolean")return false;
+   if(!r.deleted){const item=rOfficialItemNumber(r);if(!Number.isSafeInteger(item)||items.has(item))return false;items.add(item);}
+  }
+  const stable=rOfficialRecoveryStable;
+  for(const row of local){
+   if(!valid(row))return false;
+   const cloud=byUid.get(row.uid);
+   if(!cloud||r865PureWorkerLogicalKey(row)!==r865PureWorkerLogicalKey(cloud)||rOfficialItemText(row)!==rOfficialItemText(cloud)||r774Boolean(row.deleted)!==cloud.deleted)return false;
+   seen.add(row.uid);
+   if(!rOfficialDuplicateReplayAttachmentSafe(row,cloud)||!rOfficialDuplicateReplayAttachmentSafe(cloud,row))return false;
+   const same=row.rev===cloud.rev&&row.updatedAt===cloud.updatedAt;
+   if(!same&&!(row.rev<cloud.rev&&row.updatedAt<cloud.updatedAt))return false;
+   const candidate=JSON.parse(JSON.stringify(cloud));
+   if(!same){if(typeof row["主旨"]!=="string"||typeof cloud["主旨"]!=="string")return false;candidate["主旨"]=row["主旨"];candidate.rev=row.rev;candidate.updatedAt=row.updatedAt;}
+   if(stable(row)===stable(candidate)||rOfficialSyncComputedProjectionEqual([row],[candidate],false))continue;
+   const projected=r792PrepareSyncRows([JSON.parse(JSON.stringify(candidate))],"a15-cache-proof",RESOURCE_KEY,{cloudRemote:true});
+   if(projected.length!==1||projected[0].uid!==row.uid||!rOfficialSyncComputedProjectionEqual([row],projected,false))return false;
+  }
+  return seen.size<remote.length;
+ }catch(_e){return false;}
+}
+function rA15SameRawGeneration(first,second){
+ try{
+  const a=rOfficialExactDeltaRows(first),b=rOfficialExactDeltaRows(second);
+  if(!a.length||a.length!==b.length)return false;
+  const m=new Map(a.map(r=>[r.uid,rOfficialRecoveryStable(r)]));
+  return b.every(r=>m.get(r.uid)===rOfficialRecoveryStable(r));
+ }catch(_e){return false;}
+}
 async function authoritySyncCoreR710(reason,runId){
   const why=String(reason||"open"),deadlineAt=Date.now()+R792_SYNC_DEADLINE_MS,startDigest=r774DatasetDigest(rows),verifiedMemo=r894ReadVerifiedDigest(),carriedReceipt=r1092ReusableVerifiedReceipt(),keepVerified=!!carriedReceipt||(r894BackgroundReason(why)&&!!verifiedMemo&&verifiedMemo.digest===startDigest);r858SetDuplicateCloudAuthoritative(false,"sync-start:"+why);r774LifecycleLastAt=Date.now();r774ClearDeviceCloudEndpointOverrides();r774ClearFalseConfirmedMarkers("sync-start",{dropReceipt:false});if(carriedReceipt)r1092PrepareVerifiedSyncStart(why);else r774SetRoundTripState({verified:keepVerified,pending:true,backgroundRevalidate:keepVerified,reason:why,digest:startDigest,message:keepVerified?"已同步":"同步處理中"});r792SetStatusForRun(runId,keepVerified?"已同步":"同步中",{confirmed:keepVerified});window.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__=[];let rOfficialFreshRemoteCounts=null;
   try{
@@ -5647,6 +5686,20 @@ async function authoritySyncCoreR710(reason,runId){
     if(coldReadOnly&&selected&&!selected.mergePlan.readOnlyFastPath)rOfficialPendingStop();
     if(selected&&canWrite()&&!selected.mergePlan.readOnlyFastPath&&rA15AllowBusinessMerge({explicitMutation:fresh,pendingUnknown:recovering,unsaved})){const confirmationRow=remoteFirst.find(r=>r&&typeof r==="object"&&r835IsR506TestProbeRow(r))||remoteFirst.find(r=>r&&typeof r==="object"&&r774Boolean(r.deleted))||remoteFirst.find(r=>r&&typeof r==="object")||null;if(!confirmationRow)throw Object.assign(new Error("R878_WRITABLE_CONFIRMATION_ROW_MISSING"),{code:"R878_CONFIRMATION_MISSING"});await cloudMerge([confirmationRow],[initialProtocol],{deadlineAt,runId,rawWorkerConfirmation:true});r792AssertRun(runId,deadlineAt);const confirmationReadback=await cloudRead([initialProtocol]);r792AssertRun(runId,deadlineAt);const confirmedRemote=r865PureWorkerRows(confirmationReadback.rows,"r878-writable-confirmation-readback"),confirmationCheck=testGenerated?r877VerifyPureWorkerSnapshot([confirmationRow],confirmedRemote):r793VerifyExpectedSubset(expected,confirmedRemote);if(!confirmationCheck.verified)throw Object.assign(new Error("R878_WRITABLE_CONFIRMATION_ROW_READBACK_MISMATCH"),{code:"R878_CONFIRMATION_MISMATCH",check:confirmationCheck});const confirmedExpected=testGenerated?confirmedRemote:expected;selected={protocolId:initialProtocol,remote:confirmedRemote,expected:confirmedExpected,check:confirmationCheck,readback:confirmationReadback,mergePlan:{rows:[confirmationRow],deltaCount:0,mergeCount:1,confirmationOnly:true,readOnlyFastPath:false,rawWorkerConfirmation:true,secondReadAuthority:testGenerated}};r792RecordSyncDiagnostic("r878-writable-read-raw-merge-second-read-authority",{verified:true,expectedActive:confirmationCheck.expectedActive,remoteActive:r774ActiveCount(confirmedRemote),confirmationRows:1,rawWorkerConfirmation:true,secondReadAuthority:testGenerated});}
     if(recovering&&!selected)rOfficialPendingStop();
+    if(!selected&&!pending&&!unsaved&&!testGenerated&&!rOfficialSyncSubsetJournalHold()){
+      const baseline=JSON.parse(JSON.stringify(first.snapshots?.[0]?.rawRows||[]));
+      const copies=[...localRaw,...rOfficialMirrorRows()];
+      const proven=rA15ProvePartialCloudCache(copies,baseline);
+      r792RecordSyncDiagnostic("a15-partial-cache-proof",{proven,localCopies:copies.length,cloudRows:baseline.length,scalarOnly:true,mergeCount:0});
+      if(proven){
+        const independent=await cloudRead([initialProtocol]);guard();
+        const raw=independent.snapshots?.[0]?.rawRows;
+        if(rOfficialSyncSubsetJournalHold()||!rA15SameRawGeneration(baseline,raw)||!rA15ProvePartialCloudCache([...localRaw,...rOfficialMirrorRows()],raw))rOfficialPendingStop();
+        const check=r877VerifyPureWorkerSnapshot(baseline,independent.rows);
+        if(!check.exact)rOfficialPendingStop();
+        selected={protocolId:initialProtocol,remote:independent.rows,expected:baseline,check,readback:independent,rawReadOnlyAuthority:true,a15PartialCache:true,mergePlan:{rows:[],deltaCount:0,mergeCount:0,confirmationOnly:false,readOnlyFastPath:true}};
+      }
+    }
     if(!selected&&!pending&&!unsaved&&!rOfficialSyncSubsetJournalHold()){
       // A15: permit the existing strict projection proof, never its merge fallback.
       try{selected=await r792AttemptAuthoritativeRoundTrip(expected,[initialProtocol],1,deadlineAt,runId,initialProtocol,remoteFirst,"",first.snapshots?.[0]?.rawRows,localPreview,!testGenerated&&localRaw.length===0&&localPreview.length===0,true);}catch(e){if(rOfficialSyncBaseRejected(e)||e?.code==="R792_SUPERSEDED"||e?.code==="R792_DEADLINE")throw e;r792RecordSyncDiagnostic("a15-readonly-proof-hold",{scalarOnly:true,mergeCount:0});}
@@ -5657,6 +5710,17 @@ async function authoritySyncCoreR710(reason,runId){
     const protocolId=selected.protocolId,remote=r865PureWorkerRows(selected.remote,"r865-cloud-readback-verified"),finalCheck=testGenerated||selected.rawReadOnlyAuthority===true?r877VerifyPureWorkerSnapshot(selected.expected,remote):r793VerifyExpectedSubset(selected.expected,remote);window.__TASUN_OFFICIAL_DOCS_R863_FINAL_READBACK_VERIFY__={verified:finalCheck.verified,missing:finalCheck.missing.slice(0,12),contentMismatch:finalCheck.contentMismatch.slice(0,12),deletedMismatch:finalCheck.deletedMismatch.slice(0,12),metadataOnly:finalCheck.metadataOnly.slice(0,12),extra:finalCheck.extra.slice(0,12),at:Date.now()};if(!finalCheck.verified){const e=new Error("R865_FINAL_RAW_READBACK_MISMATCH");e.code="R865_FINAL_MISMATCH";throw e;}
     guard();
     const formal=r865FormalizeVerifiedWorkerRows(JSON.parse(JSON.stringify(remote)),"r865-verified-readback");
+    if(selected.a15PartialCache){
+      // Check the actual canonical generation before the existing cache commit.
+      const raw=selected.readback.snapshots?.[0]?.rawRows;
+      const byUid=new Map(raw.map(r=>[r.uid,r]));
+      if(formal.length!==raw.length||new Set(formal.map(r=>r.uid)).size!==raw.length||formal.some(row=>{
+        const source=byUid.get(row.uid);
+        return !source||!r835MetadataEquivalent(row,source)||rOfficialItemText(row)!==rOfficialItemText(source)||r774Boolean(row.deleted)!==source.deleted||
+          !rOfficialDuplicateReplayAttachmentSafe(source,row)||!rOfficialDuplicateReplayAttachmentSafe(row,source);
+      }))rOfficialPendingStop();
+      rOfficialAssertNoDeferredReplay();
+    }
     if(window.__TASUN_A5_PREVIEW_ACTIVE__===true)rOfficialA5ClearPreview();
     if(pending){
       const raw=selected.readback.snapshots?.[0]?.rawRows;
