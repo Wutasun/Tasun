@@ -26,11 +26,13 @@ test('A15 partial cache proof requires same identity, item, protected data and s
  assert.ok(start>=0&&end>start);
  const canonical=v=>JSON.stringify((function sort(x){return Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;})(v));
  const exact=rows=>{if(!Array.isArray(rows)||new Set(rows.map(r=>r.uid)).size!==rows.length||new Set(rows.map(r=>r.文號)).size!==rows.length)throw Error('ambiguous');return structuredClone(rows);};
- const f=new Function('rOfficialExactDeltaRows','rOfficialRecoveryStable','rOfficialItemNumber','rOfficialItemText','r865PureWorkerLogicalKey','r774Boolean','rOfficialDuplicateReplayAttachmentSafe','rOfficialSyncComputedProjectionEqual','r792PrepareSyncRows','RESOURCE_KEY',src.slice(start,end)+';return {prove:rA15ProvePartialCloudCache,same:rA15SameRawGeneration};')(exact,canonical,r=>Number(r.項次),r=>String(r.項次),r=>r.文號,Boolean,(a,b)=>canonical(a.附件)===canonical(b.附件),(a,b)=>canonical(a)===canonical(b),x=>x,'official-documents');
+ const f=new Function('rOfficialExactDeltaRows','rOfficialRecoveryStable','rOfficialItemNumber','rOfficialItemText','r865PureWorkerLogicalKey','r774Boolean','rOfficialDuplicateReplayAttachmentSafe','rOfficialSyncComputedProjectionEqual','r792PrepareSyncRows','ensureRow','RESOURCE_KEY',src.slice(start,end)+';return {prove:rA15ProvePartialCloudCache,same:rA15SameRawGeneration};')(exact,canonical,r=>Number(r.項次),r=>String(r.項次),r=>r.文號,Boolean,(a,b)=>canonical(a.附件)===canonical(b.附件),(a,b)=>canonical(a)===canonical(b),x=>x,x=>({...x,viewOnly:'computed'}),'official-documents');
  const row=(uid,n)=>({uid,pk:uid,resourceKey:'official-documents',文號:uid,項次:String(n),主旨:'new',rev:10,updatedAt:10,deleted:false,附件:'fictional-link',文件處理歷程:[{uid:'h',主旨:'retained'}]});
  const cloud=[row('u1',1),row('u2',2)],old={...cloud[0],主旨:'old',rev:9,updatedAt:9};
  assert.equal(f.prove([old],cloud),true);
  assert.equal(f.prove([cloud[0]],cloud),true);
+ assert.equal(f.prove([{...old,viewOnly:'computed'}],cloud),true);
+ assert.equal(f.prove([{...old,viewOnly:'edited'}],cloud),false);
  for(const altered of [{...old,附件:'other'},{...old,文件處理歷程:[]},{...old,rev:10},{...old,updatedAt:11},{...old,項次:'9'},{...old,uid:'missing'},{...old,deleted:true},{...old,resourceKey:'other'},{...cloud[0],主旨:'conflict'}])assert.equal(f.prove([altered],cloud),false);
  assert.equal(f.prove([old],[cloud[0],{...cloud[1],項次:'1'}]),false);
  assert.equal(f.same(cloud,[cloud[1],cloud[0]]),true);

@@ -4,7 +4,7 @@ const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'..'),origin='https://tasun-a15-fixture.invalid';
 const files=['汐東收發文明細表.html','汐東收發文登錄表.html'];
 const primary='tasun_official_documents_rows_v1',marker='tasun_official_documents_local_mutation_r1089_v1';
-const make=(i,deleted=false)=>({uid:'a15-'+i,pk:'a15-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'A15-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted,備註:'',文件處理歷程:[{階段UID:'a15-stage-'+i,階段類型:'起始文件',階段序號:1,文號:'A15-QA-'+i,主旨:'synthetic document',rev:1000,deleted:false}],展延歷程:[]});
+const make=(i,deleted=false)=>({uid:'a15-'+i,pk:'a15-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'A15-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted,備註:'',文件處理歷程:[{階段UID:'a15-stage-'+i,階段類型:'起始文件',階段序號:1,文號:'A15-QA-'+i,主旨:'synthetic document',rev:1000,updatedAt:1000,deleted:false}],展延歷程:[]});
 async function run(browser,file,total,hold){
  const src=fs.readFileSync(path.join(root,file),'utf8'),build=src.match(/"BUILD":"([^"]+)"/)?.[1];assert.ok(build);
  const detail=file===files[0],remote=Array.from({length:total},(_,i)=>make(i,i>=32)),local=structuredClone(remote.slice(0,32));
@@ -62,10 +62,24 @@ async function run(browser,file,total,hold){
   const proof=await page.evaluate(()=>{const w=window,s=w.__TASUN_R774_DATASET_ROUNDTRIP_STATE__||{},d=w.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[];return {terminalReason:String(s.reason||"").slice(0,120),terminalMessage:String(s.message||"").slice(0,120),errorCode:s.error==="OFFICIAL_ATTACHMENT_BASE_REQUIRED"?"attachment-base":s.error==="OFFICIAL_PENDING_UNCONFIRMED"?"pending-unconfirmed":"other-or-none",guard:d.filter(x=>x.stage==="a15-guard-hold").map(x=>x.reason),entry:d.filter(x=>x.stage==="a15-marker-snapshot").map(({markerPresent,actorPresent,fresh})=>({markerPresent,actorPresent,fresh})),prefetchConsumed:!!w.__TASUN_R1078_INITIAL_READ__?.prefetched,stages:d.map(x=>String(x.stage||"")),gate:d.filter(x=>x.stage==="a15-partial-cache-gate").map(({selected,pending,unsaved,testGenerated,journalHold})=>({selected,pending,unsaved,testGenerated,journalHold})),proof:d.filter(x=>x.stage==="a15-partial-cache-proof").map(({proven,rejection,localCopies,cloudRows})=>({proven,rejection,localCopies,cloudRows})),journalKeys:[sessionStorage,localStorage].map(store=>Object.keys(store).filter(k=>k.startsWith("tasun:official-documents:attachment-journal:v1:")).length)};});
   console.log('A15_PROOF_DIAGNOSTIC '+JSON.stringify({total,...proof}));
  }
- assert.ok(reads>0,'must execute intercepted cloud read');assert.equal(merges,0,'passive page must not attempt business merge');
+ assert.ok(reads>0,'must execute intercepted cloud read');assert.equal(merges,0,'passive page must not attempt business merge');assert.equal(errors,0,'fixture must not hide browser errors');
  if(hold){assert.equal(state.markerPreserved,true,'unknown mutation marker must remain');assert.equal(state.verified,false,'unknown result must not become verified');}else{
  assert.equal(state.cacheRows,total,'passive stale cache must adopt complete synthetic cloud generation');
  assert.equal(state.verified,true,'passive cloud generation must be independently verified');
+ if(detail){
+  assert.ok(reads>=2,'detail must confirm against independent raw read');
+  const stored=await page.evaluate(primary=>JSON.parse(sessionStorage.getItem(primary)||'[]'),primary);
+  const index=new Map(stored.map(r=>[r.uid,r]));
+  assert.equal(index.size,total,'no duplicate identities');
+  for(const raw of remote){
+   const actual=index.get(raw.uid);assert.ok(actual,'cloud UID retained');
+   for(const field of ['pk','項次','rev','updatedAt','deleted'])assert.equal(String(actual[field]),String(raw[field]),'retained '+field);
+   assert.equal(String(actual.主旨).replace(/\s/g,''),String(raw.主旨).replace(/\s/g,''),'cloud subject retained');
+   const expected=raw.文件處理歷程[0],stage=actual.文件處理歷程.find(r=>r.階段UID===expected.階段UID);
+   assert.ok(stage,'original stage UID retained');
+   for(const field of ['rev','updatedAt','deleted','文號'])assert.equal(String(stage[field]),String(expected[field]),'retained stage '+field);
+  }
+ }
  }
  }finally{await context.close();}
 }
