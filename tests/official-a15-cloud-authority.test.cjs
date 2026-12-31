@@ -17,3 +17,5 @@ for(const page of pages){
   assert.equal(gate({explicitMutation:true,unsaved:true}),false);
  });
 }
+
+test('A15 production controllers gate merge branches, register passive read selects cloud or holds before persistence',()=>{const d=fs.readFileSync(path.join(__dirname,'..',pages[0]),'utf8'),r=fs.readFileSync(path.join(__dirname,'..',pages[1]),'utf8');assert.match(d,/if\(canWrite\(\)&&!selected&&rA15AllowBusinessMerge\(/);assert.match(r,/if\(a15Allow&&canWrite\(\)&&!selected\)/);assert.match(r,/cloudCoversLocal=!a15Allow\|\|/);assert.ok(r.indexOf('a15-readonly-hold')<r.indexOf('rows=expected.slice();persistRowsToLocal'));});
