@@ -22,7 +22,7 @@ test('A15 production controllers gate merge branches, register passive read sele
 
 test('A15 partial cache proof requires same identity, item, protected data and strictly newer cloud version for subject differences',()=>{
  const src=fs.readFileSync(path.join(__dirname,'..',pages[0]),'utf8');
- const start=src.indexOf('function rA15ProvePartialCloudCache('),end=src.indexOf('async function authoritySyncCoreR710(',start);
+ const start=src.indexOf('function rA15ProvePartialCloudCache('),end=src.indexOf('function rA15RawLocalStamp(',start);
  assert.ok(start>=0&&end>start);
  const canonical=v=>JSON.stringify((function sort(x){return Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;})(v));
  const exact=rows=>{if(!Array.isArray(rows)||new Set(rows.map(r=>r.uid)).size!==rows.length||new Set(rows.map(r=>r.文號)).size!==rows.length)throw Error('ambiguous');return structuredClone(rows);};
@@ -36,4 +36,19 @@ test('A15 partial cache proof requires same identity, item, protected data and s
  assert.equal(f.same(cloud,[cloud[1],cloud[0]]),true);
  assert.equal(f.same(cloud,[cloud[0],{...cloud[1],rev:11}]),false);
  assert.equal(f.same(cloud,[cloud[0],cloud[0]]),false);
+});
+
+test('A15 raw local guard is stable and detects changes in every unnormalized mirror and memory',()=>{
+ const src=fs.readFileSync(path.join(__dirname,'..',pages[0]),'utf8');
+ const start=src.indexOf('function rA15RawLocalStamp('),end=src.indexOf('async function authoritySyncCoreR710(',start);
+ assert.ok(start>=0&&end>start);
+ const stamp=new Function('rOfficialRecoveryStable',src.slice(start,end)+';return rA15RawLocalStamp;')(JSON.stringify);
+ const m=[{uid:'u1',rev:1,文件處理歷程:[{主旨:'raw'}]}],a=new Map([['p','[{"uid":"u1"}]']]),b=new Map(),stores=[a,b].map(store=>({getItem:key=>store.get(key)??null})),keys=['p','mirror'];
+ const before=JSON.stringify(m),first=stamp(m,stores,keys);
+ assert.equal(stamp(m,stores,keys),first);assert.equal(JSON.stringify(m),before);
+ b.set('mirror','[]');assert.notEqual(stamp(m,stores,keys),first);b.delete('mirror');
+ a.set('p','[{"uid":"u2"}]');assert.notEqual(stamp(m,stores,keys),first);a.set('p','[{"uid":"u1"}]');
+ m[0].文件處理歷程[0].主旨='changed';assert.notEqual(stamp(m,stores,keys),first);
+ assert.match(src,/const localStamp=\(\)=>rA15RawLocalStamp\(rows,\[localStorage,sessionStorage\],LOCAL_MIRROR_KEYS\)/);
+ assert.match(src,/r835CollapseKnownLocalRows\(JSON\.parse\(JSON\.stringify\(localRaw\)\)/);
 });
