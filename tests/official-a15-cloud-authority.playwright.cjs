@@ -20,6 +20,7 @@ async function run(browser,file,total,hold){
   sessionStorage.setItem('tasunIndexLoginVerifiedUser_v1',user);
   sessionStorage.setItem('tasunIndexSessionAuthed_v2','1');
   sessionStorage.setItem('tasun_direct_open_verified_r710::'+file,JSON.stringify({ok:true,user,at}));
+  sessionStorage.setItem('tasun_child_jump_lock_v1',JSON.stringify({ok:true,user,role:'write',at,expiresAt:at+120000,target:file,fromPage:'汐東文件管理表.html'}));
   sessionStorage.setItem(primary,JSON.stringify(local));
   if(hold){const value=JSON.stringify({at,resourceKey:'official-documents',pageKey:file.includes('明細')?'xidong-official-doc-detail':'xidong-official-doc-register',uid:local[0].uid,docNo:local[0].文號,scope:'row',reason:'fixture-unknown',mutationRevision:900,rows:32});sessionStorage.setItem(marker,value);localStorage.setItem(marker,value);window.__A15_MARKER_BEFORE__=value;}
  },{file,local,hold,primary,marker});
@@ -44,6 +45,7 @@ async function run(browser,file,total,hold){
  });
  const page=await context.newPage();page.on('pageerror',()=>errors++);page.on('dialog',d=>d.dismiss());
  await page.goto(origin+'/'+encodeURIComponent(file)+'?v='+encodeURIComponent(build)+'&_from=xidong-doc-manager',{waitUntil:'domcontentloaded'});
+ assert.equal(decodeURIComponent(new URL(page.url()).pathname.slice(1)),file,'fixture must remain on requested page');
  try{
  await page.waitForFunction(detail=>{const s=detail?window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return !!s&&s.pending===false&&(s.verified===true||/同步未完成|待管理者同步/.test(String(s.message||'')));},detail,{timeout:60000});
  }catch(e){
