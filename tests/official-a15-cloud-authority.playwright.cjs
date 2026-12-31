@@ -44,7 +44,16 @@ async function run(browser,file,total,hold){
  });
  const page=await context.newPage();page.on('pageerror',()=>errors++);page.on('dialog',d=>d.dismiss());
  await page.goto(origin+'/'+encodeURIComponent(file)+'?v='+encodeURIComponent(build)+'&_from=xidong-doc-manager',{waitUntil:'domcontentloaded'});
+ try{
  await page.waitForFunction(detail=>{const s=detail?window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return !!s&&s.pending===false&&(s.verified===true||/同步未完成|待管理者同步/.test(String(s.message||'')));},detail,{timeout:60000});
+ }catch(e){
+ const diagnostics=await page.evaluate(detail=>{
+ const w=window,s=detail?w.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:w.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__,init=w.__TASUN_REGISTER_R781_INIT_STATE__,fatal=w.__TASUN_REGISTER_R785_STARTUP_FATAL__;
+ return {authBlocked:!!w.__TASUN_AUTH_BLOCKED__,authPending:document.documentElement.classList.contains('tasun-auth-pending'),initStarted:init?.started===true,initStarting:init?.starting===true,firstPaint:!!w.__TASUN_REGISTER_R781_FORM_FIRST_PAINT__,artifactPending:!!w.__TASUN_REGISTER_R782_ARTIFACT_GATE_PENDING__,fatalType:fatal?.type||null,missingCoreCount:w.__TASUN_REGISTER_R785_MISSING_CORE__?.length||0,missingDomCount:w.__TASUN_REGISTER_R781_MISSING_DOM__?.length||0,cloudTerminal:w.__TASUN_REGISTER_R781_CLOUD_TERMINAL__||null,statePresent:!!s,verified:s?.verified??null,pending:s?.pending??null,errorCode:s?.errorCode||null,status:String(document.getElementById('uiSync')?.textContent||'').slice(0,80),stages:(detail?w.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__:w.__TASUN_REGISTER_R852_SYNC_DIAGNOSTICS__||[])?.map(x=>x.stage).slice(-20)||[]};
+ },detail).catch(()=>({evaluationFailed:true}));
+ console.log('A15_TIMEOUT_DIAGNOSTIC '+JSON.stringify({page:detail?'detail':'register',total,hold,reads,merges,errors,...diagnostics}));
+ throw e;
+ }
  const state=await page.evaluate(({detail,marker,primary})=>{const s=detail?window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return {verified:s.verified===true,pending:s.pending,markerPreserved:!!window.__A15_MARKER_BEFORE__&&sessionStorage.getItem(marker)===window.__A15_MARKER_BEFORE__&&localStorage.getItem(marker)===window.__A15_MARKER_BEFORE__,cacheRows:JSON.parse(sessionStorage.getItem(primary)||'[]').length};},{detail,marker,primary});
  console.log('A15_BROWSER '+JSON.stringify({page:detail?'detail':'register',local:32,total,hold,reads,merges,errors,...state,realNetworkRequests:0}));
  assert.ok(reads>0,'must execute intercepted cloud read');assert.equal(merges,0,'passive page must not attempt business merge');
