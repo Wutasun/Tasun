@@ -84,6 +84,29 @@ function hiddenToken(input=process.stdin,output=process.stderr,timeoutMs=60000){
   try{output.write('D1 Read token (hidden): ');input.setRawMode(true);input.on('data',onData);input.once('end',cancel);input.once('error',cancel);input.resume();}catch(_){finish(false);}
  });
 }
+// Windows native prompt: the secret is entered into Read-Host -AsSecureString.
+// Only the child stdout pipe carries the converted token. No argv/env/file
+// secret transfer, no shell, and no retry or fallback on cancellation.
+function windowsHiddenToken(spawnImpl=require('node:child_process').spawn,timeoutMs=60000){
+ return new Promise((resolve,reject)=>{
+  let child,done=false,buf=Buffer.alloc(0),timer;
+  const finish=(ok)=>{
+   if(done)return;done=true;clearTimeout(timer);
+   let value='';
+   if(ok){value=buf.toString('ascii').trim();ok=/^[A-Za-z0-9_-]{1,512}$/.test(value);}
+   buf.fill(0);buf=Buffer.alloc(0);
+   if(ok)resolve(value);else reject(Error('INPUT_STOP'));
+  };
+  const script="$ErrorActionPreference='Stop'; $s=$null; $p=[IntPtr]::Zero; try { $s=Read-Host 'D1 Read token (hidden)' -AsSecureString; $p=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); [Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($p)) } finally { if($p -ne [IntPtr]::Zero){[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p)}; if($null -ne $s){$s.Dispose()} }";
+  try{
+   const exe=require('node:path').join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+   child=spawnImpl(exe,['-NoLogo','-NoProfile','-Command',script],{shell:false,stdio:['inherit','pipe','inherit'],windowsHide:false});
+   timer=setTimeout(()=>{try{child.kill();}catch(_){}finish(false);},timeoutMs);
+   child.stdout.on('data',chunk=>{if(done)return;const next=Buffer.concat([buf,chunk]);buf.fill(0);buf=next;if(buf.length>1024){try{child.kill();}catch(_){}finish(false);}});
+   child.once('error',()=>finish(false));child.once('close',c=>finish(c===0));
+  }catch(_){finish(false);}
+ });
+}
 async function main(){
  // No default run, no shell/environment credential support. Read only an
  // operator-provided private local JSON array; do not create a snapshot here.
@@ -93,12 +116,12 @@ async function main(){
   if(process.argv.length!==5||flag!=='--owner-approved-once'||!/^[a-f0-9]{32}$/i.test(account||'')||!file||!process.stdin.isTTY)stop();
   const fs=require('node:fs');const stat=fs.statSync(file);if(!stat.isFile()||stat.size>MAX_BYTES)stop();
   local=validateBundle(JSON.parse(fs.readFileSync(file,'utf8')));if(!validateLocal(local))stop();
-  token=await hiddenToken();
+  token=await (process.platform==='win32'?windowsHiddenToken():hiddenToken());
   const result=await runOnce({account,token,local});
   token='';local=null;console.log(JSON.stringify(result));
   if(result.status!=='OBSERVATION_ONLY')process.exitCode=1;
  }catch(_){console.log(JSON.stringify({status:'PRECHECK_STOP',authorizesSync:false}));process.exitCode=1;}
  finally{token='';local=null;}
 }
-module.exports={runOnce,adaptRows,hiddenToken};
+module.exports={runOnce,adaptRows,hiddenToken,windowsHiddenToken};
 if(require.main===module)main();
