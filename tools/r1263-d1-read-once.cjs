@@ -2,6 +2,7 @@
 // A5: local operator only. No automatic execution on import, no secrets on disk.
 // A separate explicit owner approval is required before any real request.
 const {compareOffline}=require('./r1263-offline-diff.cjs');
+const {validateBundle}=require('./r1263-local-capture.cjs');
 const DB='ecb1ff1d-eb3d-4fe8-ba2c-8b7cc884bd84',RESOURCE='official-documents';
 const SQL='SELECT resourceKey, uid, data, updatedAt, rev, deleted FROM tasun_rows WHERE resourceKey = ? ORDER BY uid LIMIT 5001';
 const MAX_BYTES=16*1024*1024;
@@ -60,7 +61,7 @@ async function runOnce({account,token,local,fetchImpl=globalThis.fetch}={}){
  finally{header='';}
 }
 // Interactive secret input requires a real terminal. No argv/env secret fallback.
-function hiddenToken(input=process.stdin,output=process.stderr){
+function hiddenToken(input=process.stdin,output=process.stderr,timeoutMs=60000){
  return new Promise((resolve,reject)=>{
   if(!input.isTTY||typeof input.setRawMode!=='function'){reject(Error('TTY_REQUIRED'));return;}
   let chars=[],done=false,previous=input.isRaw;
@@ -79,7 +80,7 @@ function hiddenToken(input=process.stdin,output=process.stderr){
     if(!/^[A-Za-z0-9_-]$/.test(c)||chars.length>=512){finish(false);return;}chars.push(c);
    }
   };
-  const timer=setTimeout(cancel,60000);
+  const timer=setTimeout(cancel,timeoutMs);
   try{output.write('D1 Read token (hidden): ');input.setRawMode(true);input.on('data',onData);input.once('end',cancel);input.once('error',cancel);input.resume();}catch(_){finish(false);}
  });
 }
@@ -91,7 +92,7 @@ async function main(){
   const [flag,account,file]=process.argv.slice(2);
   if(process.argv.length!==5||flag!=='--owner-approved-once'||!/^[a-f0-9]{32}$/i.test(account||'')||!file||!process.stdin.isTTY)stop();
   const fs=require('node:fs');const stat=fs.statSync(file);if(!stat.isFile()||stat.size>MAX_BYTES)stop();
-  local=JSON.parse(fs.readFileSync(file,'utf8'));if(!validateLocal(local))stop();
+  local=validateBundle(JSON.parse(fs.readFileSync(file,'utf8')));if(!validateLocal(local))stop();
   token=await hiddenToken();
   const result=await runOnce({account,token,local});
   token='';local=null;console.log(JSON.stringify(result));
