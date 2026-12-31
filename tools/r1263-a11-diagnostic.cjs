@@ -1,10 +1,11 @@
 'use strict';
-// A11 preparation: fixtures only; no native network transport or credential prompt.
+// A12: live CLI requires separate explicit owner approval; never run in CI.
 // A9 evidence must already exist and is never modified. A11 consumes a distinct
 // marker in the same local capture directory, before any credential callback.
 const fs=require('node:fs'),path=require('node:path');
 const {prepare}=require('./r1263-a7-gate.cjs');
-const {runOnce}=require('./r1263-d1-read-once.cjs');
+const {runOnce,windowsHiddenToken,hiddenToken}=require('./r1263-d1-read-once.cjs');
+const https=require('node:https'),{Readable}=require('node:stream');
 const DB='ecb1ff1d-eb3d-4fe8-ba2c-8b7cc884bd84';
 const SQL='SELECT resourceKey, uid, data, updatedAt, rev, deleted FROM tasun_rows WHERE resourceKey = ? ORDER BY uid LIMIT 5001';
 const stop=()=>{throw Error('A11_STOP');};
@@ -35,14 +36,16 @@ function preflight(directory,account,baseline){
  const {rows}=load(directory,account,baseline);
  return {status:'A11_LOCAL_PREFLIGHT_PASS',rows:rows.length,priorMarkerPreserved:true,markerConsumed:false,networkEnabled:false,authorizesSync:false};
 }
-async function executeFixture({directory,account,baseline,approval,tokenProvider,transport}={}){
+async function executeInternal({directory,account,baseline,approval,tokenProvider,transport}={},live=false){
  let token='',consumed=false,calls=0;
  try{
-  if(approval!=='A11_FIXTURE_ONLY'||typeof tokenProvider!=='function'||typeof transport!=='function'||transport===globalThis.fetch||account!=='a'.repeat(32))stop();
+  if(typeof tokenProvider!=='function'||typeof transport!=='function'||transport===globalThis.fetch)stop();
+  if(live){if(approval!=='OWNER_APPROVED_A12_SINGLE_READ'||account==='a'.repeat(32)||transport!==nativeOnce)stop();}
+  else if(approval!=='A11_FIXTURE_ONLY'||account!=='a'.repeat(32))stop();
   const {rows,marker}=load(directory,account,baseline);
   consume(marker);consumed=true;
   token=await tokenProvider();
-  if(token!=='fictional-token')stop();
+  if(live?token==='fictional-token':token!=='fictional-token')stop();
   const result=await runOnce({account,token,local:rows,fetchImpl:(url,opt)=>{
    if(calls!==0||url!=='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+DB+'/query'||opt.method!=='POST'||opt.redirect!=='error'||opt.body!==JSON.stringify({sql:SQL,params:['official-documents']}))stop();
    calls++;
@@ -73,5 +76,26 @@ function formatObservation(c,consumed,calls){
    return {status:scopeMismatch.length?'A11_SCOPE_STOP':'PARTIAL_OBSERVATION_ONLY',markerConsumed:consumed,requests:calls,rowsWritten:0,fullCandidateCompared:false,authorizesSync:false,scopeMismatch,comparison};
   }
 }
-module.exports={preflight,executeFixture};
-if(require.main===module){console.log(JSON.stringify({status:'A11_LIVE_DISABLED',authorizesSync:false}));process.exitCode=1;}
+// Native HTTPS sends exactly one request; HTTP redirects are rejected, never followed.
+function nativeOnce(url,opt,requestImpl=https.request){
+ return new Promise((resolve,reject)=>{
+  const req=requestImpl(url,{method:'POST',headers:opt.headers,agent:false,signal:opt.signal,rejectUnauthorized:true},res=>{
+   if(res.statusCode!==200){res.destroy();reject(Error('HTTP_STOP'));return;}
+   resolve({ok:true,body:Readable.toWeb(res)});
+  });
+  req.once('error',reject);req.end(opt.body);
+ });
+}
+function executeFixture(opts){return executeInternal(opts,false);}
+async function main(){
+ const [flag,directory,account,baseline]=process.argv.slice(2);
+ try{
+  if(process.argv.length!==6)stop();
+  if(flag==='--preflight-only'){console.log(JSON.stringify(preflight(directory,account,baseline)));return;}
+  if(flag!=='--owner-approved-a12-single-read'||!process.stdin.isTTY)stop();
+  const result=await executeInternal({directory,account,baseline,approval:'OWNER_APPROVED_A12_SINGLE_READ',tokenProvider:()=>process.platform==='win32'?windowsHiddenToken():hiddenToken(),transport:nativeOnce},true);
+  console.log(JSON.stringify(result));if(result.status!=='PARTIAL_OBSERVATION_ONLY')process.exitCode=1;
+ }catch(_){console.log(JSON.stringify({status:'A11_LIVE_DISABLED',authorizesSync:false}));process.exitCode=1;}
+}
+module.exports={preflight,executeFixture,nativeOnce};
+if(require.main===module)main();
