@@ -11,11 +11,11 @@ on:
         default: false
         type: boolean
       expected_sha:
-        description: "PR #243: exact approved candidate commit SHA"
+        description: "PR #243 / #249: exact approved candidate commit SHA"
         required: false
         type: string
       confirm_isolation:
-        description: "PR #243: independently verified isolation and matching Staging Worker deployment"
+        description: "PR #243 / #249: independently verified live Worker/D1 isolation, idle QA and rollback baseline"
         required: false
         default: false
         type: boolean
@@ -28,8 +28,74 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check-preview-isolation:
+    if: ${{ github.ref == 'refs/heads/test/r1263-attachment-delta-scope' && github.event_name == 'workflow_dispatch' && github.sha == inputs.expected_sha && inputs.confirm_staging && inputs.confirm_isolation }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 3
+    steps:
+      - name: Check Staging alias, release hold and attachment Origin isolation
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" = "$GITHUB_SHA" ]]
+          python3 - <<'PY'
+          import hashlib, json, re, subprocess
+          origin = 'https://tasun-auth-roster-preview.tasun-g3-pr104-preview.pages.dev'
+          worker = 'https://tasun-worker-staging.wutasun.workers.dev/api/tasun/'
+
+          def fail(message):
+              print('::error::' + message, flush=True)
+              raise SystemExit(1)
+
+          # Same public client as the Pages readiness check. Do not follow
+          # redirects, send credentials, or log response bodies or cookies.
+          def probe(label, url, expected, *options):
+              result = subprocess.run(['curl', '--disable', '--silent', '--proto', '=https',
+                  '--max-time', '15', '--write-out', '%{stderr}%{response_code}\n%{header_json}',
+                  *options, url], capture_output=True)
+              if result.returncode:
+                  fail(f'{label}: curl exit {result.returncode}')
+              status, _, raw = result.stderr.partition(b'\n')
+              headers = json.loads(raw)
+              if status != str(expected).encode():
+                  ray = headers.get('cf-ray', [''])[0]
+                  suffix = f' (CF-Ray {ray})' if re.fullmatch(r'[a-fA-F0-9]+-[A-Z]{3}', ray) else ''
+                  fail(f'{label}: HTTP {int(status)} expected {expected}{suffix}')
+              return result.stdout, headers
+
+          probe('Staging Pages homepage', origin + '/', 200, '--output', '/dev/null')
+          manifest, _ = probe('Staging #95 rollback manifest', origin + '/tasun-version.json', 200)
+          if hashlib.sha256(manifest).hexdigest() != 'e526e54da09768e35a0adcb0788d3f266e28c7415526dfb7d279eabc50aceab0':
+              fail('Current alias does not match the approved #95 rollback manifest')
+          body, _ = probe('Staging Worker health', worker + 'health', 200)
+          try:
+              health = json.loads(body)
+          except ValueError:
+              fail('Staging Worker health: invalid JSON')
+          if (not isinstance(health, dict) or health.get('ok') is not True or
+              health.get('service') != 'tasun-worker' or health.get('autoVersionRelease') is not False or
+              health.get('workerRevision') != 'auth-roster-session-identity-cors-releaseguard-20261204-r6'):
+              fail('Staging release hold or Worker revision unconfirmed')
+          # The pinned Worker advertises this header only for an enabled
+          # attachment policy and exact Origin. Never send an upload or a session.
+          for resource in ('official-documents', 'material', 'inspection'):
+              _, headers = probe(resource + ' attachment preflight', worker + resource + '/attachment/upload', 204,
+                  '--request', 'OPTIONS', '--header', 'Origin: ' + origin,
+                  '--header', 'Access-Control-Request-Method: POST',
+                  '--header', 'Access-Control-Request-Headers: content-type,x-tasun-attachment-meta')
+              allowed = {x.strip().lower() for line in headers.get('access-control-allow-headers', []) for x in line.split(',')}
+              if (headers.get('access-control-allow-origin') != [origin] or
+                  'content-type' not in allowed or allowed.intersection({'*','x-tasun-attachment-meta'})):
+                  fail('Attachment isolation unconfirmed: ' + resource)
+          print('Staging alias reachable; release disabled; no attachment grants for this Origin.')
+          PY
+
   deploy-staging-preview:
-    if: ${{ (github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || (github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' && github.event_name == 'workflow_dispatch' && inputs.confirm_staging && inputs.confirm_isolation) }}
+    needs: check-preview-isolation
+    if: ${{ !cancelled() && ((github.ref != 'refs/heads/test/r1263-attachment-delta-scope' && ((github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || (github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' && github.event_name == 'workflow_dispatch' && inputs.confirm_staging && inputs.confirm_isolation))) || (github.ref == 'refs/heads/test/r1263-attachment-delta-scope' && github.event_name == 'workflow_dispatch' && github.sha == inputs.expected_sha && inputs.confirm_staging && inputs.confirm_isolation && needs.check-preview-isolation.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -42,14 +108,37 @@ jobs:
     steps:
       - name: Check out the isolated staging branch
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify A18-1 exact candidate and approved source scope
+        if: ${{ github.ref == 'refs/heads/test/r1263-attachment-delta-scope' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          CONFIRM_STAGING: ${{ inputs.confirm_staging }}
+          CONFIRM_ISOLATION: ${{ inputs.confirm_isolation }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = 'refs/heads/test/r1263-attachment-delta-scope'
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$CONFIRM_STAGING" = true
+          test "$CONFIRM_ISOLATION" = true
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" = "$GITHUB_SHA" ]]
+          # A18-1 source gate: exact business files from the approved A17 candidate.
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          BASE='de98f0b825b84f142627a099e7d0efcac209f64a'
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- . ':(exclude).github/workflows/deploy-tasun-pages-staging.yml' ':(exclude)tests/a18-1-staging-pages-gate.test.cjs'
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Generate and verify a disposable release for PR 243
-        if: ${{ github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' }}
+      - name: Generate and verify a disposable release for PR 243 or 249
+        if: ${{ github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' || github.ref == 'refs/heads/test/r1263-attachment-delta-scope' }}
         run: |
           TASUN_CHANGED_FILES=publish-version_tasun_project_autoscan.mjs node publish-version_tasun_project_autoscan.mjs
           node publish-version_tasun_project_autoscan.mjs --verify-only
@@ -65,7 +154,7 @@ jobs:
           set -euo pipefail
           case "$GITHUB_REF" in
             refs/heads/fix/staging-auth-release-gate-20261203) ;;
-            refs/heads/fix/detail-sync-transport-projection-r1261)
+            refs/heads/fix/detail-sync-transport-projection-r1261|refs/heads/test/r1263-attachment-delta-scope)
               test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
               [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" = "$GITHUB_SHA" ]]
               grep -Fxq 'TASUN_OFFICIAL_ITEM_NUMBERS = "1"' tasun-api/wrangler.staging.toml ;;
@@ -73,6 +162,12 @@ jobs:
           esac
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
+          if [ "$GITHUB_REF" = 'refs/heads/test/r1263-attachment-delta-scope' ]; then
+            grep -Fxq 'name = "tasun-worker"' tasun-api/wrangler.toml
+            grep -Fxq 'database_id = "ecb1ff1d-eb3d-4fe8-ba2c-8b7cc884bd84"' tasun-api/wrangler.toml
+            ! grep -Fq 'ca30bb1d-314a-44e3-b889-08b30a0eba27' tasun-api/wrangler.toml
+            ! grep -Fq 'ecb1ff1d-eb3d-4fe8-ba2c-8b7cc884bd84' tasun-api/wrangler.staging.toml
+          fi
           grep -Fxq 'name = "tasun-worker-staging"' tasun-api/wrangler.staging.toml
           grep -Fxq 'database_id = "ca30bb1d-314a-44e3-b889-08b30a0eba27"' tasun-api/wrangler.staging.toml
           grep -Fxq 'STAGING_PREVIEW_CORS_PROJECT_DOMAIN = "tasun-g3-pr104-preview.pages.dev"' tasun-api/wrangler.staging.toml
@@ -83,7 +178,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          git ls-files -z | grep -zEv '^(\.github/|docs/|tests/|tasun-api/)' | tar --null -T - -cf - | tar -xf - -C dist
+          exclude='^(\.github/|docs/|tests/|tasun-api/)'
+          if [ "$GITHUB_REF" = 'refs/heads/test/r1263-attachment-delta-scope' ]; then
+            exclude='^(\.github/|docs/|tests/|tasun-api/|tools/)'
+          fi
+          git ls-files -z | grep -zEv "$exclude" | tar --null -T - -cf - | tar -xf - -C dist
           python3 - <<'PY'
           from pathlib import Path
           production = 'tasun-worker.wutasun.workers.dev'
@@ -115,7 +214,7 @@ jobs:
           PY
 
       - name: Verify exact Staging artifact after endpoint rewrite
-        if: ${{ github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' }}
+        if: ${{ github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' || github.ref == 'refs/heads/test/r1263-attachment-delta-scope' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -144,6 +243,11 @@ jobs:
                   assert b'tasun-worker.wutasun.workers.dev' not in f.read_bytes(), str(f)
           assert not (root / '.github').exists()
           assert not (root / 'tasun-api').exists()
+          import os
+          if os.environ['GITHUB_REF'] == 'refs/heads/test/r1263-attachment-delta-scope':
+              assert not (root / 'tools').exists()
+              assert not (root / 'tests').exists()
+              assert not (root / 'docs').exists()
           print('Verified remapped disposable Staging artifact; no production Worker host or workflow directory.')
           PY
 
@@ -166,6 +270,24 @@ jobs:
           if not data.get("success") or result.get("name") != project or result.get("production_branch") != "main" or os.environ["PREVIEW_BRANCH"] == result.get("production_branch"):
               raise SystemExit("Staging Pages project or production branch verification failed")
           print("Verified dedicated Staging Pages project and non-production preview branch.")
+          if os.environ['GITHUB_REF'] == 'refs/heads/test/r1263-attachment-delta-scope':
+              # Read-only management check. Refuse if the latest preview on this
+              # alias is not the approved rollback deployment.
+              req = urllib.request.Request(
+                  f"https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/{project}/deployments?env=preview",
+                  headers={"Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"]})
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  listing = json.load(response)
+              matches = [d for d in (listing.get('result') or []) if d.get('environment') == 'preview'
+                         and d.get('deployment_trigger', {}).get('metadata', {}).get('branch') == os.environ['PREVIEW_BRANCH']]
+              if not listing.get('success') or not matches:
+                  raise SystemExit('Rollback deployment not confirmed')
+              latest = max(matches, key=lambda d: d.get('created_on') or '')
+              if (latest.get('id') != 'e70d0008-bd3d-4169-8378-1f6c99d1701b'
+                  or latest.get('deployment_trigger', {}).get('metadata', {}).get('commit_hash') != '38431862843484e66f96a52372d76e9487d24ccb'
+                  or latest.get('latest_stage', {}).get('status') != 'success'):
+                  raise SystemExit('Preview changed since approved rollback baseline')
+              print('Verified #95 rollback deployment metadata.')
           PY
 
       - name: Deploy only the Staging preview branch
@@ -191,3 +313,44 @@ jobs:
           done
           test "$ready" = 1
           echo 'Staging Pages preview returned HTTP 200.'
+
+      - name: Verify the deployed preview and report its deployment ID
+        if: ${{ github.ref == 'refs/heads/test/r1263-attachment-delta-scope' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess, time, urllib.parse, urllib.request
+          account, project, branch = (os.environ[k] for k in ('CLOUDFLARE_ACCOUNT_ID','PAGES_PROJECT','PREVIEW_BRANCH'))
+          origin = f'https://{branch}.{project}.pages.dev'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          client = urllib.request.build_opener(NoRedirect)
+          req = urllib.request.Request(f'https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/{project}/deployments?env=preview',
+              headers={'Authorization': 'Bearer ' + os.environ['CLOUDFLARE_API_TOKEN']})
+          with client.open(req, timeout=20) as res:
+              items = json.load(res)['result']
+          for item in items:
+              meta = item['deployment_trigger']['metadata']
+              if (item['environment'] == 'preview' and meta['branch'] == branch and
+                  meta['commit_hash'] == os.environ['GITHUB_SHA'] and item['latest_stage']['status'] == 'success'
+                  and re.fullmatch(r'[0-9a-f-]{36}', item['id'])):
+                  print('::notice title=Staging Pages deployment::' + item['id'], flush=True)
+                  break
+          else:
+              raise SystemExit('Deployment ID not verified')
+          public_env = {k: v for k, v in os.environ.items() if not k.startswith('CLOUDFLARE_')}
+          for name in ['tasun-version.json','汐東收發文明細表.html','汐東收發文登錄表.html']:
+              expected = (pathlib.Path('dist') / name).read_bytes()
+              path = urllib.parse.quote(name.removesuffix('.html'))
+              for attempt in range(8):
+                  result = subprocess.run(['curl', '--disable', '--silent', '--proto', '=https', '--max-time', '15',
+                      '--write-out', '%{stderr}%{response_code}', origin + '/' + path + '?check=' + os.environ['GITHUB_SHA']],
+                      capture_output=True, env=public_env)
+                  if result.returncode or result.stderr != b'200':
+                      raise SystemExit('Preview HTTP check failed: ' + name)
+                  if result.stdout == expected:
+                      break
+                  time.sleep(5)
+              else:
+                  raise SystemExit('Live preview differs from remapped artifact: ' + name)
+          PY
