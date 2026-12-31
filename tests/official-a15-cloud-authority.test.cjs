@@ -30,6 +30,8 @@ test('A15 partial cache proof requires same identity, item, protected data and s
  const row=(uid,n)=>({uid,pk:uid,resourceKey:'official-documents',文號:uid,項次:String(n),主旨:'new',rev:10,updatedAt:10,deleted:false,附件:'fictional-link',文件處理歷程:[{uid:'h',主旨:'retained'}]});
  const cloud=[row('u1',1),row('u2',2)],old={...cloud[0],主旨:'old',rev:9,updatedAt:9};
  assert.equal(f.prove([old],cloud),true);
+ assert.equal(f.prove([old,cloud[1]],cloud),true);
+ assert.equal(f.prove([{...old,附件:'other'},cloud[1]],cloud),false);
  assert.equal(f.prove([cloud[0]],cloud),true);
  assert.equal(f.prove([{...old,viewOnly:'computed'}],cloud),true);
  assert.equal(f.prove([{...old,viewOnly:'edited'}],cloud),false);
@@ -54,3 +56,5 @@ test('A15 raw local guard is stable and detects changes in every unnormalized mi
  assert.match(src,/const localStamp=\(\)=>rA15RawLocalStamp\(rows,\[localStorage,sessionStorage\],LOCAL_MIRROR_KEYS\)/);
  assert.match(src,/r835CollapseKnownLocalRows\(JSON\.parse\(JSON\.stringify\(localRaw\)\)/);
 });
+
+ test('A15 register ordinary edit uses existing modal close handler after local save',()=>{const src=fs.readFileSync(path.join(__dirname,'..',pages[1]),'utf8');assert.match(src,/function closeEdit\(\)/);assert.match(src,/saveLocal\(\);closeEdit\(\);renderAll\(\);await authoritySync\("r706-base-edit"\)/);});
