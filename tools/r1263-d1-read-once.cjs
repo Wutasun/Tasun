@@ -2,7 +2,6 @@
 // A5: local operator only. No automatic execution on import, no secrets on disk.
 // A separate explicit owner approval is required before any real request.
 const {compareOffline}=require('./r1263-offline-diff.cjs');
-const {validateBundle}=require('./r1263-local-capture.cjs');
 const DB='ecb1ff1d-eb3d-4fe8-ba2c-8b7cc884bd84',RESOURCE='official-documents';
 const SQL='SELECT resourceKey, uid, data, updatedAt, rev, deleted FROM tasun_rows WHERE resourceKey = ? ORDER BY uid LIMIT 5001';
 const MAX_BYTES=16*1024*1024;
@@ -38,7 +37,7 @@ async function readBounded(res){
   return JSON.parse(text+decoder.decode());
  }finally{try{await reader.cancel();}catch(_){}reader.releaseLock();}
 }
-async function runOnce({account,token,local,fetchImpl=globalThis.fetch}={}){
+async function runOnce({account,token,local,fetchImpl}={}){
  const denied={status:'PRECHECK_STOP',authorizesSync:false};
  if(typeof account!=='string'||!/^[a-f0-9]{32}$/i.test(account)||typeof token!=='string'||!token||token.length>512||!/^[A-Za-z0-9_-]+$/.test(token)||!validateLocal(local)||typeof fetchImpl!=='function')return denied;
  let header='Bearer '+token;token='';
@@ -107,21 +106,5 @@ function windowsHiddenToken(spawnImpl=require('node:child_process').spawn,timeou
   }catch(_){finish(false);}
  });
 }
-async function main(){
- // No default run, no shell/environment credential support. Read only an
- // operator-provided private local JSON array; do not create a snapshot here.
- let token='',local=null;
- try{
-  const [flag,account,file]=process.argv.slice(2);
-  if(process.argv.length!==5||flag!=='--owner-approved-once'||!/^[a-f0-9]{32}$/i.test(account||'')||!file||!process.stdin.isTTY)stop();
-  const fs=require('node:fs');const stat=fs.statSync(file);if(!stat.isFile()||stat.size>MAX_BYTES)stop();
-  local=validateBundle(JSON.parse(fs.readFileSync(file,'utf8')));if(!validateLocal(local))stop();
-  token=await (process.platform==='win32'?windowsHiddenToken():hiddenToken());
-  const result=await runOnce({account,token,local});
-  token='';local=null;console.log(JSON.stringify(result));
-  if(result.status!=='OBSERVATION_ONLY')process.exitCode=1;
- }catch(_){console.log(JSON.stringify({status:'PRECHECK_STOP',authorizesSync:false}));process.exitCode=1;}
- finally{token='';local=null;}
-}
 module.exports={runOnce,adaptRows,hiddenToken,windowsHiddenToken};
-if(require.main===module)main();
+if(require.main===module){console.log(JSON.stringify({status:'A7_ENTRY_REQUIRED',authorizesSync:false}));process.exitCode=1;}

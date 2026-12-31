@@ -25,8 +25,8 @@ async function executePrepared({plan,bytes,account,directory,tokenProvider,fetch
   if(typeof fetchImpl!=='function'||fetchImpl===globalThis.fetch||typeof tokenProvider!=='function')stop();
   // This candidate deliberately permits only injected fixture transport.
   // Real transport remains disabled until separate approval and account pin.
-  const token=await tokenProvider();
   consume(directory);
+  const token=await tokenProvider();
   let calls=0;
   const result=await runOnce({account,token,local:rows,fetchImpl:(...args)=>{
    if(++calls!==1)stop();
