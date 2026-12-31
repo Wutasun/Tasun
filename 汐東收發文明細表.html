@@ -5617,33 +5617,34 @@ function rA15AllowBusinessMerge({explicitMutation=false,pendingUnknown=false,uns
 // A15: a partial cache is not a competing cloud generation. Only recognize
 // exact rows or the existing display projection of an older subject-only row.
 // Other business, identity, item, history or attachment differences stay on hold.
-function rA15ProvePartialCloudCache(local,raw){
+function rA15ProvePartialCloudCache(local,raw,report=()=>{}){
+ const reject=reason=>{report(reason);return false;};
  try{
   const remote=rOfficialExactDeltaRows(raw);
-  if(!Array.isArray(local)||!local.length||!remote.length||remote.length>=5000)return false;
+  if(!Array.isArray(local)||!local.length||!remote.length||remote.length>=5000)return reject("invalid-scope");
   const byUid=new Map(remote.map(r=>[r.uid,r])),items=new Set(),seen=new Set();
   const valid=r=>r&&typeof r.uid==="string"&&r.uid.trim()===r.uid&&r.uid.length>0&&r.resourceKey===RESOURCE_KEY&&(!r.pk||r.pk===r.uid)&&[r.rev,r.updatedAt].every(v=>Number.isSafeInteger(v)&&v>0);
   for(const r of remote){
-   if(!valid(r)||typeof r.deleted!=="boolean")return false;
-   if(!r.deleted){const item=rOfficialItemNumber(r);if(!Number.isSafeInteger(item)||items.has(item))return false;items.add(item);}
+   if(!valid(r)||typeof r.deleted!=="boolean")return reject("invalid-remote-metadata");
+   if(!r.deleted){const item=rOfficialItemNumber(r);if(!Number.isSafeInteger(item)||items.has(item))return reject("invalid-or-duplicate-item");items.add(item);}
   }
   const stable=rOfficialRecoveryStable;
   for(const row of local){
-   if(!valid(row))return false;
+   if(!valid(row))return reject("invalid-local-metadata");
    const cloud=byUid.get(row.uid);
-   if(!cloud||r865PureWorkerLogicalKey(row)!==r865PureWorkerLogicalKey(cloud)||rOfficialItemText(row)!==rOfficialItemText(cloud)||r774Boolean(row.deleted)!==cloud.deleted)return false;
+   if(!cloud||r865PureWorkerLogicalKey(row)!==r865PureWorkerLogicalKey(cloud)||rOfficialItemText(row)!==rOfficialItemText(cloud)||r774Boolean(row.deleted)!==cloud.deleted)return reject("local-identity-item-or-tombstone");
    seen.add(row.uid);
-   if(!rOfficialDuplicateReplayAttachmentSafe(row,cloud)||!rOfficialDuplicateReplayAttachmentSafe(cloud,row))return false;
+   if(!rOfficialDuplicateReplayAttachmentSafe(row,cloud)||!rOfficialDuplicateReplayAttachmentSafe(cloud,row))return reject("attachment-base");
    const same=row.rev===cloud.rev&&row.updatedAt===cloud.updatedAt;
-   if(!same&&!(row.rev<cloud.rev&&row.updatedAt<cloud.updatedAt))return false;
+   if(!same&&!(row.rev<cloud.rev&&row.updatedAt<cloud.updatedAt))return reject("version-not-strictly-older");
    const candidate=JSON.parse(JSON.stringify(cloud));
-   if(!same){if(typeof row["主旨"]!=="string"||typeof cloud["主旨"]!=="string")return false;candidate["主旨"]=row["主旨"];candidate.rev=row.rev;candidate.updatedAt=row.updatedAt;}
+   if(!same){if(typeof row["主旨"]!=="string"||typeof cloud["主旨"]!=="string")return reject("invalid-subject");candidate["主旨"]=row["主旨"];candidate.rev=row.rev;candidate.updatedAt=row.updatedAt;}
    if(stable(row)===stable(candidate)||rOfficialSyncComputedProjectionEqual([row],[candidate],false))continue;
    const projected=r792PrepareSyncRows([JSON.parse(JSON.stringify(candidate))],"a15-cache-proof",RESOURCE_KEY,{cloudRemote:true});
-   if(projected.length!==1||projected[0].uid!==row.uid||!rOfficialSyncComputedProjectionEqual([row],projected,false))return false;
+   if(projected.length!==1||projected[0].uid!==row.uid||!rOfficialSyncComputedProjectionEqual([row],projected,false))return reject("projection-mismatch");
   }
   return seen.size<remote.length;
- }catch(_e){return false;}
+ }catch(_e){return reject("invalid-input");}
 }
 function rA15SameRawGeneration(first,second){
  try{
@@ -5686,11 +5687,12 @@ async function authoritySyncCoreR710(reason,runId){
     if(coldReadOnly&&selected&&!selected.mergePlan.readOnlyFastPath)rOfficialPendingStop();
     if(selected&&canWrite()&&!selected.mergePlan.readOnlyFastPath&&rA15AllowBusinessMerge({explicitMutation:fresh,pendingUnknown:recovering,unsaved})){const confirmationRow=remoteFirst.find(r=>r&&typeof r==="object"&&r835IsR506TestProbeRow(r))||remoteFirst.find(r=>r&&typeof r==="object"&&r774Boolean(r.deleted))||remoteFirst.find(r=>r&&typeof r==="object")||null;if(!confirmationRow)throw Object.assign(new Error("R878_WRITABLE_CONFIRMATION_ROW_MISSING"),{code:"R878_CONFIRMATION_MISSING"});await cloudMerge([confirmationRow],[initialProtocol],{deadlineAt,runId,rawWorkerConfirmation:true});r792AssertRun(runId,deadlineAt);const confirmationReadback=await cloudRead([initialProtocol]);r792AssertRun(runId,deadlineAt);const confirmedRemote=r865PureWorkerRows(confirmationReadback.rows,"r878-writable-confirmation-readback"),confirmationCheck=testGenerated?r877VerifyPureWorkerSnapshot([confirmationRow],confirmedRemote):r793VerifyExpectedSubset(expected,confirmedRemote);if(!confirmationCheck.verified)throw Object.assign(new Error("R878_WRITABLE_CONFIRMATION_ROW_READBACK_MISMATCH"),{code:"R878_CONFIRMATION_MISMATCH",check:confirmationCheck});const confirmedExpected=testGenerated?confirmedRemote:expected;selected={protocolId:initialProtocol,remote:confirmedRemote,expected:confirmedExpected,check:confirmationCheck,readback:confirmationReadback,mergePlan:{rows:[confirmationRow],deltaCount:0,mergeCount:1,confirmationOnly:true,readOnlyFastPath:false,rawWorkerConfirmation:true,secondReadAuthority:testGenerated}};r792RecordSyncDiagnostic("r878-writable-read-raw-merge-second-read-authority",{verified:true,expectedActive:confirmationCheck.expectedActive,remoteActive:r774ActiveCount(confirmedRemote),confirmationRows:1,rawWorkerConfirmation:true,secondReadAuthority:testGenerated});}
     if(recovering&&!selected)rOfficialPendingStop();
+    r792RecordSyncDiagnostic("a15-partial-cache-gate",{selected:!!selected,pending:!!pending,unsaved:!!unsaved,testGenerated:!!testGenerated,journalHold:rOfficialSyncSubsetJournalHold(),scalarOnly:true,mergeCount:0});
     if(!selected&&!pending&&!unsaved&&!testGenerated&&!rOfficialSyncSubsetJournalHold()){
       const baseline=JSON.parse(JSON.stringify(first.snapshots?.[0]?.rawRows||[]));
       const copies=[...localRaw,...rOfficialMirrorRows()];
-      const proven=rA15ProvePartialCloudCache(copies,baseline);
-      r792RecordSyncDiagnostic("a15-partial-cache-proof",{proven,localCopies:copies.length,cloudRows:baseline.length,scalarOnly:true,mergeCount:0});
+      let rejection="none";const proven=rA15ProvePartialCloudCache(copies,baseline,reason=>{rejection=reason;});
+      r792RecordSyncDiagnostic("a15-partial-cache-proof",{proven,rejection,localCopies:copies.length,cloudRows:baseline.length,scalarOnly:true,mergeCount:0});
       if(proven){
         const independent=await cloudRead([initialProtocol]);guard();
         const raw=independent.snapshots?.[0]?.rawRows;
