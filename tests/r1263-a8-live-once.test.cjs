@@ -38,3 +38,36 @@ test('A8 rejects nonzero writes and wrong cloud scope',async()=>{
 test('A8 CLI without approval refuses before any prompt',()=>{
  const p=spawnSync(process.execPath,[require.resolve('../tools/r1263-a8-live-once.cjs')],{encoding:'utf8',timeout:3000});a.equal(p.status,1);a.match(p.stdout,/A8_STOP/);
 });
+
+test('A10 scope stop retains only allowlisted counts and fixed mismatch codes',()=>fixture(async opts=>{
+ const p=packet();p.result[0].results.pop();
+ const r=await execute({...opts,transport:async()=>new Response(JSON.stringify(p))});
+ a.equal(r.status,'A8_SCOPE_STOP');a.equal(r.rowsWritten,0);a.equal(r.fullCandidateCompared,false);
+ a.deepEqual(r.scopeMismatch,['CLOUD_TOTAL','CLOUD_ONLY']);
+ a.equal(r.comparison.cloudTotal,178);a.equal(r.comparison.matched,32);a.equal(r.comparison.localOnly,0);a.equal(r.comparison.cloudOnly,146);
+ a.equal(r.comparison.attachmentGuardDifference,0);
+ a.doesNotMatch(JSON.stringify(r),/fictional-token|fixture-0|resourceKey|https:/);
+}));
+test('A10 scope stop distinguishes UID mismatch and matched attachment change',()=>fixture(async opts=>{
+ const p=packet(),rr=p.result[0].results;
+ const replacement={...cloud[0],uid:'replacement-private-uid'};
+ rr[0]={...replacement,deleted:0,data:JSON.stringify(replacement)};
+ rr[1].data=JSON.stringify({...cloud[1],文號URL:'https://example.invalid/private-attachment'});
+ const r=await execute({...opts,transport:async()=>new Response(JSON.stringify(p))});
+ a.equal(r.status,'A8_SCOPE_STOP');a.deepEqual(r.scopeMismatch,['MATCHED','LOCAL_ONLY','CLOUD_ONLY']);
+ a.equal(r.comparison.cloudTotal,179);a.equal(r.comparison.matched,31);a.equal(r.comparison.localOnly,1);a.equal(r.comparison.cloudOnly,148);
+ a.equal(r.comparison.attachmentGuardDifference,1);
+ a.equal(r.comparison.attachmentTypes.added,1);
+ a.doesNotMatch(JSON.stringify(r),/replacement-private-uid|example\.invalid|fictional-token|fixture-/);
+}));
+test('A10 complete coverage remains a scope stop',()=>fixture(async opts=>{
+ const p=packet();p.result[0].results=p.result[0].results.slice(0,32);
+ const r=await execute({...opts,transport:async()=>new Response(JSON.stringify(p))});
+ a.equal(r.status,'A8_SCOPE_STOP');a.deepEqual(r.scopeMismatch,['CLOUD_TOTAL','CLOUD_ONLY','COMPLETE_UID_COVERAGE']);
+ a.equal(r.comparison.completeUidCoverage,true);a.equal(r.authorizesSync,false);
+}));
+test('A10 nonzero writes still suppress comparison and preserve stop',()=>fixture(async opts=>{
+ const p=packet();p.result[0].meta.rows_written=1;
+ const r=await execute({...opts,transport:async()=>new Response(JSON.stringify(p))});
+ a.equal(r.status,'A8_READ_STOP');a.equal(Object.hasOwn(r,'comparison'),false);a.equal(r.authorizesSync,false);
+}));
