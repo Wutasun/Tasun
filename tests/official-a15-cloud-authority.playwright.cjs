@@ -1,0 +1,54 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {chromium}=require('playwright');
+const root=path.resolve(__dirname,'..'),origin='https://tasun-a15-fixture.invalid';
+const files=['汐東收發文明細表.html','汐東收發文登錄表.html'];
+const primary='tasun_official_documents_rows_v1',marker='tasun_official_documents_local_mutation_r1089_v1';
+const make=(i,deleted=false)=>({uid:'a15-'+i,pk:'a15-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'A15-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted,備註:'',文件處理歷程:[{階段UID:'a15-stage-'+i,階段類型:'起始文件',階段序號:1,文號:'A15-QA-'+i,主旨:'synthetic document',rev:1000,deleted:false}],展延歷程:[]});
+async function run(browser,file,total,hold){
+ const src=fs.readFileSync(path.join(root,file),'utf8'),build=src.match(/"BUILD":"([^"]+)"/)?.[1];assert.ok(build);
+ const detail=file===files[0],remote=Array.from({length:total},(_,i)=>make(i,i>=32)),local=structuredClone(remote.slice(0,32));
+ local[0].主旨='stale local content';local[0].rev=900;local[0].updatedAt=900;
+ const context=await browser.newContext({serviceWorkers:'block',viewport:{width:1280,height:800}});
+ let reads=0,merges=0,errors=0;
+ try{
+ await context.addInitScript(({file,local,hold,primary,marker})=>{
+  if(location.origin!=='https://tasun-a15-fixture.invalid')return;
+  const user='a15-fixture-user',at=Date.now(),session=JSON.stringify({user,username:user,role:'write',at,token:'fictional-a15-fixture-token'});
+  sessionStorage.setItem('tasunCurrentUser_v1',session);
+  sessionStorage.setItem('tasunIndexLoginVerifiedAt_v1',String(at));
+  sessionStorage.setItem('tasunIndexLoginVerifiedUser_v1',user);
+  sessionStorage.setItem('tasunIndexSessionAuthed_v2','1');
+  sessionStorage.setItem('tasun_direct_open_verified_r710::'+file,JSON.stringify({ok:true,user,at}));
+  sessionStorage.setItem(primary,JSON.stringify(local));
+  if(hold){const value=JSON.stringify({at,resourceKey:'official-documents',pageKey:file.includes('明細')?'xidong-official-doc-detail':'xidong-official-doc-register',uid:local[0].uid,docNo:local[0].文號,scope:'row',reason:'fixture-unknown',mutationRevision:900,rows:32});sessionStorage.setItem(marker,value);localStorage.setItem(marker,value);window.__A15_MARKER_BEFORE__=value;}
+ },{file,local,hold,primary,marker});
+ await context.route('**/*',async route=>{
+  const req=route.request(),u=new URL(req.url()),method=req.method();
+  const cors={'access-control-allow-origin':origin,'access-control-allow-credentials':'true','access-control-allow-methods':'POST, GET, OPTIONS','access-control-allow-headers':req.headers()['access-control-request-headers']||'content-type, authorization'};
+  if(u.origin===origin&&method==='GET'){
+   const name=decodeURIComponent(u.pathname.slice(1));
+   if(name===file||name===file.replace(/\.html$/,''))return route.fulfill({contentType:'text/html; charset=utf-8',body:src});
+   const full=path.resolve(root,name);
+   if(full.startsWith(root+path.sep)&&/\.(js|mjs|json|css)$/i.test(name)&&fs.existsSync(full)&&fs.statSync(full).isFile())return route.fulfill({path:full});
+  }
+  const api=u.origin===origin||['tasun-worker.wutasun.workers.dev','tasun-worker-staging.wutasun.workers.dev'].includes(u.hostname);
+  if(api&&method==='OPTIONS'&&u.pathname.startsWith('/api/'))return route.fulfill({status:204,headers:cors,body:''});
+  if(api&&method==='POST'&&u.pathname==='/api/tasun/read'){
+   let key;try{key=JSON.parse(req.postData()||'{}').resourceKey;}catch(_){}
+   if(key==='official-documents')reads++;
+   return route.fulfill({status:200,headers:cors,contentType:'application/json',body:JSON.stringify({ok:true,resourceKey:key,rows:key==='official-documents'?remote:[],officialDocumentItemNumbers:true,officialDocumentAttachmentEnabled:true,officialDocumentAttachmentProtected:true})});
+  }
+  if(api&&u.pathname==='/api/tasun/merge'){let key;try{key=JSON.parse(req.postData()||'{}').resourceKey;}catch(_){}if(key==='official-documents')merges++;}
+  return route.abort();
+ });
+ const page=await context.newPage();page.on('pageerror',()=>errors++);page.on('dialog',d=>d.dismiss());
+ await page.goto(origin+'/'+encodeURIComponent(file)+'?v='+encodeURIComponent(build)+'&_from=xidong-doc-manager',{waitUntil:'domcontentloaded'});
+ await page.waitForFunction(detail=>{const s=detail?window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return !!s&&s.pending===false&&(s.verified===true||/同步未完成|待管理者同步/.test(String(s.message||'')));},detail,{timeout:60000});
+ const state=await page.evaluate(({detail,marker,primary})=>{const s=detail?window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return {verified:s.verified===true,pending:s.pending,markerPreserved:!!window.__A15_MARKER_BEFORE__&&sessionStorage.getItem(marker)===window.__A15_MARKER_BEFORE__&&localStorage.getItem(marker)===window.__A15_MARKER_BEFORE__,cacheRows:JSON.parse(sessionStorage.getItem(primary)||'[]').length};},{detail,marker,primary});
+ console.log('A15_BROWSER '+JSON.stringify({page:detail?'detail':'register',local:32,total,hold,reads,merges,errors,...state,realNetworkRequests:0}));
+ assert.ok(reads>0,'must execute intercepted cloud read');assert.equal(merges,0,'passive page must not attempt business merge');
+ if(hold){assert.equal(state.markerPreserved,true,'unknown mutation marker must remain');assert.equal(state.verified,false,'unknown result must not become verified');}
+ }finally{await context.close();}
+}
+(async()=>{const browser=await chromium.launch({headless:true});try{const failures=[];for(const file of files){for(const [total,hold] of [[179,false],[183,false],[183,true]]){try{await run(browser,file,total,hold);}catch(e){failures.push({file,total,hold,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}assert.equal(failures.length,0,'all six scenarios must pass');}finally{await browser.close();}})().catch(e=>{console.error('A15 browser fixture failed:',e.message);process.exitCode=1;});
