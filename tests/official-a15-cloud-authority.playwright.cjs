@@ -6,7 +6,12 @@ const files=['汐東收發文明細表.html','汐東收發文登錄表.html'];
 const primary='tasun_official_documents_rows_v1',marker='tasun_official_documents_local_mutation_r1089_v1';
 const make=(i,deleted=false)=>({uid:'a15-'+i,pk:'a15-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'A15-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted,備註:'',文件處理歷程:[{階段UID:'a15-stage-'+i,階段類型:'起始文件',階段序號:1,文號:'A15-QA-'+i,主旨:'synthetic document',rev:1000,updatedAt:1000,deleted:false}],展延歷程:[]});
 async function run(browser,file,total,hold,conflict='',role='write'){
- const src=fs.readFileSync(path.join(root,file),'utf8'),build=src.match(/"BUILD":"([^"]+)"/)?.[1];assert.ok(build);
+ const original=fs.readFileSync(path.join(root,file),'utf8'),build=original.match(/"BUILD":"([^"]+)"/)?.[1];assert.ok(build);
+ // Inject a read-only observation hook into the actual private page closure,
+ // only in intercepted synthetic HTML. No deployed source or role is changed.
+ const hookAnchor='function canWrite(){';
+ assert.equal(original.split(hookAnchor).length,2,'unique private capability function');
+ const src=original.replace(hookAnchor,'window.__A15_FIXTURE_ACCESS__=()=>({role:readSession()?.role,write:canWrite(),admin:typeof canAdmin==="function"?canAdmin():null});'+hookAnchor);
  const detail=file===files[0],remote=Array.from({length:total},(_,i)=>make(i,i>=32)),local=structuredClone(remote.slice(0,32));
  local[0].主旨='stale local content';local[0].rev=900;local[0].updatedAt=900;
  if(conflict==='newer'){local[0].主旨='unconfirmed newer local content';local[0].rev=1100;local[0].updatedAt=1100;}
@@ -67,7 +72,7 @@ async function run(browser,file,total,hold,conflict='',role='write'){
   const proof=await page.evaluate(()=>{const w=window,s=w.__TASUN_R774_DATASET_ROUNDTRIP_STATE__||{},d=w.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[];return {terminalReason:String(s.reason||"").slice(0,120),terminalMessage:String(s.message||"").slice(0,120),errorCode:s.error==="OFFICIAL_ATTACHMENT_BASE_REQUIRED"?"attachment-base":s.error==="OFFICIAL_PENDING_UNCONFIRMED"?"pending-unconfirmed":"other-or-none",guard:d.filter(x=>x.stage==="a15-guard-hold").map(x=>x.reason),entry:d.filter(x=>x.stage==="a15-marker-snapshot").map(({markerPresent,actorPresent,fresh})=>({markerPresent,actorPresent,fresh})),prefetchConsumed:!!w.__TASUN_R1078_INITIAL_READ__?.prefetched,stages:d.map(x=>String(x.stage||"")),gate:d.filter(x=>x.stage==="a15-partial-cache-gate").map(({selected,pending,unsaved,testGenerated,journalHold})=>({selected,pending,unsaved,testGenerated,journalHold})),proof:d.filter(x=>x.stage==="a15-partial-cache-proof").map(({proven,rejection,localCopies,cloudRows})=>({proven,rejection,localCopies,cloudRows})),journalKeys:[sessionStorage,localStorage].map(store=>Object.keys(store).filter(k=>k.startsWith("tasun:official-documents:attachment-journal:v1:")).length)};});
   console.log('A15_PROOF_DIAGNOSTIC '+JSON.stringify({total,...proof}));
  }
- const access=await page.evaluate(()=>({role:readSession()?.role,write:canWrite(),admin:typeof canAdmin==='function'?canAdmin():null}));
+ const access=await page.evaluate(()=>window.__A15_FIXTURE_ACCESS__());
  assert.equal(access.role,role,'fixture must exercise requested role');
  assert.equal(access.write,role!=='read','role write capability must remain unchanged');
  if(access.admin!==null)assert.equal(access.admin,role==='admin','admin capability must remain unchanged');
