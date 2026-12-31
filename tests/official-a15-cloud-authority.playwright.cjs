@@ -59,7 +59,10 @@ async function run(browser,file,total,hold){
  const state=await page.evaluate(({detail,marker,primary})=>{const s=detail?window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return {verified:s.verified===true,pending:s.pending,markerPreserved:!!window.__A15_MARKER_BEFORE__&&sessionStorage.getItem(marker)===window.__A15_MARKER_BEFORE__&&localStorage.getItem(marker)===window.__A15_MARKER_BEFORE__,cacheRows:JSON.parse(sessionStorage.getItem(primary)||'[]').length};},{detail,marker,primary});
  console.log('A15_BROWSER '+JSON.stringify({page:detail?'detail':'register',local:32,total,hold,reads,merges,errors,...state,realNetworkRequests:0}));
  assert.ok(reads>0,'must execute intercepted cloud read');assert.equal(merges,0,'passive page must not attempt business merge');
- if(hold){assert.equal(state.markerPreserved,true,'unknown mutation marker must remain');assert.equal(state.verified,false,'unknown result must not become verified');}
+ if(hold){assert.equal(state.markerPreserved,true,'unknown mutation marker must remain');assert.equal(state.verified,false,'unknown result must not become verified');}else{
+ assert.equal(state.cacheRows,total,'passive stale cache must adopt complete synthetic cloud generation');
+ assert.equal(state.verified,true,'passive cloud generation must be independently verified');
+ }
  }finally{await context.close();}
 }
 (async()=>{const browser=await chromium.launch({headless:true});try{const failures=[];for(const file of files){for(const [total,hold] of [[179,false],[183,false],[183,true]]){try{await run(browser,file,total,hold);}catch(e){failures.push({file,total,hold,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}assert.equal(failures.length,0,'all six scenarios must pass');}finally{await browser.close();}})().catch(e=>{console.error('A15 browser fixture failed:',e.message);process.exitCode=1;});
