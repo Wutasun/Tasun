@@ -5,21 +5,23 @@ const root=path.resolve(__dirname,'..'),origin='https://tasun-a15-fixture.invali
 const files=['汐東收發文明細表.html','汐東收發文登錄表.html'];
 const primary='tasun_official_documents_rows_v1',marker='tasun_official_documents_local_mutation_r1089_v1';
 const make=(i,deleted=false)=>({uid:'a15-'+i,pk:'a15-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'A15-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted,備註:'',文件處理歷程:[{階段UID:'a15-stage-'+i,階段類型:'起始文件',階段序號:1,文號:'A15-QA-'+i,主旨:'synthetic document',rev:1000,updatedAt:1000,deleted:false}],展延歷程:[]});
-async function run(browser,file,total,hold,conflict='',role='write'){
+async function run(browser,file,total,hold,conflict='',role='write',operation=''){
  const original=fs.readFileSync(path.join(root,file),'utf8'),build=original.match(/"BUILD":"([^"]+)"/)?.[1];assert.ok(build);
  // Inject a read-only observation hook into the actual private page closure,
  // only in intercepted synthetic HTML. No deployed source or role is changed.
  const hookAnchor='function canWrite(){';
  assert.equal(original.split(hookAnchor).length,2,'unique private capability function');
- const src=original.replace(hookAnchor,'window.__A15_FIXTURE_ACCESS__=()=>({role:readSession()?.role,write:canWrite(),admin:typeof canAdmin==="function"?canAdmin():null});'+hookAnchor);
- const detail=file===files[0],remote=Array.from({length:total},(_,i)=>make(i,i>=32)),local=structuredClone(remote.slice(0,32));
+ const src=original.replace(hookAnchor,'window.__A15_FIXTURE_ACCESS__=()=>({role:readSession()?.role,write:canWrite(),admin:typeof canAdmin==="function"?canAdmin():null});window.__A15_FIXTURE_MUTATION__={openEdit:uid=>openEdit(uid),saveEdit:()=>saveEdit(),deleteRow:uid=>deleteRow(uid),saveRegister:()=>saveRegister()};'+hookAnchor);
+ const detail=file===files[0];let remote=Array.from({length:total},(_,i)=>make(i,i>=32));
+ if(operation)remote.forEach(row=>{row['是否需回覆']='否';row.文件處理歷程[0]['收/發文']='收文';row.文件處理歷程[0]['是否需回覆']='否';});
+ const local=structuredClone(remote.slice(0,32));
  local[0].主旨='stale local content';local[0].rev=900;local[0].updatedAt=900;
  if(conflict==='newer'){local[0].主旨='unconfirmed newer local content';local[0].rev=1100;local[0].updatedAt=1100;}
  if(conflict==='attachment')local[0].文號__url='https://fixture.invalid/local-only.pdf';
  if(conflict==='history')local[0].文件處理歷程.push({階段UID:'local-only-stage',階段類型:'監造回覆',階段序號:2,文號:'LOCAL-QA',主旨:'local-only history',rev:900,updatedAt:900,deleted:false});
 
  const context=await browser.newContext({serviceWorkers:'block',viewport:{width:1280,height:800}});
- let reads=0,merges=0,errors=0;
+ let reads=0,merges=0,errors=0,mutationArmed=false;const sent=[];
  try{
  await context.addInitScript(({file,local,hold,primary,marker,role})=>{
   if(location.origin!=='https://tasun-a15-fixture.invalid')return;
@@ -50,10 +52,24 @@ async function run(browser,file,total,hold,conflict='',role='write'){
    const responseRows=conflict==='drift'&&reads>=2?remote.map((r,i)=>i===0?{...r,rev:r.rev+1,updatedAt:r.updatedAt+1,主旨:'changed between reads'}:r):remote;
    return route.fulfill({status:200,headers:cors,contentType:'application/json',body:JSON.stringify({ok:true,resourceKey:key,rows:key==='official-documents'?responseRows:[],officialDocumentItemNumbers:true,officialDocumentAttachmentEnabled:true,officialDocumentAttachmentProtected:true})});
   }
-  if(api&&u.pathname==='/api/tasun/merge'){let key;try{key=JSON.parse(req.postData()||'{}').resourceKey;}catch(_){}if(key==='official-documents')merges++;}
+  if(api&&u.pathname==='/api/tasun/merge'){
+   let body;try{body=JSON.parse(req.postData()||'{}');}catch(_){}
+   if(body?.resourceKey==='official-documents'){
+    merges++;
+    if(operation&&mutationArmed){
+     const list=body.payload?.db;
+     if(!Array.isArray(list)||!list.length)return route.fulfill({status:400,headers:cors,contentType:'application/json',body:JSON.stringify({ok:false,code:'BAD_INPUT'})});
+     for(const submitted of list){
+      sent.push(structuredClone(submitted));const idx=remote.findIndex(r=>r.uid===submitted.uid);
+      const row=structuredClone(submitted);if(idx<0){row.項次=String(Math.max(...remote.map(r=>Number(r.項次)||0))+1);remote.push(row);}else{row.項次=remote[idx].項次;remote[idx]=row;}
+     }
+     return route.fulfill({status:200,headers:cors,contentType:'application/json',body:JSON.stringify({ok:true,resourceKey:'official-documents',rows:remote,officialDocumentItemNumbers:true,officialDocumentAttachmentEnabled:true,officialDocumentAttachmentProtected:true})});
+    }
+   }
+  }
   return route.abort();
  });
- const page=await context.newPage();page.on('pageerror',()=>errors++);page.on('dialog',d=>d.dismiss());
+ const page=await context.newPage();page.on('pageerror',()=>errors++);page.on('dialog',d=>operation&&mutationArmed?d.accept():d.dismiss());
  await page.goto(origin+'/'+encodeURIComponent(file)+'?v='+encodeURIComponent(build)+'&_from=xidong-doc-manager',{waitUntil:'domcontentloaded'});
  assert.equal(decodeURIComponent(new URL(page.url()).pathname.slice(1)),file,'fixture must remain on requested page');
  try{
@@ -105,6 +121,48 @@ async function run(browser,file,total,hold,conflict='',role='write'){
   }
  }
  }
+ if(operation){
+  const before=structuredClone(remote),beforeReads=reads,beforeMerges=merges,expectedAllowed=operation==='delete'?role==='admin':role!=='read';
+  mutationArmed=true;
+  const result=await page.evaluate(async ({operation,expectedAllowed})=>{
+   const api=window.__A15_FIXTURE_MUTATION__;
+   if(operation==='delete')return await api.deleteRow('a15-0');
+   if(operation==='edit'){
+    api.openEdit('a15-0');const form=document.querySelector('#editForm'),subject=form.querySelector('[name="主旨"]');
+    if(!expectedAllowed)return await api.saveEdit();
+    if(!subject)throw Error('edit subject control missing');subject.value='A15EDITED';subject.dispatchEvent(new Event('input',{bubbles:true}));return await api.saveEdit();
+   }
+   if(operation==='add'){
+    if(!expectedAllowed)return await api.saveRegister();
+    const form=document.querySelector('#registerForm');
+    for(const [key,value] of Object.entries({'收/發文':'收文','文號':'A15-NEW','主旨':'A15CREATED','是否需回覆':'否'})){
+     const el=form.querySelector('[name="'+key+'"]');if(!el)throw Error('register required field missing: '+key);el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    return await api.saveRegister();
+   }
+  },{operation,expectedAllowed});
+  if(expectedAllowed){
+   await page.waitForFunction(({detail,operation})=>{
+    const w=window,s=detail?w.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:w.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;
+    if(operation==='add')return w.__TASUN_R1061_REGISTER_BACKGROUND_SYNC__?.pending===false;
+    return s?.pending===false;
+   },{detail,operation},{timeout:60000});
+  }
+  const outcome=await page.evaluate(detail=>{const s=detail?window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return {verified:s?.verified===true,pending:s?.pending===true};},detail);
+  console.log('A15_CRUD '+JSON.stringify({page:detail?'detail':'register',role,operation,allowed:expectedAllowed,result:result??null,reads:reads-beforeReads,merges:merges-beforeMerges,sent:sent.length,errors,...outcome}));
+  if(!expectedAllowed){assert.equal(merges,beforeMerges,'denied operation must send nothing');assert.deepEqual(remote,before,'denied operation must retain remote');}
+  else{
+   assert.ok(merges>beforeMerges,'authorized operation must send business mutation');
+   assert.ok(reads>beforeReads,'authorized operation must independently read back');
+   assert.equal(outcome.verified,true,'authorized operation requires verified readback');
+   const target=operation==='add'?remote.find(r=>r.文號==='A15-NEW'):remote.find(r=>r.uid==='a15-0');
+   assert.ok(target,'expected target identity');assert.ok(sent.every(r=>r.uid===target.uid),'only intended business row may travel');
+   if(operation==='add'){assert.equal(target.主旨,'A15CREATED');assert.equal(remote.length,before.length+1);assert.equal(target.項次,String(Math.max(...before.map(r=>Number(r.項次)))+1));}
+   else {assert.equal(remote.length,before.length);assert.equal(target.項次,before[0].項次);if(operation==='edit')assert.equal(target.主旨,'A15EDITED');else assert.equal(target.deleted,true);}
+   for(const row of before.filter(r=>r.uid!==target.uid))assert.deepEqual(remote.find(r=>r.uid===row.uid),row,'unrelated raw record must remain exact');
+   assert.equal(errors,0,'no browser errors after mutation');
+  }
+ }
  }finally{await context.close();}
 }
-(async()=>{const browser=await chromium.launch({headless:true});try{const failures=[];for(const file of files){for(const [total,hold,conflict='',role='write'] of [[179,false],[183,false],[183,true],[183,false,'newer'],[183,false,'attachment'],[183,false,'history'],[183,false,'drift'],[183,false,'','admin'],[183,false,'','read'],[183,true,'','admin'],[183,true,'','read']]){try{await run(browser,file,total,hold,conflict,role);}catch(e){failures.push({file,total,hold,conflict,role,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}assert.equal(failures.length,0,'all twenty-two scenarios must pass');}finally{await browser.close();}})().catch(e=>{console.error('A15 browser fixture failed:',e.message);process.exitCode=1;});
+(async()=>{const browser=await chromium.launch({headless:true});try{const failures=[];for(const file of files){for(const [total,hold,conflict='',role='write'] of [[179,false],[183,false],[183,true],[183,false,'newer'],[183,false,'attachment'],[183,false,'history'],[183,false,'drift'],[183,false,'','admin'],[183,false,'','read'],[183,true,'','admin'],[183,true,'','read']]){try{await run(browser,file,total,hold,conflict,role);}catch(e){failures.push({file,total,hold,conflict,role,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}for(const file of files){for(const [role,operation] of [['admin','edit'],['write','edit'],['read','edit'],['admin','delete'],['write','delete'],['read','delete'],...(file===files[1]?[['admin','add'],['write','add'],['read','add']]:[])]){try{await run(browser,file,32,false,'',role,operation);}catch(e){failures.push({file,role,operation,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}assert.equal(failures.length,0,'all passive and explicit mutation scenarios must pass');}finally{await browser.close();}})().catch(e=>{console.error('A15 browser fixture failed:',e.message);process.exitCode=1;});
