@@ -5,10 +5,14 @@ const root=path.resolve(__dirname,'..'),origin='https://tasun-a15-fixture.invali
 const files=['汐東收發文明細表.html','汐東收發文登錄表.html'];
 const primary='tasun_official_documents_rows_v1',marker='tasun_official_documents_local_mutation_r1089_v1';
 const make=(i,deleted=false)=>({uid:'a15-'+i,pk:'a15-'+i,resourceKey:'official-documents',項次:String(i+1),文號:'A15-QA-'+i,主旨:'synthetic document',專案:'汐東','收/發文':'收文',rev:1000,updatedAt:1000,deleted,備註:'',文件處理歷程:[{階段UID:'a15-stage-'+i,階段類型:'起始文件',階段序號:1,文號:'A15-QA-'+i,主旨:'synthetic document',rev:1000,updatedAt:1000,deleted:false}],展延歷程:[]});
-async function run(browser,file,total,hold){
+async function run(browser,file,total,hold,conflict=''){
  const src=fs.readFileSync(path.join(root,file),'utf8'),build=src.match(/"BUILD":"([^"]+)"/)?.[1];assert.ok(build);
  const detail=file===files[0],remote=Array.from({length:total},(_,i)=>make(i,i>=32)),local=structuredClone(remote.slice(0,32));
  local[0].主旨='stale local content';local[0].rev=900;local[0].updatedAt=900;
+ if(conflict==='newer'){local[0].主旨='unconfirmed newer local content';local[0].rev=1100;local[0].updatedAt=1100;}
+ if(conflict==='attachment')local[0].文號__url='https://fixture.invalid/local-only.pdf';
+ if(conflict==='history')local[0].文件處理歷程.push({階段UID:'local-only-stage',階段類型:'監造回覆',階段序號:2,文號:'LOCAL-QA',主旨:'local-only history',rev:900,updatedAt:900,deleted:false});
+
  const context=await browser.newContext({serviceWorkers:'block',viewport:{width:1280,height:800}});
  let reads=0,merges=0,errors=0;
  try{
@@ -57,17 +61,25 @@ async function run(browser,file,total,hold){
  throw e;
  }
  const state=await page.evaluate(({detail,marker,primary})=>{const s=detail?window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return {verified:s.verified===true,pending:s.pending,markerPreserved:!!window.__A15_MARKER_BEFORE__&&sessionStorage.getItem(marker)===window.__A15_MARKER_BEFORE__&&localStorage.getItem(marker)===window.__A15_MARKER_BEFORE__,cacheRows:JSON.parse(sessionStorage.getItem(primary)||'[]').length};},{detail,marker,primary});
- console.log('A15_BROWSER '+JSON.stringify({page:detail?'detail':'register',local:32,total,hold,reads,merges,errors,...state,realNetworkRequests:0}));
+ console.log('A15_BROWSER '+JSON.stringify({page:detail?'detail':'register',local:32,total,hold,conflict,reads,merges,errors,...state,realNetworkRequests:0}));
  if(detail&&!state.verified&&!hold){
   const proof=await page.evaluate(()=>{const w=window,s=w.__TASUN_R774_DATASET_ROUNDTRIP_STATE__||{},d=w.__TASUN_OFFICIAL_DOCS_R792_SYNC_DIAGNOSTICS__||[];return {terminalReason:String(s.reason||"").slice(0,120),terminalMessage:String(s.message||"").slice(0,120),errorCode:s.error==="OFFICIAL_ATTACHMENT_BASE_REQUIRED"?"attachment-base":s.error==="OFFICIAL_PENDING_UNCONFIRMED"?"pending-unconfirmed":"other-or-none",guard:d.filter(x=>x.stage==="a15-guard-hold").map(x=>x.reason),entry:d.filter(x=>x.stage==="a15-marker-snapshot").map(({markerPresent,actorPresent,fresh})=>({markerPresent,actorPresent,fresh})),prefetchConsumed:!!w.__TASUN_R1078_INITIAL_READ__?.prefetched,stages:d.map(x=>String(x.stage||"")),gate:d.filter(x=>x.stage==="a15-partial-cache-gate").map(({selected,pending,unsaved,testGenerated,journalHold})=>({selected,pending,unsaved,testGenerated,journalHold})),proof:d.filter(x=>x.stage==="a15-partial-cache-proof").map(({proven,rejection,localCopies,cloudRows})=>({proven,rejection,localCopies,cloudRows})),journalKeys:[sessionStorage,localStorage].map(store=>Object.keys(store).filter(k=>k.startsWith("tasun:official-documents:attachment-journal:v1:")).length)};});
   console.log('A15_PROOF_DIAGNOSTIC '+JSON.stringify({total,...proof}));
  }
  assert.ok(reads>0,'must execute intercepted cloud read');assert.equal(merges,0,'passive page must not attempt business merge');assert.equal(errors,0,'fixture must not hide browser errors');
- if(hold){assert.equal(state.markerPreserved,true,'unknown mutation marker must remain');assert.equal(state.verified,false,'unknown result must not become verified');}else{
+ if(conflict){
+  assert.equal(state.verified,false,'unproven '+conflict+' must remain unverified');
+  const saved=await page.evaluate(primary=>JSON.parse(sessionStorage.getItem(primary)||'[]'),primary);
+  assert.equal(saved.length,local.length,'must retain original cache on conflict');
+  const row=saved.find(r=>r.uid===local[0].uid);assert.ok(row,'local identity retained');
+  if(conflict==='newer'){assert.equal(row.rev,1100);assert.equal(row.updatedAt,1100);assert.equal(String(row.主旨).replace(/\s/g,''),'unconfirmednewerlocalcontent');}
+  if(conflict==='attachment')assert.equal(row.文號__url,local[0].文號__url);
+  if(conflict==='history')assert.ok(row.文件處理歷程.some(r=>r.階段UID==='local-only-stage'),'local history retained');
+ }else if(hold){assert.equal(state.markerPreserved,true,'unknown mutation marker must remain');assert.equal(state.verified,false,'unknown result must not become verified');}else{
  assert.equal(state.cacheRows,total,'passive stale cache must adopt complete synthetic cloud generation');
  assert.equal(state.verified,true,'passive cloud generation must be independently verified');
- if(detail){
-  assert.ok(reads>=2,'detail must confirm against independent raw read');
+ {
+  assert.ok(reads>=2,'both pages must confirm against independent raw read');
   const stored=await page.evaluate(primary=>JSON.parse(sessionStorage.getItem(primary)||'[]'),primary);
   const index=new Map(stored.map(r=>[r.uid,r]));
   assert.equal(index.size,total,'no duplicate identities');
@@ -83,4 +95,4 @@ async function run(browser,file,total,hold){
  }
  }finally{await context.close();}
 }
-(async()=>{const browser=await chromium.launch({headless:true});try{const failures=[];for(const file of files){for(const [total,hold] of [[179,false],[183,false],[183,true]]){try{await run(browser,file,total,hold);}catch(e){failures.push({file,total,hold,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}assert.equal(failures.length,0,'all six scenarios must pass');}finally{await browser.close();}})().catch(e=>{console.error('A15 browser fixture failed:',e.message);process.exitCode=1;});
+(async()=>{const browser=await chromium.launch({headless:true});try{const failures=[];for(const file of files){for(const [total,hold,conflict=''] of [[179,false],[183,false],[183,true],[183,false,'newer'],[183,false,'attachment'],[183,false,'history']]){try{await run(browser,file,total,hold,conflict);}catch(e){failures.push({file,total,hold,conflict,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}assert.equal(failures.length,0,'all twelve scenarios must pass');}finally{await browser.close();}})().catch(e=>{console.error('A15 browser fixture failed:',e.message);process.exitCode=1;});
