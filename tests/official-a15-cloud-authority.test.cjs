@@ -57,4 +57,22 @@ test('A15 raw local guard is stable and detects changes in every unnormalized mi
  assert.match(src,/r835CollapseKnownLocalRows\(JSON\.parse\(JSON\.stringify\(localRaw\)\)/);
 });
 
- test('A15 register ordinary edit uses existing modal close handler after local save',()=>{const src=fs.readFileSync(path.join(__dirname,'..',pages[1]),'utf8');assert.match(src,/function closeEdit\(\)/);assert.match(src,/saveLocal\(\);closeEdit\(\);renderAll\(\);await authoritySync\("r706-base-edit"\)/);});
+ test('A15 register ordinary edit uses existing modal close handler after local save',()=>{const src=fs.readFileSync(path.join(__dirname,'..',pages[1]),'utf8');assert.match(src,/function closeEdit\(\)/);assert.match(src,/saveLocal\(\);closeEdit\(\);renderAll\(\);const ok=await authoritySync\("r706-base-edit"\);toast\(ok\?[^;]+\);return ok===true;/);});
+
+test('A16 register raw patch preserves unknown original fields and untouched projected defaults',()=>{
+ const src=fs.readFileSync(path.join(__dirname,'..',pages[1]),'utf8');
+ const start=src.indexOf('function rA16RegisterApplyChanges('),end=src.indexOf('function rA16RegisterArm(',start);assert.ok(start>=0&&end>start);
+ const stable=v=>JSON.stringify((function sort(x){return Array.isArray(x)?x.map(sort):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,sort(x[k])])):x;})(v));
+ const apply=new Function('rA15RegisterStable','rA16RegisterClone',src.slice(start,end)+';return rA16RegisterApplyChanges;')(stable,structuredClone);
+ const raw={uid:'u1',pk:'u1',項次:'7',主旨:'old',rev:10,updatedAt:10,deleted:false,unknown:'retain',文號__url:'https://fixture.invalid/file',文件處理歷程:[{階段UID:'s1',主旨:'old',deleted:false,unknown:'stage-retain'}],展延歷程:[{uid:'e1',rev:2,deleted:true}]};
+ const before={...structuredClone(raw),computedDefault:'',文件處理歷程:[{...raw.文件處理歷程[0],viewDefault:''}]};
+ const after=structuredClone(before);after.主旨='new';after.rev=11;after.updatedAt=11;after.文件處理歷程[0].主旨='new';delete after.unknown;
+ const result=apply(raw,before,after);
+ assert.deepEqual(result,{...raw,主旨:'new',rev:11,updatedAt:11,文件處理歷程:[{...raw.文件處理歷程[0],主旨:'new'}]});
+ assert.throws(()=>apply(raw,before,{...after,文件處理歷程:[]}),/A16_HISTORY_SCOPE/);
+ assert.equal(raw.主旨,'old');assert.equal(raw.文件處理歷程[0].主旨,'old');
+ assert.match(src,/if\(rA16RegisterReasons\.has\(why\)\)return await rA16RegisterRoundTrip/);
+ assert.match(src,/if\(!rA15RegisterSameRaw\(intent\.raw,baseline\)\)return hold\("original-generation-changed"\)/);
+ assert.match(src,/await cloudMerge\(\[intent\.target\],\{deadlineAt,runId,rawWorkerConfirmation:true,a16SingleMutation:true\}\)/);
+ assert.match(src,/if\(!rA15RegisterSameRaw\(expected,actual\)\)return hold\("readback-difference"\)/);
+});
