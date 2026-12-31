@@ -4,7 +4,7 @@
 // 9a460cefb00a013e460e4057bf647a774bc5b6d6.
 // No summary URL exemption: countersOnly=true. Bidirectional attachment guard
 // is conservative and not identical to the one-way production merge classifier.
-function rOfficialDuplicateReplayAttachmentSafe(before,after){
+function rOfficialDuplicateReplayAttachmentSafe(before,after,diagnostic){
  const record=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
  const deny=code=>{throw new Error(code);};
 const historyKeys=new Set(['文件處理歷程','documentStageHistory','stageHistory','監造回覆明細清單','展延歷程','extensionHistory','extensions']);
@@ -105,6 +105,7 @@ function assertOfficialOrdinaryAttachmentUnchanged(old,next){
  }
 }
 
+ if(diagnostic){try{const a=linkProjection(before),b=linkProjection(after);for(const [k,v] of a){const n=b.get(k);if(!n)diagnostic.removed++;else{if(n.value!==v.value)diagnostic.changed++;if(n.docNo!==v.docNo)diagnostic.documentBindingChanged++;if(v.inactive!==n.inactive)diagnostic.activityChanged++;}}for(const k of b.keys())if(!a.has(k))diagnostic.added++;}catch(e){if(e.message==='OFFICIAL_ATTACHMENT_TARGET_AMBIGUOUS')diagnostic.ambiguous++;else diagnostic.invalid++;}return false;}
  try{assertOfficialOrdinaryAttachmentUnchanged(before,after);return true;}catch(_e){return false;}
 }
 function rOfficialSyncComputedProjectionEqual(local,remote,hasMutation,countersOnly=false,legacyBlankNote=false){
@@ -155,7 +156,7 @@ function stable(v){
  return JSON.stringify(v);
 }
 function compareOffline(local,cloud,options={}){
- const out={status:'OBSERVATION_ONLY',invalid:false,authorizesSync:false,completeUidCoverage:false,localTotal:0,cloudTotal:0,matched:0,localOnly:0,cloudOnly:0,exact:0,counterOnly:0,attachmentGuardDifference:0,versionDifference:0,identityDifference:0,deletedDifference:0,historyDifference:0,otherDifference:0};
+ const out={status:'OBSERVATION_ONLY',invalid:false,authorizesSync:false,completeUidCoverage:false,localTotal:0,cloudTotal:0,matched:0,localOnly:0,cloudOnly:0,exact:0,counterOnly:0,attachmentGuardDifference:0,versionDifference:0,identityDifference:0,deletedDifference:0,historyDifference:0,otherDifference:0,attachmentTypes:{added:0,removed:0,changed:0,documentBindingChanged:0,activityChanged:0,ambiguous:0,invalid:0}};
  try{
   const index=rows=>{
    if(!Array.isArray(rows)||rows.length>5000)throw Error('invalid');
@@ -177,7 +178,7 @@ function compareOffline(local,cloud,options={}){
    const identity=stable(a.文號)!==stable(b.文號)||stable(a.pk)!==stable(b.pk)||stable(a.項次)!==stable(b.項次);
    const deleted=stable(a.deleted)!==stable(b.deleted);
    const history=historyKeys.some(k=>stable(a[k])!==stable(b[k]));
-   if(attachment)out.attachmentGuardDifference++;
+   if(attachment){out.attachmentGuardDifference++;rOfficialDuplicateReplayAttachmentSafe(a,b,out.attachmentTypes);}
    if(version)out.versionDifference++;
    if(identity)out.identityDifference++;
    if(deleted)out.deletedDifference++;

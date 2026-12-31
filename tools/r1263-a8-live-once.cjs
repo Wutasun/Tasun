@@ -40,16 +40,28 @@ async function execute({directory,account,baseline,approval,tokenProvider,transp
   }});
   if(result.status!=='OBSERVATION_ONLY'||result.rowsWritten!==0||calls!==1)return {status:'A8_READ_STOP',markerConsumed:consumed,requests:calls,authorizesSync:false};
   const c=result.comparison;
-  if(c.cloudTotal!==179||c.matched!==32||c.localOnly!==0||c.cloudOnly!==147||c.completeUidCoverage!==false)return {status:'A8_SCOPE_STOP',markerConsumed:consumed,requests:calls,authorizesSync:false};
+  const scopeMismatch=[];
+  if(c.cloudTotal!==179)scopeMismatch.push('CLOUD_TOTAL');
+  if(c.matched!==32)scopeMismatch.push('MATCHED');
+  if(c.localOnly!==0)scopeMismatch.push('LOCAL_ONLY');
+  if(c.cloudOnly!==147)scopeMismatch.push('CLOUD_ONLY');
+  if(c.completeUidCoverage!==false)scopeMismatch.push('COMPLETE_UID_COVERAGE');
+  if(scopeMismatch.length){
+   const comparison={};
+   for(const k of ['localTotal','cloudTotal','matched','localOnly','cloudOnly','exact','counterOnly','attachmentGuardDifference','versionDifference','identityDifference','deletedDifference','historyDifference','otherDifference']){
+    if(!Number.isSafeInteger(c[k])||c[k]<0)stop();comparison[k]=c[k];
+   }
+   comparison.completeUidCoverage=c.completeUidCoverage===true;
+   comparison.attachmentTypes={};
+   for(const k of ['added','removed','changed','documentBindingChanged','activityChanged','ambiguous','invalid']){
+    const n=c.attachmentTypes?.[k];if(!Number.isSafeInteger(n)||n<0)stop();comparison.attachmentTypes[k]=n;
+   }
+   return {status:'A8_SCOPE_STOP',markerConsumed:consumed,requests:calls,rowsWritten:0,fullCandidateCompared:false,authorizesSync:false,scopeMismatch,comparison};
+  }
   return {status:'PARTIAL_OBSERVATION_ONLY',markerConsumed:consumed,requests:calls,rowsWritten:0,fullCandidateCompared:false,authorizesSync:false,comparison:c};
  }catch(_){return {status:'A8_STOP',markerConsumed:consumed,requests:calls,authorizesSync:false};}
  finally{token='';}
 }
-async function main(){
- const [flag,directory,account,baseline]=process.argv.slice(2);
- if(process.argv.length!==6||flag!=='--owner-approved-a8-single-read'||!process.stdin.isTTY){console.log(JSON.stringify({status:'A8_STOP',authorizesSync:false}));process.exitCode=1;return;}
- const result=await execute({directory,account,baseline,approval:'OWNER_APPROVED_A8_SINGLE_READ',tokenProvider:()=>process.platform==='win32'?windowsHiddenToken():hiddenToken(),transport:nativeOnce});
- console.log(JSON.stringify(result));if(result.status!=='PARTIAL_OBSERVATION_ONLY')process.exitCode=1;
-}
+async function main(){console.log(JSON.stringify({status:'A8_STOP',authorizesSync:false}));process.exitCode=1;}
 module.exports={execute};
 if(require.main===module)main();
