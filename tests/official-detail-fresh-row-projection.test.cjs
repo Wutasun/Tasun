@@ -9,10 +9,10 @@ local[3].主旨='edited';local[3].文件處理歷程[0].主旨='edited';local[3]
 local[4].文件處理歷程[0].統包需回覆距今天數='2天';local[4].文件處理歷程[0].監造回覆明細清單[0].統包需回覆距今天數='2天';
 const marker={uid:'u3',scope:'row',reason:'detail-save-local',pageKey:'detail',resourceKey:'official-documents',rows:8,at:2,mutationRevision:2};
 function fixture(changeAfter=()=>{},activeMarker=marker,journalHold=false){
- const sent=[],cloud=structuredClone(raw);
- const build=Function('marker','sent','cloud','changeAfter','journalHold',[
+ const sent=[],cloud=structuredClone(raw),diagnostics=[];
+ const build=Function('marker','sent','cloud','changeAfter','journalHold','diagnostics',[
  'const RESOURCE_KEY="official-documents",PAGE_KEY="detail",window={},unsaved=false,rOfficialItemCapability=true;let r792PreferredProtocolId="";',
- 'const r1092ReadLocalMutation=()=>marker,rOfficialMutationSnapshot=()=>marker?JSON.stringify(marker):"",r792RecordSyncDiagnostic=()=>{},logicalKey=r=>r.文號,r865PureWorkerLogicalKey=logicalKey,r865PureWorkerRows=r=>r,r774Boolean=Boolean,dedupe=r=>r,r774ActiveCount=r=>r.length,r865PureWorkerDigest=()=>"fixture",r774HashText=()=>"fixture",normalizeText=v=>String(v??"").trim(),r835MetadataEquivalent=(a,b)=>a.uid===b.uid&&a.rev===b.rev&&a.updatedAt===b.updatedAt;',
+ 'const r1092ReadLocalMutation=()=>marker,rOfficialMutationSnapshot=()=>marker?JSON.stringify(marker):"",r792RecordSyncDiagnostic=(stage,detail)=>diagnostics.push({stage,...detail}),logicalKey=r=>r.文號,r865PureWorkerLogicalKey=logicalKey,r865PureWorkerRows=r=>r,r774Boolean=Boolean,dedupe=r=>r,r774ActiveCount=r=>r.length,r865PureWorkerDigest=()=>"fixture",r774HashText=()=>"fixture",normalizeText=v=>String(v??"").trim(),r835MetadataEquivalent=(a,b)=>a.uid===b.uid&&a.rev===b.rev&&a.updatedAt===b.updatedAt;',
  'const rOfficialSyncSubsetJournalHold=()=>journalHold,rOfficialItemNumber=r=>r.項次,r792OrderProtocolIds=x=>x,r792AssertRun=()=>{},r859ApplyDuplicateResolutionJournal=x=>x,r793EnsureUidLogicalKeyUniqueness=(_a,b)=>b,r792PrepareSyncRows=x=>structuredClone(x),rOfficialNewItemUids=()=>[],rOfficialAssertItemAssignments=()=>{},rOfficialAssertNoDeferredReplay=()=>{},rOfficialSyncBaseRejected=()=>false;',
  'const cloudMerge=async rows=>{sent.push(structuredClone(rows));for(const row of rows)cloud[cloud.findIndex(x=>x.uid===row.uid)]=structuredClone(row);},cloudRead=async()=>{changeAfter(cloud);return {rows:structuredClone(cloud),snapshots:[{rawRows:structuredClone(cloud)}]};};',
  cut('const R836_SEMANTIC_METADATA_KEYS=new Set(', ';')+';',
@@ -26,7 +26,7 @@ function fixture(changeAfter=()=>{},activeMarker=marker,journalHold=false){
  cut('async function r792AttemptAuthoritativeRoundTrip(','\nfunction r865LooksLikeR506ConcatenatedGeneration'),
  'return {plan:r837BuildMergePlan,readonly:typeof rOfficialReadOnlyProjectionAuthority==="function"?rOfficialReadOnlyProjectionAuthority:null,base:rOfficialFreshRowProjectionBase,roundtrip:r792AttemptAuthoritativeRoundTrip,proof:rOfficialPendingConfirmed,verify:r793VerifyExpectedSubset};'
  ].join('\n'));
- return {...build(activeMarker,sent,cloud,changeAfter,journalHold),sent,cloud};
+ return {...build(activeMarker,sent,cloud,changeAfter,journalHold,diagnostics),sent,cloud,diagnostics};
 }
 const run=(f,rows=local,uid='u3',baseline=raw)=>f.roundtrip(rows,['stable-v4'],1,10000,1,'stable-v4',raw,uid,baseline);
 test('fresh existing single edit: four computed-only non-target rows do not travel; independent raw readback and formal proof succeed',async()=>{
@@ -95,4 +95,23 @@ test('empty local proof does not waive pending, journal, nonempty intent or raw 
  for(const [mark,journal,base,intent] of [[marker,false,raw,[]],[null,true,raw,[]],[null,false,raw.slice(1),[]],[null,false,raw,projectionOnly.slice(1)],[null,false,raw,null]]){
   const f=fixture(undefined,mark,journal);const result=await f.roundtrip(projectionOnly,['stable-v4'],1,10000,1,'stable-v4',raw,'',base,intent,true);assert.equal(result,null,'unproven cold authority must return an explicit hold, not a verified result');assert.equal(f.sent.length,0);
  }
+});
+
+// R1263 evidence-shaped synthetic reproduction. This proves the classifier's
+// behavior, not the actual production attachment field or cause.
+const r1263Cloud=Array.from({length:179},(_,i)=>({uid:'fictional-r1263-'+i,文號:'QA-R1263-'+i,項次:i+1,rev:10,updatedAt:10,deleted:i>=32,主旨:'fixture',文號URL:'https://example.invalid/file-'+i}));
+function r1263Candidate(){const v=structuredClone(r1263Cloud);for(let i=0;i<15;i++)v[i]['距今日天數(監造)']='2天';return v;}
+test('R1263 synthetic 15 projection plus one attachment difference: all blocked without merge',()=>{
+ for(const change of [r=>r.文號URL='https://example.invalid/other',r=>delete r.文號URL,r=>r.附件='https://example.invalid/extra']){
+  const f=fixture(undefined,null),v=r1263Candidate();change(v[15]);const before=JSON.stringify([v,r1263Cloud]);
+  assert.throws(()=>f.plan(v,r1263Cloud,'fixture'),e=>e.code==='OFFICIAL_DELTA_SCOPE_UNCONFIRMED'&&e.status===409);
+  const hit=f.diagnostics.findLast(x=>x.stage==='official-delta-scope-blocked');
+  assert.ok(hit);assert.equal(hit.expectedTotal,179);assert.equal(hit.remoteTotal,179);assert.equal(hit.mergeCount,0);
+  assert.deepEqual(hit.reasons,{missing:0,deleted:0,content:16,metadata:0,metadataAdopted:0,projection:15,attachment:1,identity:0});
+  assert.equal(f.sent.length,0);assert.equal(JSON.stringify([v,r1263Cloud]),before);
+ }
+});
+test('R1263 synthetic counter-only control: zero merge plan is not itself authority',()=>{
+ const f=fixture(undefined,null),v=r1263Candidate(),plan=f.plan(v,r1263Cloud,'fixture');
+ assert.equal(plan.reasons.content,15);assert.equal(plan.reasons.projection,15);assert.equal(plan.reasons.attachment,0);assert.equal(plan.mergeCount,0);assert.equal(f.sent.length,0);
 });
