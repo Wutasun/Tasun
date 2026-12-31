@@ -11,7 +11,8 @@ async function run(browser,file,total,hold,conflict='',role='write',operation=''
  // only in intercepted synthetic HTML. No deployed source or role is changed.
  const hookAnchor='function canWrite(){';
  assert.equal(original.split(hookAnchor).length,2,'unique private capability function');
- const src=original.replace(hookAnchor,'window.__A15_FIXTURE_ACCESS__=()=>({role:readSession()?.role,write:canWrite(),admin:typeof canAdmin==="function"?canAdmin():null});window.__A17_FIXTURE_LIFECYCLE__={sync:reason=>authoritySync(reason),warm:target=>(typeof r1139PrepareWarmHandoff==="function"?r1139PrepareWarmHandoff(target,"a17-fixture"):r1139PrepareRegisterWarmHandoff(target,"a17-fixture")),adopt:()=>(typeof r1139AdoptWarmHandoff==="function"?r1139AdoptWarmHandoff("a17-fixture"):r1139AdoptRegisterWarmHandoff("a17-fixture"))};window.__A15_FIXTURE_MUTATION__={openEdit:uid=>openEdit(uid),saveEdit:()=>saveEdit(),deleteRow:uid=>deleteRow(uid),saveRegister:()=>saveRegister()};'+hookAnchor);
+ const inject=html=>html.replace(hookAnchor,'window.__A15_FIXTURE_ACCESS__=()=>({role:readSession()?.role,write:canWrite(),admin:typeof canAdmin==="function"?canAdmin():null});window.__A17_FIXTURE_LIFECYCLE__={sync:reason=>authoritySync(reason),warm:target=>(typeof r1139PrepareWarmHandoff==="function"?r1139PrepareWarmHandoff(target,"a17-fixture"):r1139PrepareRegisterWarmHandoff(target,"a17-fixture")),adopt:()=>(typeof r1139AdoptWarmHandoff==="function"?r1139AdoptWarmHandoff("a17-fixture"):r1139AdoptRegisterWarmHandoff("a17-fixture"))};window.__A15_FIXTURE_MUTATION__={openEdit:uid=>openEdit(uid),saveEdit:()=>saveEdit(),deleteRow:uid=>deleteRow(uid),saveRegister:()=>saveRegister()};'+hookAnchor);
+ const src=inject(original),other=files.find(f=>f!==file),otherOriginal=fs.readFileSync(path.join(root,other),'utf8'),otherBuild=otherOriginal.match(/"BUILD":"([^"]+)"/)?.[1];
  const detail=file===files[0];let remote=Array.from({length:total},(_,i)=>make(i,i>=32));
  if(operation)remote.forEach(row=>{row['是否需回覆']='否';row.文件處理歷程[0]['收/發文']='收文';row.文件處理歷程[0]['是否需回覆']='否';});
  const local=structuredClone(remote.slice(0,32));
@@ -23,8 +24,10 @@ async function run(browser,file,total,hold,conflict='',role='write',operation=''
  const context=await browser.newContext({serviceWorkers:'block',viewport:{width:1280,height:800}});
  let reads=0,merges=0,errors=0,mutationArmed=false,driftInjected=false;const sent=[];
  try{
- await context.addInitScript(({file,local,hold,primary,marker,role})=>{
+ await context.addInitScript(({file,local,hold,primary,marker,role,lifecycle})=>{
   if(location.origin!=='https://tasun-a15-fixture.invalid')return;
+  if(lifecycle==='cross-page'&&sessionStorage.getItem('a17-fixture-seeded')==='1')return;
+  if(lifecycle==='cross-page')sessionStorage.setItem('a17-fixture-seeded','1');
   const user='a15-fixture-user',at=Date.now(),session=JSON.stringify({user,username:user,role,at,token:'fictional-a15-fixture-token'});
   sessionStorage.setItem('tasunCurrentUser_v1',session);
   sessionStorage.setItem('tasunIndexLoginVerifiedAt_v1',String(at));
@@ -34,13 +37,14 @@ async function run(browser,file,total,hold,conflict='',role='write',operation=''
   sessionStorage.setItem('tasun_child_jump_lock_v1',JSON.stringify({ok:true,user,role,at,expiresAt:at+120000,target:file,fromPage:'汐東文件管理表.html'}));
   sessionStorage.setItem(primary,JSON.stringify(local));
   if(hold){const value=JSON.stringify({at,resourceKey:'official-documents',pageKey:file.includes('明細')?'xidong-official-doc-detail':'xidong-official-doc-register',uid:local[0].uid,docNo:local[0].文號,scope:'row',reason:'fixture-unknown',mutationRevision:900,rows:32});sessionStorage.setItem(marker,value);localStorage.setItem(marker,value);window.__A15_MARKER_BEFORE__=value;}
- },{file,local,hold,primary,marker,role});
+ },{file,local,hold,primary,marker,role,lifecycle});
  await context.route('**/*',async route=>{
   const req=route.request(),u=new URL(req.url()),method=req.method();
   const cors={'access-control-allow-origin':origin,'access-control-allow-credentials':'true','access-control-allow-methods':'POST, GET, OPTIONS','access-control-allow-headers':req.headers()['access-control-request-headers']||'content-type, authorization'};
   if(u.origin===origin&&method==='GET'){
    const name=decodeURIComponent(u.pathname.slice(1));
    if(name===file||name===file.replace(/\.html$/,''))return route.fulfill({contentType:'text/html; charset=utf-8',body:src});
+   if(lifecycle==='cross-page'&&(name===other||name===other.replace(/\.html$/,'')))return route.fulfill({contentType:'text/html; charset=utf-8',body:inject(otherOriginal)});
    const full=path.resolve(root,name);
    if(full.startsWith(root+path.sep)&&/\.(js|mjs|json|css)$/i.test(name)&&fs.existsSync(full)&&fs.statSync(full).isFile())return route.fulfill({path:full});
   }
@@ -126,7 +130,33 @@ async function run(browser,file,total,hold,conflict='',role='write',operation=''
  }
  if(lifecycle){
   const beforeReads=reads,beforeMerges=merges;
-  if(lifecycle==='passive-events'){
+  if(lifecycle==='cross-page'){
+   const target=origin+'/'+encodeURIComponent(other)+'?v='+encodeURIComponent(otherBuild)+'&_from=xidong-doc-manager';
+   const prepared=await page.evaluate(({target,other,file})=>{
+    const ok=window.__A17_FIXTURE_LIFECYCLE__.warm(target);
+    // Fixture-only child ticket; preserve existing session, cache and receipt.
+    const user='a15-fixture-user',at=Date.now();
+    sessionStorage.setItem('tasun_direct_open_verified_r710::'+other,JSON.stringify({ok:true,user,at}));
+    sessionStorage.setItem('tasun_child_jump_lock_v1',JSON.stringify({ok:true,user,role:'write',at,expiresAt:at+120000,target:other,fromPage:file}));
+    return ok;
+   },{target,other,file});
+   assert.equal(prepared,true,'source verified handoff prepared');
+   await page.goto(target,{waitUntil:'domcontentloaded'});
+   assert.equal(decodeURIComponent(new URL(page.url()).pathname.slice(1)),other,'destination reached without login redirect');
+   const destinationDetail=!detail;
+   await page.waitForFunction(detail=>{const s=detail?window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return s?.pending===false&&(s.verified===true||/同步未完成|待管理者同步/.test(String(s.message||'')));},destinationDetail,{timeout:60000});
+   const dest=await page.evaluate(({detail,primary})=>{const w=window,s=detail?w.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:w.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return {verified:s?.verified===true,pending:s?.pending===true,role:w.__A15_FIXTURE_ACCESS__().role,rows:JSON.parse(sessionStorage.getItem(primary)||'[]').length,warm:s?.warmHandoff===true};},{detail:destinationDetail,primary});
+   console.log('A17_CROSS_PAGE '+JSON.stringify({from:file,to:other,reads:reads-beforeReads,merges:merges-beforeMerges,...dest}));
+   assert.equal(dest.verified,true,'destination has verified cloud scope');assert.equal(dest.rows,total);assert.equal(dest.role,role);assert.equal(merges,beforeMerges,'navigation is read-only');assert.ok(reads-beforeReads<=2,'navigation read budget');
+   const before=structuredClone(remote),readAtEdit=reads;mutationArmed=true;
+   const saved=await page.evaluate(async()=>{const api=window.__A15_FIXTURE_MUTATION__;api.openEdit('a15-0');const subject=document.querySelector('#editForm [name="主旨"]');if(!subject)throw Error('destination subject control missing');subject.value='A17CROSSPAGE';subject.dispatchEvent(new Event('input',{bubbles:true}));return await api.saveEdit();});
+   console.log('A17_CROSS_PAGE_EDIT_START '+JSON.stringify({from:file,to:other,saved:saved??null}));
+   assert.equal(saved,true,'destination ordinary edit must be available without manual refresh');
+   if(destinationDetail)await page.waitForFunction(()=>window.__TASUN_R1111_EDIT_DURABLE_COMMIT__?.cloudVerified===true,{},{timeout:60000});
+   const final=await page.evaluate(detail=>{const s=detail?window.__TASUN_R774_DATASET_ROUNDTRIP_STATE__:window.__TASUN_REGISTER_R852_ROUNDTRIP_STATE__;return {verified:s?.verified===true,pending:s?.pending===true};},destinationDetail);
+   console.log('A17_CROSS_PAGE_EDIT '+JSON.stringify({from:file,to:other,reads:reads-readAtEdit,merges:merges-beforeMerges,sent:sent.length,errors,...final}));
+   assert.equal(final.verified,true);assert.equal(final.pending,false);assert.equal(merges-beforeMerges,1);assert.equal(sent.length,1);assert.equal(sent[0].uid,'a15-0');assert.ok(reads-readAtEdit>=2);assert.equal(remote[0].主旨,'A17CROSSPAGE');assert.deepEqual(remote.slice(1),before.slice(1));assert.equal(errors,0);return;
+  }else if(lifecycle==='passive-events'){
    await page.evaluate(()=>{for(let i=0;i<6;i++){window.dispatchEvent(new Event('focus'));window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));document.dispatchEvent(new Event('visibilitychange'));}});
    await page.waitForTimeout(700);
    assert.equal(reads,beforeReads,'focus/pageshow/visible events must not start business reads');
@@ -192,4 +222,4 @@ async function run(browser,file,total,hold,conflict='',role='write',operation=''
  }
  }finally{await context.close();}
 }
-(async()=>{const browser=await chromium.launch({headless:true});try{const failures=[];for(const file of files){for(const [total,hold,conflict='',role='write'] of [[179,false],[183,false],[183,true],[183,false,'newer'],[183,false,'attachment'],[183,false,'history'],[183,false,'drift'],[183,false,'','admin'],[183,false,'','read'],[183,true,'','admin'],[183,true,'','read']]){try{await run(browser,file,total,hold,conflict,role);}catch(e){failures.push({file,total,hold,conflict,role,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}for(const file of files){for(const [role,operation] of [['admin','edit'],['write','edit'],['read','edit'],['admin','delete'],['write','delete'],['read','delete'],...(file===files[1]?[['admin','add'],['write','add'],['read','add']]:[])]){try{await run(browser,file,32,false,'',role,operation);}catch(e){failures.push({file,role,operation,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}for(const file of files){try{await run(browser,file,32,false,'','write','edit',true);}catch(e){failures.push({file,role:'write',operation:'edit',baseDrift:true,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}for(const file of files){for(const lifecycle of ['passive-events','single-flight','cold-receipt','hide-during-read']){try{await run(browser,file,183,false,'','write','',false,lifecycle);}catch(e){failures.push({file,lifecycle,message:e.message});console.error('A17_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}assert.equal(failures.length,0,'all passive, explicit mutation and lifecycle scenarios must pass');}finally{await browser.close();}})().catch(e=>{console.error('A15 browser fixture failed:',e.message);process.exitCode=1;});
+(async()=>{const browser=await chromium.launch({headless:true});try{const failures=[];for(const file of files){for(const [total,hold,conflict='',role='write'] of [[179,false],[183,false],[183,true],[183,false,'newer'],[183,false,'attachment'],[183,false,'history'],[183,false,'drift'],[183,false,'','admin'],[183,false,'','read'],[183,true,'','admin'],[183,true,'','read']]){try{await run(browser,file,total,hold,conflict,role);}catch(e){failures.push({file,total,hold,conflict,role,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}for(const file of files){for(const [role,operation] of [['admin','edit'],['write','edit'],['read','edit'],['admin','delete'],['write','delete'],['read','delete'],...(file===files[1]?[['admin','add'],['write','add'],['read','add']]:[])]){try{await run(browser,file,32,false,'',role,operation);}catch(e){failures.push({file,role,operation,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}for(const file of files){try{await run(browser,file,32,false,'','write','edit',true);}catch(e){failures.push({file,role:'write',operation:'edit',baseDrift:true,message:e.message});console.error('A15_CASE_FAILED',JSON.stringify(failures.at(-1)));}}for(const file of files){for(const lifecycle of ['passive-events','single-flight','cold-receipt','hide-during-read']){try{await run(browser,file,183,false,'','write','',false,lifecycle);}catch(e){failures.push({file,lifecycle,message:e.message});console.error('A17_CASE_FAILED',JSON.stringify(failures.at(-1)));}}}for(const file of files){try{await run(browser,file,183,false,'','write','edit',false,'cross-page');}catch(e){failures.push({file,lifecycle:'cross-page',message:e.message});console.error('A17_CASE_FAILED',JSON.stringify(failures.at(-1)));}}assert.equal(failures.length,0,'all passive, explicit mutation, lifecycle and cross-page scenarios must pass');}finally{await browser.close();}})().catch(e=>{console.error('A15 browser fixture failed:',e.message);process.exitCode=1;});
