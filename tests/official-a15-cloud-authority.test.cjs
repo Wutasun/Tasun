@@ -76,3 +76,16 @@ test('A16 register raw patch preserves unknown original fields and untouched pro
  assert.match(src,/await cloudMerge\(\[intent\.target\],\{deadlineAt,runId,rawWorkerConfirmation:true,a16SingleMutation:true\}\)/);
  assert.match(src,/if\(!rA15RegisterSameRaw\(expected,actual\)\)return hold\("readback-difference"\)/);
 });
+
+test('A17 mismatched or pending receipt cannot confirm either page',()=>{
+ for(const [index,page] of pages.entries()){
+  const src=fs.readFileSync(path.join(__dirname,'..',page),'utf8'),name=index===0?'r1092ReusableVerifiedReceipt':'r1090ReusableVerifiedReceipt',read=index===0?'r1092ReadLocalMutation':'r1089ReadLocalMutation',key=index===0?'R1092_LOCAL_MUTATION_KEY':'R1089_LOCAL_MUTATION_KEY';
+  const start=src.indexOf('function '+name+'('),end=src.indexOf('\n}',start);assert.ok(start>=0&&end>start);
+  let receipt={at:100,build:'fixture',rows:1,remoteRows:1},pending=null;
+  const store={getItem:()=>pending};
+  const get=new Function('getR519ExternalCloudConfirmed',read,'rows','BUILD','r865PureWorkerDigest','window','sessionStorage','localStorage',key,src.slice(start,end+2)+';return '+name+';')(()=>receipt,()=>null,[{uid:'u1',deleted:false}], 'fixture',()=> 'digest',{},store,store,'marker');
+  assert.ok(get(),'matching receipt accepted');
+  for(const r of [{rows:999,remoteRows:999},{rows:1,remoteRows:999},{rows:0,remoteRows:0},{rows:undefined,remoteRows:undefined}]){receipt={at:100,build:'fixture',...r};assert.equal(get(),null);}
+  receipt={at:100,build:'fixture',rows:1,remoteRows:1};pending='malformed';assert.equal(get(),null);
+ }
+});
