@@ -1,0 +1,80 @@
+name: A19-8 exact Staging Worker integration (no deployment)
+on:
+  pull_request:
+    branches: [fix/staging-official-dataset-readonly-a723]
+permissions:
+  contents: read
+jobs:
+  integration:
+    if: github.head_ref == 'test/a198-staging-worker-projection-20270101' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 3e5b1b9234c35e29a1a2de08d7cd9ca79c6bc6a3
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 036d5d72d0ad1faa7a8776720b6eed9c5488501c
+          path: approved
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 945bdab52ccc1615e0852ebcf5134eda25c875b0
+          path: pinned
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.14.0'
+      - name: Verify exact insertion and unchanged historical baseline
+        run: |
+          python3 -I - <<'PY'
+          from pathlib import Path
+          import subprocess
+          root=Path('candidate')
+          old=Path('baseline/tasun-api/worker_tasun.js').read_bytes()
+          src=Path('approved/tasun-api/worker_tasun.js').read_bytes()
+          new=(root/'tasun-api/worker_tasun.js').read_bytes()
+          tag=b'      // A-19-7 isolated candidate.'
+          marker='      // r86：正式同步端點先自動確認 D1 基本表存在'.encode()
+          assert old.count(marker)==1 and src.count(tag)==1
+          route=src[src.index(tag):src.index(marker)]
+          assert new==old.replace(marker,route+marker,1)
+          assert new.index(b'const {handleOfficialDatasetReadonly}') < new.index(b'const {handleA197Candidate}') < new.index(b'await ensureSchema(env)')
+          transfer=["tasun-api/official-projection-a197-static.mjs","tasun-api/official-projection-readonly-a197-candidate.mjs","tests/fixtures/a197-verify-static.cjs","tests/official-a197-projection-readonly.test.mjs","tests/official-a197-projection-worker.test.mjs"]
+          for path in transfer:
+              assert (root/path).read_bytes()==(Path('approved')/path).read_bytes()
+          allowed=set(transfer+['tasun-api/worker_tasun.js','.github/workflows/official-a198-staging-integration.yml','docs/A19_8_STAGING_WORKER_INTEGRATION.md'])
+          def tree(folder):
+              out=subprocess.check_output(['git','-C',folder,'ls-tree','-r','-z','HEAD'])
+              return {p.split(b'\t',1)[1].decode():p.split(b'\t',1)[0] for p in out.split(b'\0') if p}
+          a,b=tree('baseline'),tree('candidate')
+          assert {p for p in set(a)|set(b) if a.get(p)!=b.get(p)}==allowed
+          assert subprocess.check_output(['git','-C','candidate','rev-parse','HEAD^']).decode().strip()=='3e5b1b9234c35e29a1a2de08d7cd9ca79c6bc6a3'
+          import tomllib
+          s=tomllib.loads((root/'tasun-api/wrangler.staging.toml').read_text())
+          p=tomllib.loads((root/'tasun-api/wrangler.toml').read_text())
+          assert s['name']=='tasun-worker-staging' and p['name']=='tasun-worker'
+          assert s['d1_databases'][0]['database_id'] not in {d['database_id'] for d in p['d1_databases']}
+          assert s['vars'].get('TASUN_OFFICIAL_DATASET_DIAGNOSTIC_ENABLED','0')=='0'
+          assert s['vars'].get('TASUN_A197_PROJECTION_ENABLED','0')=='0'
+          print('PASS exact authorized delta, historical route and config preserved')
+          PY
+      - name: Verify pinned projector and run affected isolated regression
+        run: |
+          node --expose-internals candidate/tests/fixtures/a197-verify-static.cjs pinned/汐東收發文明細表.html candidate/tasun-api/official-projection-a197-static.mjs
+          cd candidate
+          node --test tests/official-a197-projection-readonly.test.mjs tests/official-a197-projection-worker.test.mjs tests/official-dataset-readonly-a723.test.mjs
+      - name: Full repository regression in disposable checkout (no publish)
+        working-directory: candidate
+        run: |
+          TASUN_CHANGED_FILES=publish-version_tasun_project_autoscan.mjs node publish-version_tasun_project_autoscan.mjs
+          node publish-version_tasun_project_autoscan.mjs --verify-only
+          node --test tests/*.test.*
