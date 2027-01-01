@@ -117,11 +117,11 @@ project='tasun-g3-pr104-preview'; branch='tasun-auth-roster-preview'; ident='e70
 target={'id':ident,'environment':'preview','project_name':project,'created_on':'2026-12-30T07:19:16Z','deployment_trigger':{'metadata':{'branch':branch,'commit_hash':'38431862843484e66f96a52372d76e9487d24ccb'}},'latest_stage':{'status':'success'},'aliases':[branch+'.'+project+'.pages.dev'],'env_vars':{'private':'fixture-secret-never-print'}}
 class Response(io.BytesIO):
     status=200
-calls=[]
+fixture_calls=[]
 def handle(req,timeout=15):
     assert req.get_method()=='GET'
     u=urllib.parse.urlsplit(req.full_url); assert u.scheme=='https' and u.netloc=='api.cloudflare.com'
-    calls.append(u.path+'?'+u.query)
+    fixture_calls.append(u.path+'?'+u.query)
     if u.path.endswith('/projects/'+project):
         result={'name':project,'production_branch':'other' if mode=='wrong-project' else 'main'}
         value={'success':True,'result':result,'env_vars':{'private':'fixture-secret-never-print'}}
@@ -142,8 +142,8 @@ def handle(req,timeout=15):
 class Client:
     open=staticmethod(handle)
 urllib.request.build_opener=lambda *args:Client()
-exec(compile(sys.stdin.read(),'actual-diagnostic','exec'))
-assert len(calls)==(6 if mode=='full' else 4)
+exec(compile(sys.stdin.read(),'actual-diagnostic','exec'),{'__name__':'__main__'})
+assert len(fixture_calls)==(6 if mode=='full' else 4)
 `;
  const run=mode=>spawnSync('python3',['-c',fixture,mode],{input:code,encoding:'utf8',timeout:10000});
  for(const mode of ['missing','string','float','missing-info','full']){
