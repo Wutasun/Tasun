@@ -1,0 +1,7 @@
+# A-19-7 isolated diagnostic contract — not deployable
+
+Baseline main 52eb47102cb569c5230f7c68a4004439cbc53019; pinned PR #249 945bdab52ccc1615e0852ebcf5134eda25c875b0, detail HTML blob e0a2cfcca93e2aae66effb27038d39fac1fa1e01. Rules: AGENTS.md and docs/TASUN_SITE_CHANGE_RULES.md sections 1, 3–6, 9. Historical #75 Worker and A-7-37 evidence retained; #101 Pages and #100 rollback unchanged.
+
+New candidate has no route registration or configuration. Separate default-off flags, exact staging host/project/origin, bounded empty POST, signed Admin with both explicit page grants, two identical scoped eight-row snapshots and reauthorization. Fixed SELECTs only, fake DB tests. Adapter receives cloned hydrated rows only, not request, env, DB or credentials. Output fixed field names/type/count/stage, unknown names collapsed; only observed 8/4/0/candidate-mismatch signature accepted. No raw values.
+
+Blocker: exact frontend core is about 1.19 million characters with browser startup, persistence and network code. No runtime eval, no assumption that Node VM is supported in Worker, no copying entire UI or exposing raw rows to the client. The synthetic adapter tests are only a contract. Before route registration or deployment, prove a statically isolated source-equivalent projector, deterministic clock/timezone, no real IO and zero-write actual Worker integration ahead of ensureSchema. No historical diagnostic changes or re-enablement. No live SQL, deployment, merge, secrets, permissions or data changes. Rollback: discard draft branch; no deployed rollback.
