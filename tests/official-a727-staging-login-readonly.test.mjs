@@ -149,9 +149,14 @@ test('diagnostic stays disabled after ordinary fixture login by default',async()
 // CI exercises the original login path and proves the same fixture catches schema attempts.
 test('red control original login reaches initialization and fails the zero-write fixture',async()=>{
  const source=readFileSync(new URL('../tasun-api/worker_tasun.js',import.meta.url),'utf8');
- const regions=[...source.matchAll(/^([ \t]*)\/\/ A-7-27 BEGIN [^\n]+\n[\s\S]*?^\1\/\/ A-7-27 END [^\n]+\n/gm)];
+ // Remove only the byte-exact A-19-7 route added after the historical A-7-24 baseline.
+ const a197Route="      // A-19-7 isolated candidate. Default disabled; intercept before any schema/bootstrap.\n      if (path === '/api/tasun/official-documents/projection-readonly-a197' || path.startsWith('/api/tasun/official-documents/projection-readonly-a197/')) {\n        const headers = new Headers(cors);\n        headers.set('Cache-Control','no-store');\n        try {\n          const {handleA197Candidate}=await import('./official-projection-readonly-a197-candidate.mjs');\n          const adapter=await import('./official-projection-a197-static.mjs');\n          const result=await handleA197Candidate({request,env,hydrateRow,dedupeHydratedRows,adapter,\n            requireSession:()=>requireSession(request,env,{requireAdmin:true,allowAccessHeader:false,allowBrowserSessionBridge:false})});\n          return json(result.body,result.status,headers);\n        } catch (_) { return json({ok:false,error:'DIAGNOSTIC_UNAVAILABLE'},503,headers); }\n      }\n\n";
+ assert.equal(source.split(a197Route).length,2);
+ assert.ok(source.includes(a197Route+"      // r86：正式同步端點先自動確認 D1 基本表存在"));
+ const historicalSource=source.replace(a197Route,'');
+ const regions=[...historicalSource.matchAll(/^([ \t]*)\/\/ A-7-27 BEGIN [^\n]+\n[\s\S]*?^\1\/\/ A-7-27 END [^\n]+\n/gm)];
  assert.equal(regions.length,4);
- let baseline=source;
+ let baseline=historicalSource;
  for(const [region] of regions){
   const original=region.includes('INITIALIZATION')?'      await ensureSchema(env);\n':'';
   baseline=baseline.replace(region,original);
