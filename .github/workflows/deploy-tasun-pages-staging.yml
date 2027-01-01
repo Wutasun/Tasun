@@ -280,6 +280,7 @@ jobs:
               # A18-3: the API list is paginated; exact detail and live alias
               # ownership must agree with a complete, bounded preview listing.
               from datetime import datetime, timezone
+              from time import monotonic
               base = f"https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/{project}/deployments"
               rollback_id = 'e70d0008-bd3d-4169-8378-1f6c99d1701b'
               rollback_sha = '38431862843484e66f96a52372d76e9487d24ccb'
@@ -322,23 +323,34 @@ jobs:
                       return v.astimezone(timezone.utc)
                   except (KeyError, TypeError, ValueError, AttributeError):
                       raise SystemExit('Rollback deployment timestamp invalid') from None
+              # A18-6: explicit resource budget; all declared rows must be scanned.
               seen, matches = set(), []
-              page_size, max_pages = 25, 40
-              declared_pages = None
+              page_size, max_pages = 25, 64
+              scan_deadline = monotonic() + 180
+              declared_pages = declared_count = None
               for page in range(1, max_pages + 1):
+                  if monotonic() >= scan_deadline:
+                      raise SystemExit('Rollback pagination time budget exceeded')
                   listing = get_json(f'{base}?env=preview&page={page}&per_page={page_size}')
+                  if monotonic() >= scan_deadline:
+                      raise SystemExit('Rollback pagination time budget exceeded')
                   items, info = listing.get('result'), listing.get('result_info')
                   if not isinstance(items, list) or len(items) > page_size or not isinstance(info, dict):
                       raise SystemExit('Rollback pagination response invalid')
-                  if info.get('page') != page or info.get('per_page') != page_size or info.get('count') != len(items):
+                  if any(type(info.get(k)) is not int for k in ('page','per_page','count','total_pages','total_count')):
+                      raise SystemExit('Rollback pagination metadata invalid')
+                  if info['page'] != page or info['per_page'] != page_size or info['count'] != len(items):
                       raise SystemExit('Rollback pagination response mismatch')
-                  total = info.get('total_pages')
-                  if type(total) is not int or total < page or total > max_pages:
+                  total, count = info['total_pages'], info['total_count']
+                  if not page <= total <= max_pages or not 1 <= count <= max_pages * page_size:
                       raise SystemExit('Rollback pagination incomplete or exceeds bound')
-                  if declared_pages is not None and total != declared_pages:
+                  if total != (count + page_size - 1) // page_size:
+                      raise SystemExit('Rollback pagination totals inconsistent')
+                  if declared_pages is not None and (total != declared_pages or count != declared_count):
                       raise SystemExit('Rollback pagination changed during scan')
-                  declared_pages = total
-                  if page < total and len(items) != page_size:
+                  declared_pages, declared_count = total, count
+                  expected_count = min(page_size, count - (page - 1) * page_size)
+                  if len(items) != expected_count:
                       raise SystemExit('Rollback pagination incomplete')
                   for d in items:
                       m = metadata(d)
@@ -352,6 +364,8 @@ jobs:
                       break
               else:
                   raise SystemExit('Rollback pagination incomplete or exceeds bound')
+              if len(seen) != declared_count:
+                  raise SystemExit('Rollback pagination unique count mismatch')
               if not matches:
                   raise SystemExit('Rollback deployment not confirmed')
               latest_time = max(created(d) for d in matches)
@@ -363,7 +377,7 @@ jobs:
               verify_exact(detail)
               if created(detail) != created(latest[0]) or not isinstance(detail.get('aliases'), list) or alias not in detail['aliases']:
                   raise SystemExit('Rollback alias ownership not confirmed')
-              print(f'Rollback listing verified: {page} page(s); exact ID and alias confirmed.')
+              print(f'Rollback listing verified: {page} page(s), {len(seen)} unique records; exact ID and alias confirmed.')
               print('Verified #95 rollback deployment metadata.')
           PY
 

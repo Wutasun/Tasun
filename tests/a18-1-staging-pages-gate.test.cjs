@@ -44,6 +44,9 @@ target={'id':ident,'environment':'preview','project_name':project,'created_on':'
 other=[{**copy.deepcopy(target),'id':f'fixture-{i}','deployment_trigger':{'metadata':{'branch':'unrelated-preview','commit_hash':'f'*40}}} for i in range(25)]
 first,second=other,[copy.deepcopy(target)]
 detail=copy.deepcopy(target)
+big=mode.startswith('big-')
+big_count=1600 if mode=='big-limit' else 1140
+big_pages=(big_count+24)//25
 if mode=='newer':
     first[0]=copy.deepcopy(target); first[0]['id']='newer'; first[0]['created_on']='2026-12-31T07:19:16Z'
 if mode=='wrong-sha': second[0]['deployment_trigger']['metadata']['commit_hash']='f'*40
@@ -69,10 +72,27 @@ def handle(req,timeout=20):
         assert u.path.endswith('/deployments')
         q=urllib.parse.parse_qs(u.query)
         page=int(q.get('page',['1'])[0])
-        rows=first if page==1 else second
-        value={'success':True,'result':rows,'result_info':{'page':page,'per_page':25,'count':len(rows),'total_pages':2}}
+        if big:
+            rows=[{**copy.deepcopy(other[0]),'id':f'big-{i}'} for i in range((page-1)*25,min(page*25,big_count))]
+            if page==4: rows[5]=copy.deepcopy(target)
+            if mode=='big-newer' and page==big_pages:
+                rows[0]=copy.deepcopy(target); rows[0]['id']='later'; rows[0]['created_on']='2026-12-31T07:19:16Z'
+            if mode=='big-duplicate' and page==big_pages: rows[0]['id']='big-0'
+            if mode=='big-short-last' and page==big_pages: rows.pop()
+            info={'page':page,'per_page':25,'count':len(rows),'total_pages':big_pages,'total_count':big_count}
+            if mode=='big-count-changed' and page==2: info['total_count']-=1
+            if mode=='big-inconsistent' and page==1: info['total_pages']+=1
+            if mode=='big-missing-count' and page==1: info.pop('total_count')
+            if mode=='big-boolean' and page==1: info['page']=True
+            if mode=='big-float' and page==1: info['total_count']=float(big_count)
+            if mode=='big-zero' and page==1: info['total_count']=0
+            if mode=='big-over' and page==1: info.update(total_count=1601,total_pages=65)
+            value={'success':True,'result':rows,'result_info':info}
+        else:
+            rows=first if page==1 else second
+            value={'success':True,'result':rows,'result_info':{'page':page,'per_page':25,'count':len(rows),'total_pages':2,'total_count':26}}
         if mode=='wrong-page' and page==2: value['result_info']['page']=1
-        if mode=='over-limit': value['result_info']['total_pages']=41
+        if mode=='over-limit': value['result_info'].update(total_pages=65,total_count=1601)
         if mode=='changed-pages' and page==2: value['result_info']['total_pages']=3
         if mode=='missing-info': value.pop('result_info')
         if mode=='api-failure': value['success']=False
@@ -81,12 +101,20 @@ urllib.request.urlopen=handle
 class Client:
     open=staticmethod(handle)
 urllib.request.build_opener=lambda *args: Client()
-exec(compile(sys.stdin.read(),'actual-workflow','exec'))
-assert len(calls)==4 and 'page=2' in calls[2] and calls[3].endswith('/'+ident+'?')
+if mode=='big-timeout':
+    import time
+    ticks=iter([0,0,181])
+    time.monotonic=lambda:next(ticks)
+exec(compile(sys.stdin.read(),'actual-workflow','exec'),{'__name__':'__main__'})
+assert len(calls)==(big_pages+2 if big else 4) and 'page=2' in calls[2] and calls[-1].endswith('/'+ident+'?')
 `;
  const run=mode=>spawnSync('python3',['-c',fixture,mode],{input:code,encoding:'utf8',timeout:10000});
  const good=run('good');assert.equal(good.status,0,good.stderr);assert.match(good.stdout,/exact ID and alias confirmed/);
- for(const mode of ['newer','wrong-sha','wrong-id','wrong-project','failed','wrong-alias','wrong-detail-sha','missing','duplicate','short-first','wrong-page','over-limit','changed-pages','missing-info','api-failure']){
+ for(const mode of ['big-good','big-limit']){
+  const r=run(mode);assert.equal(r.status,0,mode+': '+r.stderr);
+  assert.match(r.stdout,mode==='big-good'?/46 page\(s\), 1140 unique records/:/64 page\(s\), 1600 unique records/);
+ }
+ for(const mode of ['newer','wrong-sha','wrong-id','wrong-project','failed','wrong-alias','wrong-detail-sha','missing','duplicate','short-first','wrong-page','over-limit','changed-pages','missing-info','api-failure','big-newer','big-duplicate','big-short-last','big-count-changed','big-inconsistent','big-missing-count','big-boolean','big-float','big-zero','big-over','big-timeout']){
   const result=run(mode);assert.equal(result.status,1,mode+': '+result.stdout+' '+result.stderr);
   assert.doesNotMatch(result.stdout,/exact ID and alias confirmed/);
  }
