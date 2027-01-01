@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {BASE,REF,DEPLOYMENT,VERSION,D1,verifyDispatch,verifyLive,makeGet} from '../scripts/a199-staging-worker-preflight.mjs';
+import {BASE,REF,DEPLOYMENT,VERSION,D1,verifyDispatch,verifyLive,makeGet,formatFailure} from '../scripts/a199-staging-worker-preflight.mjs';
 const sha='a'.repeat(40),env={GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:REF,GITHUB_REPOSITORY:'Wutasun/Tasun',CONFIRM_STAGING:'true',CONFIRM_ISOLATION:'true',EXPECTED_SHA:sha,GITHUB_SHA:sha,EXPECTED_DEPLOYMENT:DEPLOYMENT,EXPECTED_VERSION:VERSION};
 const changes=['.github/workflows/deploy-tasun-worker-staging.yml','.github/workflows/official-a198-staging-integration.yml','scripts/a199-staging-worker-preflight.mjs','tests/official-a199-staging-worker-preflight.test.mjs'];
 const hashes={staging:'b14e05eeb0d82d029a91af7c44aabbd70559122b',production:'2a3093e134fcae8ae1e442d5bebd40ff639f34a8'};
@@ -23,3 +23,33 @@ test('API error fails closed',async()=>assert.rejects(()=>verifyLive(async()=>({
 test('fixed GET only, no redirect, no arbitrary path',async()=>{let called=0;const get=makeGet('a'.repeat(32),'fictional',async (u,o)=>{called++;assert.match(u,/^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/a{32}\/workers\/scripts\/tasun-worker-staging\/deployments$/);assert.equal(o.method,'GET');assert.equal(o.redirect,'error');return {status:200,text:async()=>'{"success":true}'};});await get('/deployments');await assert.rejects(()=>get('/other'));assert.equal(called,1);});
 test('missing credential rejected',()=>assert.throws(()=>makeGet('a'.repeat(32),'',()=>{})));
 test('A199 branch cannot reach deploy action',()=>{const w=readFileSync(new URL('../.github/workflows/deploy-tasun-worker-staging.yml',import.meta.url),'utf8');assert.ok(w.includes("if: "+'$'+"{{ github.ref != '"+REF+"' }}"));const job=w.slice(w.indexOf('  a199-preflight:'));assert.ok(job.includes("if: "+'$'+"{{ github.ref == '"+REF+"' }}"));assert.doesNotMatch(job,/wrangler-action|wrangler deploy|curl |workflow_dispatch:/);assert.match(job,/node scripts\/a199-staging-worker-preflight\.mjs/);});
+
+test('diagnostics classify each rejected stage; no raw values',async()=>{
+ for(const [stage,code,change] of [
+  ['deployment-list-initial','ACTIVE_BASELINE',f=>f.list.deployments[0].id='PRIVATE_DEPLOYMENT'],
+  ['deployment-detail','ACTIVE_BASELINE',f=>f.detail.id='PRIVATE_DETAIL'],
+  ['rollback-list','ROLLBACK_NOT_LATEST_DEPLOYABLE',f=>f.versions.items=[{id:'PRIVATE_VERSION'}]],
+  ['version-detail','BINDING_SCHEMA',f=>delete f.version.resources.bindings],
+  ['settings','DIAGNOSTIC_NOT_DISABLED',f=>f.settings.bindings.push({name:'TASUN_A197_PROJECTION_ENABLED',type:'plain_text',text:'PRIVATE_FLAG'})]
+ ]){
+  const f=fixture();change(f);
+  await assert.rejects(()=>verifyLive(f.get),e=>{const report=formatFailure(e);assert.equal(report.stage,stage);assert.equal(report.code,code);assert.equal(report.deployAuthorized,false);assert.ok(report.responseShape);assert.doesNotMatch(JSON.stringify(report),/PRIVATE_|AUTH_SECRET/);return true;});
+ }
+});
+test('final deployment drift is distinctly identified',async()=>{const f=fixture(),get=f.get;await assert.rejects(()=>verifyLive(async p=>{if(p==='/deployments'&&f.calls.length>0)f.list.deployments[0].id='PRIVATE_DRIFT';return get(p);}),e=>{assert.equal(formatFailure(e).stage,'deployment-list-final');return true;});});
+test('array result vs expected envelope reports types, not provider strings or keys',async()=>{
+ const get=makeGet('a'.repeat(32),'PRIVATE_TOKEN',async()=>({status:200,text:async()=>JSON.stringify({success:true,errors:[],result:[{id:'PRIVATE_ID',PRIVATE_KEY:'PRIVATE_VALUE',versions:[]} ]})}));
+ await assert.rejects(()=>verifyLive(get),e=>{const v=formatFailure(e);assert.equal(v.code,'API_RESPONSE');assert.equal(v.stage,'deployment-list-initial');assert.equal(v.httpStatus,200);assert.equal(v.responseShape.result,'array');assert.equal(v.responseShape.resultArray.count,1);assert.equal(v.responseShape.resultArray.first.id,'string');assert.doesNotMatch(JSON.stringify(v),/PRIVATE_/);return true;});
+});
+test('HTTP failure status only, no reading raw error body',async()=>{
+ let reads=0,requests=0;
+ const get=makeGet('a'.repeat(32),'PRIVATE_TOKEN',async()=>{requests++;return{status:403,text:async()=>{reads++;return'PRIVATE_BODY';}};});
+ await assert.rejects(()=>verifyLive(get),e=>{const v=formatFailure(e);assert.equal(v.code,'HTTP_FAILURE');assert.equal(v.httpStatus,403);assert.equal(v.responseShape,null);return true;});assert.equal(reads,0);assert.equal(requests,1);
+});
+for(const [code,fn] of [['GET_FAILED',async()=>{throw Error('PRIVATE_NETWORK_URL');}],['BODY_READ_FAILED',async()=>({status:200,text:async()=>{throw Error('PRIVATE_BODY');}})],['JSON_INVALID',async()=>({status:200,text:async()=>'PRIVATE_NON_JSON'})],['RESPONSE_LIMIT',async()=>({status:200,text:async()=>'x'.repeat(2*1024*1024+1)})]])test('safe transport report '+code,async()=>{
+ let requests=0;const get=makeGet('a'.repeat(32),'PRIVATE_TOKEN',async()=>{requests++;return fn();});
+ await assert.rejects(()=>verifyLive(get),e=>{const v=formatFailure(e);assert.equal(v.code,code);assert.equal(v.stage,'deployment-list-initial');assert.equal(v.httpStatus,code==='GET_FAILED'?null:200);assert.doesNotMatch(JSON.stringify(v),/PRIVATE_/);return true;});assert.equal(requests,1);
+});
+test('untrusted error object cannot forge report or inject arbitrary keys',()=>{const v=formatFailure({stage:'PRIVATE_STAGE',code:'PRIVATE_CODE',httpStatus:200,responseShape:{PRIVATE_KEY:'PRIVATE_VALUE'},message:'PRIVATE_MESSAGE'});assert.equal(v.stage,'unknown');assert.equal(v.code,'UNEXPECTED');assert.equal(v.httpStatus,null);assert.equal(v.responseShape,null);assert.doesNotMatch(JSON.stringify(v),/PRIVATE_/);});
+test('dispatch errors preserve approved rejection codes',()=>{assert.throws(()=>verifyDispatch({...env,EXPECTED_SHA:'b'.repeat(40)},sha,changes,hashes),e=>{assert.equal(formatFailure(e).code,'SHA_MISMATCH');return true;});});
+test('CLI only logs allowlisted report, never raw caught error',()=>{const s=readFileSync(new URL('../scripts/a199-staging-worker-preflight.mjs',import.meta.url),'utf8');assert.match(s,/console\.error\(JSON\.stringify\(formatFailure\(e\)\)\)/);assert.doesNotMatch(s,/console\.error\(e(?:\.|\))/);});
