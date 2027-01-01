@@ -39,6 +39,7 @@ function Invoke-TasunA1923Client {
     $step='PREPARED'
     $ptr=[IntPtr]::Zero
     $oldEncoding=$OutputEncoding
+    $oldConsoleEncoding=[Console]::OutputEncoding
     try {
         $w=$global:TasunA1923Prepared
         if ($null -eq $w -or $global:TasunA1923Attempted) { throw 'STOP' }
@@ -60,6 +61,7 @@ function Invoke-TasunA1923Client {
         if ($token.Length -gt 8192 -or $token -cnotmatch '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$') { throw 'STOP' }
         $inputJson=@{token=$token;expires=$s.ExpiresUtc.ToString('yyyy-MM-ddTHH:mm:ssZ');version=$EnabledVersion;start=$w.Start;end=$w.End;confirmation=$Confirmation}|ConvertTo-Json -Compress
         $OutputEncoding=New-Object System.Text.UTF8Encoding($false)
+        [Console]::OutputEncoding=$OutputEncoding
         $step='TRANSPORT'
         $global:TasunA1923Attempted=$true
         Write-Host 'A197 LOCAL ATTEMPT MARKED: TRUE'
@@ -73,6 +75,7 @@ function Invoke-TasunA1923Client {
     } catch { Write-Host ('A197 CLIENT_STOP: '+$step);Write-Host 'DO NOT RETRY' }
     finally {
         if ($ptr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+        [Console]::OutputEncoding=$oldConsoleEncoding
         $OutputEncoding=$oldEncoding
         Remove-Variable token,inputJson -ErrorAction SilentlyContinue
         Write-Host 'DISABLE A197 DIAGNOSTIC NOW'
