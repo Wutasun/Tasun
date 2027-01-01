@@ -30,3 +30,64 @@ test('A18-1 preserves approved business bytes and excludes diagnostic artifacts'
  assert.match(src,/PAGES_PROJECT: tasun-g3-pr104-preview/);assert.match(src,/PREVIEW_BRANCH: tasun-auth-roster-preview/);
  assert.doesNotMatch(src,/wrangler@4 deploy |wrangler d1/);
 });
+
+test('A18-3 executes the actual rollback verifier against paginated Cloudflare fixtures',()=>{
+ const step=src.slice(src.indexOf('      - name: Verify the selected Pages deployment remains a preview'),src.indexOf('      - name: Deploy only the Staging preview branch'));
+ const code=step.split("          python3 - <<'PY'\n")[1].split('\n          PY')[0].split('\n').map(line=>line.slice(10)).join('\n');
+ const fixture=String.raw`
+import copy, io, json, os, sys, urllib.parse, urllib.request
+mode=sys.argv[1]
+os.environ.update(CLOUDFLARE_ACCOUNT_ID='fixture',PAGES_PROJECT='tasun-g3-pr104-preview',PREVIEW_BRANCH='tasun-auth-roster-preview',CLOUDFLARE_API_TOKEN='fixture-only',GITHUB_REF='refs/heads/test/r1263-attachment-delta-scope')
+branch=os.environ['PREVIEW_BRANCH']; project=os.environ['PAGES_PROJECT']
+ident='e70d0008-bd3d-4169-8378-1f6c99d1701b'
+target={'id':ident,'environment':'preview','project_name':project,'created_on':'2026-12-30T07:19:16Z','deployment_trigger':{'metadata':{'branch':branch,'commit_hash':'38431862843484e66f96a52372d76e9487d24ccb'}},'latest_stage':{'status':'success'},'is_skipped':False,'aliases':[f'https://{branch}.{project}.pages.dev']}
+other=[{**copy.deepcopy(target),'id':f'fixture-{i}','deployment_trigger':{'metadata':{'branch':'unrelated-preview','commit_hash':'f'*40}}} for i in range(25)]
+first,second=other,[copy.deepcopy(target)]
+detail=copy.deepcopy(target)
+if mode=='newer':
+    first[0]=copy.deepcopy(target); first[0]['id']='newer'; first[0]['created_on']='2026-12-31T07:19:16Z'
+if mode=='wrong-sha': second[0]['deployment_trigger']['metadata']['commit_hash']='f'*40
+if mode=='wrong-id': second[0]['id']='wrong'
+if mode=='wrong-project': second[0]['project_name']='other'
+if mode=='failed': second[0]['latest_stage']['status']='failure'
+if mode=='wrong-alias': detail['aliases']=[]
+if mode=='wrong-detail-sha': detail['deployment_trigger']['metadata']['commit_hash']='f'*40
+if mode=='missing': second=[copy.deepcopy(other[0])]; second[0]['id']='missing'
+if mode=='duplicate': second.append(copy.deepcopy(first[0]))
+if mode=='short-first': first=first[:-1]
+calls=[]
+def handle(req,timeout=20):
+    assert req.get_method()=='GET'
+    u=urllib.parse.urlsplit(req.full_url)
+    assert u.scheme=='https' and u.netloc=='api.cloudflare.com'
+    calls.append(u.path+'?'+u.query)
+    if u.path.endswith('/projects/'+project):
+        value={'success':True,'result':{'name':project,'production_branch':'main'}}
+    elif u.path.endswith('/deployments/'+ident):
+        value={'success':True,'result':detail}
+    else:
+        assert u.path.endswith('/deployments')
+        q=urllib.parse.parse_qs(u.query)
+        page=int(q.get('page',['1'])[0])
+        rows=first if page==1 else second
+        value={'success':True,'result':rows,'result_info':{'page':page,'per_page':25,'count':len(rows),'total_pages':2}}
+        if mode=='wrong-page' and page==2: value['result_info']['page']=1
+        if mode=='over-limit': value['result_info']['total_pages']=41
+        if mode=='changed-pages' and page==2: value['result_info']['total_pages']=3
+        if mode=='missing-info': value.pop('result_info')
+        if mode=='api-failure': value['success']=False
+    return io.StringIO(json.dumps(value))
+urllib.request.urlopen=handle
+class Client:
+    open=staticmethod(handle)
+urllib.request.build_opener=lambda *args: Client()
+exec(compile(sys.stdin.read(),'actual-workflow','exec'))
+assert len(calls)==4 and 'page=2' in calls[2] and calls[3].endswith('/'+ident+'?')
+`;
+ const run=mode=>spawnSync('python3',['-c',fixture,mode],{input:code,encoding:'utf8',timeout:10000});
+ const good=run('good');assert.equal(good.status,0,good.stderr);assert.match(good.stdout,/exact ID and alias confirmed/);
+ for(const mode of ['newer','wrong-sha','wrong-id','wrong-project','failed','wrong-alias','wrong-detail-sha','missing','duplicate','short-first','wrong-page','over-limit','changed-pages','missing-info','api-failure']){
+  const result=run(mode);assert.equal(result.status,1,mode+': '+result.stdout+' '+result.stderr);
+  assert.doesNotMatch(result.stdout,/exact ID and alias confirmed/);
+ }
+});

@@ -271,22 +271,93 @@ jobs:
               raise SystemExit("Staging Pages project or production branch verification failed")
           print("Verified dedicated Staging Pages project and non-production preview branch.")
           if os.environ['GITHUB_REF'] == 'refs/heads/test/r1263-attachment-delta-scope':
-              # Read-only management check. Refuse if the latest preview on this
-              # alias is not the approved rollback deployment.
-              req = urllib.request.Request(
-                  f"https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/{project}/deployments?env=preview",
-                  headers={"Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"]})
-              with urllib.request.urlopen(req, timeout=20) as response:
-                  listing = json.load(response)
-              matches = [d for d in (listing.get('result') or []) if d.get('environment') == 'preview'
-                         and d.get('deployment_trigger', {}).get('metadata', {}).get('branch') == os.environ['PREVIEW_BRANCH']]
-              if not listing.get('success') or not matches:
+              # A18-3: the API list is paginated; exact detail and live alias
+              # ownership must agree with a complete, bounded preview listing.
+              from datetime import datetime, timezone
+              base = f"https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/{project}/deployments"
+              rollback_id = 'e70d0008-bd3d-4169-8378-1f6c99d1701b'
+              rollback_sha = '38431862843484e66f96a52372d76e9487d24ccb'
+              branch = os.environ['PREVIEW_BRANCH']
+              alias = f'https://{branch}.{project}.pages.dev'
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self, *args):
+                      return None
+              client = urllib.request.build_opener(NoRedirect)
+              def get_json(url):
+                  req = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["CLOUDFLARE_API_TOKEN"]}, method="GET")
+                  try:
+                      with client.open(req, timeout=15) as response:
+                          value = json.load(response)
+                  except Exception:
+                      raise SystemExit('Rollback metadata request failed') from None
+                  if not isinstance(value, dict) or value.get('success') is not True:
+                      raise SystemExit('Rollback metadata response invalid')
+                  return value
+              def metadata(d):
+                  if not isinstance(d, dict):
+                      raise SystemExit('Rollback deployment record invalid')
+                  m = (d.get('deployment_trigger') or {}).get('metadata') or {}
+                  if not isinstance(m, dict) or not isinstance(m.get('branch'), str) or not m['branch']:
+                      raise SystemExit('Rollback deployment branch missing')
+                  return m
+              def verify_exact(d):
+                  m = metadata(d)
+                  if (d.get('id') != rollback_id or d.get('environment') != 'preview'
+                      or d.get('project_name') != project or m.get('branch') != branch
+                      or m.get('commit_hash') != rollback_sha
+                      or (d.get('latest_stage') or {}).get('status') != 'success'
+                      or d.get('is_skipped') is True):
+                      raise SystemExit('Preview changed since approved rollback baseline')
+              def created(d):
+                  try:
+                      v = datetime.fromisoformat(d['created_on'].replace('Z', '+00:00'))
+                      if v.tzinfo is None:
+                          raise ValueError()
+                      return v.astimezone(timezone.utc)
+                  except (KeyError, TypeError, ValueError, AttributeError):
+                      raise SystemExit('Rollback deployment timestamp invalid') from None
+              seen, matches = set(), []
+              page_size, max_pages = 25, 40
+              declared_pages = None
+              for page in range(1, max_pages + 1):
+                  listing = get_json(f'{base}?env=preview&page={page}&per_page={page_size}')
+                  items, info = listing.get('result'), listing.get('result_info')
+                  if not isinstance(items, list) or len(items) > page_size or not isinstance(info, dict):
+                      raise SystemExit('Rollback pagination response invalid')
+                  if info.get('page') != page or info.get('per_page') != page_size or info.get('count') != len(items):
+                      raise SystemExit('Rollback pagination response mismatch')
+                  total = info.get('total_pages')
+                  if type(total) is not int or total < page or total > max_pages:
+                      raise SystemExit('Rollback pagination incomplete or exceeds bound')
+                  if declared_pages is not None and total != declared_pages:
+                      raise SystemExit('Rollback pagination changed during scan')
+                  declared_pages = total
+                  if page < total and len(items) != page_size:
+                      raise SystemExit('Rollback pagination incomplete')
+                  for d in items:
+                      m = metadata(d)
+                      ident = d.get('id')
+                      if not isinstance(ident, str) or not ident or ident in seen or d.get('environment') != 'preview':
+                          raise SystemExit('Rollback pagination duplicate or invalid deployment')
+                      seen.add(ident)
+                      if m['branch'] == branch:
+                          matches.append(d)
+                  if page == total:
+                      break
+              else:
+                  raise SystemExit('Rollback pagination incomplete or exceeds bound')
+              if not matches:
                   raise SystemExit('Rollback deployment not confirmed')
-              latest = max(matches, key=lambda d: d.get('created_on') or '')
-              if (latest.get('id') != 'e70d0008-bd3d-4169-8378-1f6c99d1701b'
-                  or latest.get('deployment_trigger', {}).get('metadata', {}).get('commit_hash') != '38431862843484e66f96a52372d76e9487d24ccb'
-                  or latest.get('latest_stage', {}).get('status') != 'success'):
-                  raise SystemExit('Preview changed since approved rollback baseline')
+              latest_time = max(created(d) for d in matches)
+              latest = [d for d in matches if created(d) == latest_time]
+              if len(latest) != 1:
+                  raise SystemExit('Rollback latest deployment ambiguous')
+              verify_exact(latest[0])
+              detail = get_json(f'{base}/{rollback_id}').get('result')
+              verify_exact(detail)
+              if created(detail) != created(latest[0]) or not isinstance(detail.get('aliases'), list) or alias not in detail['aliases']:
+                  raise SystemExit('Rollback alias ownership not confirmed')
+              print(f'Rollback listing verified: {page} page(s); exact ID and alias confirmed.')
               print('Verified #95 rollback deployment metadata.')
           PY
 
