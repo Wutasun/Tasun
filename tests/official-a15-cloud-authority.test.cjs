@@ -89,3 +89,58 @@ test('A17 mismatched or pending receipt cannot confirm either page',()=>{
   receipt={at:100,build:'fixture',rows:1,remoteRows:1};pending='malformed';assert.equal(get(),null);
  }
 });
+
+function a19StartupPersistFixture(src,mode){
+ const cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);if(i<0||j<=i)throw Error(a);return src.slice(i,j);};
+ const code=cut('function rOfficialRecoveryStable(','function rOfficialRecoveryPlanRow(')+cut('function rA15RawLocalStamp(','// A16 ordinary edit/delete')+cut('function r710SchedulePersist(','function r710ScheduleStatistics(')+cut('function r915PersistSharedPrimaryRows(','let r1058DetailIdbReconcileScheduled')+cut('function persistRowsToLocal(','function r710StorageHasKey(')+cut('function rOfficialPendingStop(','function rOfficialMirrorRows(')+cut('function rOfficialMutationSnapshot(','function rOfficialSyncExactCloudSubset(')+cut('function rOfficialSyncSubsetJournalHold(','function rOfficialSyncSameProjection(');
+ return new Function('mode',code+`
+ const LOCAL_KEY="primary",LOCAL_MIRROR_KEYS=["primary","mirror"],PAGE_FILE="fixture",PAGE_KEY="detail",RESOURCE_KEY="official-documents",BUILD="fixture";
+ const R1092_LOCAL_MUTATION_KEY="marker",R859_DUPLICATE_JOURNAL_KEY="duplicate-journal";
+ const rows=[{uid:"fixture-1",pk:"fixture-1",rev:1,updatedAt:1,deleted:false,主旨:"unchanged",附件:"fixture-link",文件處理歷程:[{uid:"stage-1",rev:1}]}];
+ const fakeStore=()=>{const data=new Map();return {get length(){return data.size;},key:i=>Array.from(data.keys())[i]??null,getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)}};
+ const localStorage=fakeStore(),sessionStorage=fakeStore(),window={};
+ let r710DeferredPersistScheduled=false,r710CloudOpenStarted=false,active=false,unsaved=false,job=null;
+ const r862SyncCurrentlyPending=()=>active,dedupe=x=>x,parseCloudRows=x=>x,safeJson=(x,f)=>{try{return JSON.parse(x)}catch{return f}},rOfficialMutationScope=x=>x&&x.uid?x:null,r710AfterPaint=f=>f(),r710Idle=f=>{job=f};
+ sessionStorage.setItem("primary",JSON.stringify(rows,null,2));localStorage.setItem("mirror",JSON.stringify(rows));
+ r710SchedulePersist("fixture-startup");
+ // The competing event occurs after the callback is queued but before it runs.
+ if(mode==="active")active=true;
+ if(mode==="open-owned")r710CloudOpenStarted=true;
+ if(mode==="dirty")unsaved=true;
+ if(mode==="auth")window.__TASUN_AUTH_BLOCKED__=true;
+ if(mode==="preview")window.__TASUN_A5_PREVIEW_ACTIVE__=true;
+ if(mode==="marker")localStorage.setItem("marker",JSON.stringify({uid:"fixture-1"}));
+ if(mode==="malformed")localStorage.setItem("marker","invalid");
+ if(mode==="unstored")window.__TASUN_DETAIL_UNSTORED_MUTATION__={uid:"fixture-1"};
+ if(mode==="attachment")sessionStorage.setItem("tasun:official-documents:attachment-journal:v1:fixture","keep");
+ if(mode==="duplicate")localStorage.setItem("duplicate-journal","keep");
+ if(mode==="cloud-authority")window.__TASUN_R887_CLOUD_SNAPSHOT_MEMORY_AUTHORITY__=true;
+ const stamp=()=>rA15RawLocalStamp(rows,[localStorage,sessionStorage],LOCAL_MIRROR_KEYS);
+ const snapshot=()=>[localStorage,sessionStorage].map(s=>Array.from({length:s.length},(_,i)=>{const k=s.key(i);return [k,s.getItem(k)]}));
+ const before=stamp(),storageBefore=JSON.stringify(snapshot()),memoryBefore=JSON.stringify(rows);
+ job();
+ const after=stamp(),sameStorage=storageBefore===JSON.stringify(snapshot()),sameMemory=memoryBefore===JSON.stringify(rows);
+ // Real field, attachment, history, UID, revision and mirror changes still
+ // must be detected by the original raw guard, not treated as cosmetic.
+ const changes=[];
+ for(const [k,v] of [["主旨","edited"],["uid","other"],["rev",2],["附件","other-link"],["文件處理歷程",[]]]){
+  const prev=rows[0][k];rows[0][k]=v;changes.push(stamp()!==after);rows[0][k]=prev;
+ }
+ localStorage.setItem("mirror","external-drift");changes.push(stamp()!==after);
+ return {guardWouldHold:before!==after,sameStorage,sameMemory,reason:window.__TASUN_A19_STARTUP_CACHE_PERSIST_SKIPPED__?.reason??null,actualPersist:window.__TASUN_R710_PRIMARY_WRITE_AFTER_FIRST_PAINT__===true,scheduled:r710DeferredPersistScheduled||window.__TASUN_R710_PRIMARY_WRITE_SCHEDULED__,driftDetected:changes.every(Boolean)};
+ `)(mode);
+}
+test('A19-1 delayed startup persistence cannot disturb active or cloud-owned generation and never clears held storage',()=>{
+ const src=fs.readFileSync(path.join(__dirname,'..',pages[0]),'utf8');
+ for(const mode of ['active','open-owned','dirty','auth','preview','marker','malformed','unstored','attachment','duplicate','cloud-authority','normal']){
+  const r=a19StartupPersistFixture(src,mode);
+  assert.equal(r.sameMemory,true,mode);assert.equal(r.scheduled,false,mode);
+  assert.equal(r.driftDetected,true,mode+' original guard must still detect external changes');
+  if(mode==='normal'){assert.equal(r.guardWouldHold,true);assert.equal(r.actualPersist,true);}
+  else {assert.equal(r.guardWouldHold,false,mode);assert.equal(r.sameStorage,true,mode);}
+  if(mode==='active'||mode==='open-owned')assert.equal(r.reason,'cloud-generation-owned');
+  if(mode==='malformed'||mode==='unstored')assert.equal(r.reason,'local-state-unproven');
+ }
+ assert.match(src,/if\(stamp!==localStamp\(\)\)fail\("local-stamp-changed"\)/);
+ assert.match(src,/a15-initial-read-returned[^\n]+guard\(\)/);
+});
