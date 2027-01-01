@@ -87,7 +87,10 @@ export async function verifyLive(get){
  await current('deployment-list-initial');
  await remoteStage('deployment-detail',get,'/deployments/'+DEPLOYMENT,v=>active(envelope(v)));
  await remoteStage('rollback-list',get,'/versions?deployable=true&page=1&per_page=10',v=>{
-  const versions=envelope(v);check(Array.isArray(versions.items)&&versions.items[0]?.id===VERSION,'ROLLBACK_NOT_LATEST_DEPLOYABLE');
+  // A-19-12 #77: provider returns null errors/messages on this versions-list endpoint.
+  // Normalize only the observed pair; explicit success, shape, exact first version and all subsequent guards stay mandatory.
+  const normalized=obj(v)&&v.success===true&&Object.hasOwn(v,'errors')&&v.errors===null&&Object.hasOwn(v,'messages')&&v.messages===null?{...v,errors:[]}:v;
+  const versions=envelope(normalized);check(Array.isArray(versions.items)&&versions.items[0]?.id===VERSION,'ROLLBACK_NOT_LATEST_DEPLOYABLE');
  });
  await remoteStage('version-detail',get,'/versions/'+VERSION,v=>{
   const version=envelope(v);check(version.id===VERSION&&obj(version.resources),'VERSION_MISMATCH');bindings(version.resources.bindings);

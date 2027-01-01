@@ -53,3 +53,22 @@ for(const [code,fn] of [['GET_FAILED',async()=>{throw Error('PRIVATE_NETWORK_URL
 test('untrusted error object cannot forge report or inject arbitrary keys',()=>{const v=formatFailure({stage:'PRIVATE_STAGE',code:'PRIVATE_CODE',httpStatus:200,responseShape:{PRIVATE_KEY:'PRIVATE_VALUE'},message:'PRIVATE_MESSAGE'});assert.equal(v.stage,'unknown');assert.equal(v.code,'UNEXPECTED');assert.equal(v.httpStatus,null);assert.equal(v.responseShape,null);assert.doesNotMatch(JSON.stringify(v),/PRIVATE_/);});
 test('dispatch errors preserve approved rejection codes',()=>{assert.throws(()=>verifyDispatch({...env,EXPECTED_SHA:'b'.repeat(40)},sha,changes,hashes),e=>{assert.equal(formatFailure(e).code,'SHA_MISMATCH');return true;});});
 test('CLI only logs allowlisted report, never raw caught error',()=>{const s=readFileSync(new URL('../scripts/a199-staging-worker-preflight.mjs',import.meta.url),'utf8');assert.match(s,/console\.error\(JSON\.stringify\(formatFailure\(e\)\)\)/);assert.doesNotMatch(s,/console\.error\(e(?:\.|\))/);});
+
+test('A19-12 observed 100-item rollback envelope: null errors/messages only with explicit success',async()=>{
+ const f=fixture(),get=f.get;f.versions.items.push(...Array.from({length:99},(_,i)=>({id:'fictional-old-'+i})));
+ const out=await verifyLive(async p=>{const v=await get(p);return p.startsWith('/versions?')?{...v,errors:null,messages:null,result_info:{count:100}}:v;});
+ assert.equal(out.deployAuthorized,false);assert.equal(f.calls.length,6);
+});
+for(const [name,change,code] of [
+ ['false success',v=>v.success=false,'API_RESPONSE'],
+ ['missing success',v=>delete v.success,'API_RESPONSE'],
+ ['missing errors',v=>delete v.errors,'API_RESPONSE'],
+ ['missing messages',v=>delete v.messages,'API_RESPONSE'],
+ ['non-null message',v=>v.messages=[{message:'PRIVATE'}],'API_RESPONSE'],
+ ['nonempty errors',v=>v.errors=[{code:1,message:'PRIVATE'}],'API_RESPONSE'],
+ ['wrong result type',v=>v.result=[],'API_RESPONSE'],
+ ['wrong first version',v=>v.result.items.unshift({id:'wrong'}),'ROLLBACK_NOT_LATEST_DEPLOYABLE'],
+ ['empty versions',v=>v.result.items=[],'ROLLBACK_NOT_LATEST_DEPLOYABLE']
+])test('A19-12 rollback rejects '+name,async()=>{const f=fixture(),get=f.get;await assert.rejects(()=>verifyLive(async p=>{const v=await get(p);if(p.startsWith('/versions?')){v.errors=null;v.messages=null;change(v);}return v;}),e=>{assert.equal(formatFailure(e).stage,'rollback-list');assert.equal(formatFailure(e).code,code);return true;});assert.equal(f.calls.length,3);});
+test('A19-12 no blanket acceptance on other endpoints',async()=>{const f=fixture(),get=f.get;await assert.rejects(()=>verifyLive(async p=>{const v=await get(p);return p==='/deployments'?{...v,errors:null,messages:null}:v;}),e=>{assert.equal(formatFailure(e).code,'API_RESPONSE');return true;});assert.equal(f.calls.length,1);});
+test('A19-12 later D1 mismatch still rejected after compatible rollback list',async()=>{const f=fixture(),get=f.get;f.version.resources.bindings[0].database_id='wrong';await assert.rejects(()=>verifyLive(async p=>{const v=await get(p);return p.startsWith('/versions?')?{...v,errors:null,messages:null}:v;}),e=>{assert.equal(formatFailure(e).stage,'version-detail');assert.equal(formatFailure(e).code,'D1_ISOLATION');return true;});assert.equal(f.calls.length,4);});
