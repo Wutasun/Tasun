@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {BASE,REF,DEPLOYMENT,VERSION,D1,verifyDispatch,verifyLive,makeGet,formatFailure,RELEASE_APPROVAL,verifyReleaseApproval,verifyReleaseCI,parseReleaseVersion,runRelease} from '../scripts/a199-staging-worker-preflight.mjs';
+import {BASE,REF,DEPLOYMENT,VERSION,D1,verifyDispatch,verifyLive,makeGet,formatFailure,RELEASE_APPROVAL,verifyReleaseApproval,verifyReleaseCI,parseReleaseVersion,runRelease,verifyToolchain,RELEASE_NODE,RELEASE_WRANGLER} from '../scripts/a199-staging-worker-preflight.mjs';
 const sha='a'.repeat(40),env={GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:REF,GITHUB_REPOSITORY:'Wutasun/Tasun',CONFIRM_STAGING:'true',CONFIRM_ISOLATION:'true',EXPECTED_SHA:sha,GITHUB_SHA:sha,EXPECTED_DEPLOYMENT:DEPLOYMENT,EXPECTED_VERSION:VERSION};
 const changes=['.github/workflows/deploy-tasun-worker-staging.yml','.github/workflows/official-a198-staging-integration.yml','scripts/a199-staging-worker-preflight.mjs','tests/official-a199-staging-worker-preflight.test.mjs'];
 const hashes={staging:'b14e05eeb0d82d029a91af7c44aabbd70559122b',production:'2a3093e134fcae8ae1e442d5bebd40ff639f34a8'};
@@ -74,7 +74,7 @@ test('A19-12 no blanket acceptance on other endpoints',async()=>{const f=fixture
 test('A19-12 later D1 mismatch still rejected after compatible rollback list',async()=>{const f=fixture(),get=f.get;f.version.resources.bindings[0].database_id='wrong';await assert.rejects(()=>verifyLive(async p=>{const v=await get(p);return p.startsWith('/versions?')?{...v,errors:null,messages:null}:v;}),e=>{assert.equal(formatFailure(e).stage,'version-detail');assert.equal(formatFailure(e).code,'D1_ISOLATION');return true;});assert.equal(f.calls.length,4);});
 
 const releaseEnv={...env,CONFIRM_RELEASE:'true',RELEASE_APPROVAL,GITHUB_RUN_ATTEMPT:'1'};
-const releaseDelta=['.github/workflows/deploy-tasun-worker-staging.yml','scripts/a199-staging-worker-preflight.mjs','tests/official-a199-staging-worker-preflight.test.mjs'];
+const releaseDelta=['.github/workflows/deploy-tasun-worker-staging.yml','scripts/a199-staging-worker-preflight.mjs','tests/official-a199-staging-worker-preflight.test.mjs','.github/workflows/official-a198-staging-integration.yml'];
 const freshVersion='11111111-2222-4333-8444-555555555555',freshDeployment='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 function ciEvidence(){
  const run={head_sha:sha,event:'pull_request',status:'completed',conclusion:'success',head_branch:REF.slice(11),path:'.github/workflows/official-a198-staging-integration.yml',repository:{full_name:'Wutasun/Tasun'},head_repository:{full_name:'Wutasun/Tasun'},pull_requests:[{number:252,head:{sha}}]};
@@ -93,6 +93,7 @@ test('A1914 output version',()=>{assert.equal(parseReleaseVersion('Current Versi
 function releaseFixture(){
  const f=fixture();f.settings.compatibility_date='2026-02-14';f.settings.observability={enabled:true};f.deploys=0;f.postCalls=[];
  f.authorize=()=>verifyReleaseApproval(releaseEnv,releaseDelta);
+ f.toolchain=()=>verifyToolchain(toolchainFixture());
  f.ci=()=>verifyReleaseCI(ciEvidence(),sha);
  f.deploy=async()=>{f.deploys++;return freshVersion;};
  f.afterSettings=structuredClone(f.settings);
@@ -137,3 +138,19 @@ for(const [name,change] of postCases){
 test('A1914 GET exact new version only',async()=>{let calls=0;const get=makeGet('a'.repeat(32),'fictional',async()=>{calls++;return {status:200,text:async()=>'{}'};},freshVersion);await get('/versions/'+freshVersion);await assert.rejects(()=>get('/versions/other'));assert.equal(calls,1);});
 
 test('A1914 workflow opt-in and old deploy job still excluded',()=>{const w=readFileSync(new URL('../.github/workflows/deploy-tasun-worker-staging.yml',import.meta.url),'utf8');const a=w.slice(w.indexOf('  a1914-release:'),w.indexOf('  a199-preflight:'));assert.match(a,/inputs\.confirm_release == true/);assert.match(a,/wrangler@4\.177\.0/);assert.match(a,/node scripts\/a199-staging-worker-preflight\.mjs --release/);assert.match(w,/confirm_release:[\s\S]*?default: false/);});
+
+function toolchainFixture(){
+ return {nodeVersion:RELEASE_NODE,readPackage:()=>({name:'wrangler',version:RELEASE_WRANGLER,engines:{node:'>=22.19.0'}}),probe:()=>' ⛅️ wrangler 4.177.0\n'};
+}
+test('A1916 exact Node package and Wrangler executable version',()=>{const v=verifyToolchain(toolchainFixture());assert.equal(v.node,'22.19.0');assert.equal(v.wrangler,'4.177.0');assert.equal(v.cloudCredentialsUsed,false);});
+test('A1916 observed old Node fails before package or CLI',()=>{let calls=0;const f={...toolchainFixture(),nodeVersion:'22.14.0',readPackage:()=>{calls++;},probe:()=>{calls++;}};assert.throws(()=>verifyToolchain(f),e=>formatFailure(e).code==='NODE_VERSION_MISMATCH');assert.equal(calls,0);});
+for(const [code,change] of [
+ ['WRANGLER_PACKAGE_READ_FAILED',f=>{f.readPackage=()=>{throw Error('PRIVATE_PACKAGE');};}],
+ ['WRANGLER_PACKAGE_MISMATCH',f=>{f.readPackage=()=>({name:'wrangler',version:'4.176.0',engines:{node:'>=22.19.0'}});}],
+ ['WRANGLER_PACKAGE_MISMATCH',f=>{f.readPackage=()=>({name:'wrangler',version:'4.177.0',engines:{node:'unknown'}});}],
+ ['WRANGLER_PROBE_FAILED',f=>{f.probe=()=>{throw Error('PRIVATE_STDERR');};}],
+ ['WRANGLER_VERSION_MISMATCH',f=>{f.probe=()=>'PRIVATE_WRANGLER 4.176.0';}]
+])test('A1916 safe failure '+code,()=>{const f=toolchainFixture();change(f);assert.throws(()=>verifyToolchain(f),e=>{const v=formatFailure(e);assert.equal(v.code,code);assert.doesNotMatch(JSON.stringify(v),/PRIVATE_/);return true;});});
+test('A1916 release toolchain failure before any GET or deploy',async()=>{const f=releaseFixture();f.toolchain=()=>verifyToolchain({...toolchainFixture(),nodeVersion:'22.14.0'});await assert.rejects(()=>runRelease(f),e=>{const v=formatFailure(e);assert.equal(v.stage,'release-toolchain');assert.equal(v.code,'NODE_VERSION_MISMATCH');return true;});assert.equal(f.calls.length,0);assert.equal(f.deploys,0);});
+test('A1916 old approval reference is not valid for repaired candidate',()=>assert.throws(()=>verifyReleaseApproval({...releaseEnv,RELEASE_APPROVAL:'A19-15/53143786276'},releaseDelta)));
+test('A1916 fixed Node only in dedicated release and credential-free CI probe',()=>{const w=readFileSync(new URL('../.github/workflows/deploy-tasun-worker-staging.yml',import.meta.url),'utf8'),c=readFileSync(new URL('../.github/workflows/official-a198-staging-integration.yml',import.meta.url),'utf8');const a=w.slice(w.indexOf('  a1914-release:'),w.indexOf('  a199-preflight:'));assert.match(a,/node-version: '22\.19\.0'/);assert.match(a,/npm_config_engine_strict=true/);assert.match(a,/sudo unshare --net -- env -i/);assert.match(w.slice(w.indexOf('  a199-preflight:')),/node-version: '22\.14\.0'/);assert.match(c,/node-version: '22\.14\.0'/);assert.match(c,/node-version: '22\.19\.0'/);assert.match(c,/--verify-toolchain/);assert.doesNotMatch(c,/secrets\.CLOUDFLARE|--release|wrangler deploy/);});
