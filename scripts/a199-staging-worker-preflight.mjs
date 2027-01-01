@@ -10,8 +10,8 @@ const PROD_D1='ecb1ff1d-eb3d-4fe8-ba2c-8b7cc884bd84';
 const paths=['.github/workflows/deploy-tasun-worker-staging.yml','.github/workflows/official-a198-staging-integration.yml','scripts/a199-staging-worker-preflight.mjs','tests/official-a199-staging-worker-preflight.test.mjs'];
 // Only locally constructed errors may contribute codes or metadata to logs.
 const failures=new WeakMap(),statuses=new WeakMap();
-const stages=new Set(['checkout-clean','checkout-ancestry','checkout-delta','dispatch','credentials','deployment-list-initial','deployment-detail','rollback-list','version-detail','settings','deployment-list-final','unknown']);
-const codes=new Set(['DISPATCH_SCOPE','CONFIRMATION','SHA_MISMATCH','APPROVED_DELTA','CONFIG_HASH','ROLLBACK_INPUT','API_RESPONSE','ACTIVE_BASELINE','BINDING_SCHEMA','D1_ISOLATION','DIAGNOSTIC_NOT_DISABLED','RUNTIME_CONFIG','DEPLOYMENT_LIST','ROLLBACK_NOT_LATEST_DEPLOYABLE','VERSION_MISMATCH','CREDENTIAL_UNAVAILABLE','PATH_SCOPE','HTTP_FAILURE','RESPONSE_LIMIT','DIRTY_CHECKOUT','MERGE_NOT_ALLOWED','GET_FAILED','BODY_READ_FAILED','JSON_INVALID','LOCAL_CHECK_FAILED','UNEXPECTED']);
+const stages=new Set(['checkout-clean','checkout-ancestry','checkout-delta','dispatch','credentials','deployment-list-initial','deployment-detail','rollback-list','version-detail','settings','deployment-list-final','release-approval','release-ci','release-settings','release-deploy','release-postverify','unknown']);
+const codes=new Set(['DISPATCH_SCOPE','CONFIRMATION','SHA_MISMATCH','APPROVED_DELTA','CONFIG_HASH','ROLLBACK_INPUT','API_RESPONSE','ACTIVE_BASELINE','BINDING_SCHEMA','D1_ISOLATION','DIAGNOSTIC_NOT_DISABLED','RUNTIME_CONFIG','DEPLOYMENT_LIST','ROLLBACK_NOT_LATEST_DEPLOYABLE','VERSION_MISMATCH','CREDENTIAL_UNAVAILABLE','PATH_SCOPE','HTTP_FAILURE','RESPONSE_LIMIT','DIRTY_CHECKOUT','MERGE_NOT_ALLOWED','GET_FAILED','BODY_READ_FAILED','JSON_INVALID','LOCAL_CHECK_FAILED','RELEASE_APPROVAL','RELEASE_DELTA','RELEASE_CI','RELEASE_SETTINGS','RELEASE_SETTINGS_DRIFT','RELEASE_POST_ACTIVE','RELEASE_VERSION_OUTPUT','UNEXPECTED']);
 const statusOf=x=>Number.isInteger(x)&&x>=100&&x<=599?x:null;
 const typeOf=x=>x===undefined?'missing':x===null?'null':Array.isArray(x)?'array':typeof x==='object'?'object':typeof x==='string'?'string':typeof x==='number'?'number':typeof x==='boolean'?'boolean':'other';
 const fields=(x,keys)=>Object.fromEntries(keys.map(k=>[k,typeOf(obj(x)&&Object.hasOwn(x,k)?x[k]:undefined)]));
@@ -99,9 +99,10 @@ export async function verifyLive(get){
  await current('deployment-list-final');
  return {ok:true,worker:'tasun-worker-staging',deployment:DEPLOYMENT,version:VERSION,traffic:100,diagnosticsDisabled:true,stagingBindingMatches:true,rollbackVersionVisible:true,readOnly:true,deployAuthorized:false};
 }
-export function makeGet(account,token,fetcher){
+export function makeGet(account,token,fetcher,newVersion=null){
  check(/^[0-9a-f]{32}$/.test(account||'')&&typeof token==='string'&&token.trim()===token&&token.length>0,'CREDENTIAL_UNAVAILABLE');
  const allowed=new Set(['/deployments','/deployments/'+DEPLOYMENT,'/versions?deployable=true&page=1&per_page=10','/versions/'+VERSION,'/settings']);
+ if(newVersion!==null){check(uuid(newVersion)&&newVersion!==VERSION,'PATH_SCOPE');allowed.add('/versions/'+newVersion);}
  return async path=>{
   check(allowed.has(path),'PATH_SCOPE');
   const url='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/scripts/tasun-worker-staging'+path;
@@ -118,6 +119,81 @@ export function makeGet(account,token,fetcher){
   return value;
  };
 }
+
+export const RELEASE_BASE='d721173951f0b636e27a90e3ed1995469f409ed5';
+export const RELEASE_APPROVAL='A19-15/53143786276';
+const releasePaths=['.github/workflows/deploy-tasun-worker-staging.yml','scripts/a199-staging-worker-preflight.mjs','tests/official-a199-staging-worker-preflight.test.mjs'];
+const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
+export function verifyReleaseApproval(e,delta){
+ check(e.GITHUB_EVENT_NAME==='workflow_dispatch'&&e.GITHUB_REF===REF&&e.GITHUB_REPOSITORY==='Wutasun/Tasun','DISPATCH_SCOPE');
+ check(e.CONFIRM_STAGING==='true'&&e.CONFIRM_ISOLATION==='true'&&e.CONFIRM_RELEASE==='true'&&e.RELEASE_APPROVAL===RELEASE_APPROVAL&&e.GITHUB_RUN_ATTEMPT==='1','RELEASE_APPROVAL');
+ check(/^[0-9a-f]{40}$/.test(e.GITHUB_SHA||'')&&e.EXPECTED_SHA===e.GITHUB_SHA&&e.GITHUB_SHA!==RELEASE_BASE,'SHA_MISMATCH');
+ check(delta.length===releasePaths.length&&new Set(delta).size===releasePaths.length&&delta.every(p=>releasePaths.includes(p)),'RELEASE_DELTA');
+}
+export function verifyReleaseCI(v,sha){
+ check(obj(v)&&v.total_count===1&&Array.isArray(v.workflow_runs)&&v.workflow_runs.length===1,'RELEASE_CI');
+ const run=v.workflow_runs[0];
+ check(run?.head_sha===sha&&run.event==='pull_request'&&run.status==='completed'&&run.conclusion==='success'&&run.head_branch===REF.slice(11)&&run.path==='.github/workflows/official-a198-staging-integration.yml'&&run.repository?.full_name==='Wutasun/Tasun'&&run.head_repository?.full_name==='Wutasun/Tasun'&&run.pull_requests?.some(p=>p.number===252&&p.head?.sha===sha),'RELEASE_CI');
+}
+function canonical(x){
+ if(Array.isArray(x))return x.map(canonical);
+ if(obj(x))return Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])]));
+ return x;
+}
+const sameMetadata=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+function bindingSnapshot(list){
+ bindings(list);
+ return list.map(b=>{
+  if(b.type==='d1')return {name:b.name,type:b.type,id:b.database_id??b.id};
+  if(b.type==='plain_text'){check(typeof b.text==='string','RELEASE_SETTINGS');return {name:b.name,type:b.type,text:b.text};}
+  if(b.type==='secret_text')return {name:b.name,type:b.type};
+  throw failure('RELEASE_SETTINGS');
+ }).sort((a,b)=>a.name.localeCompare(b.name));
+}
+function settingsSnapshot(s){
+ check(obj(s)&&s.compatibility_date==='2026-02-14','RELEASE_SETTINGS');
+ check(!Object.hasOwn(s,'preview_urls')||s.preview_urls===false,'RELEASE_SETTINGS');
+ const volatile=new Set(['created_on','modified_on','last_deployed_from','etag','version_id','deployment_id']);
+ return {settings:Object.fromEntries(Object.entries(s).filter(([k])=>!volatile.has(k)&&k!=='bindings')),bindings:bindingSnapshot(s.bindings)};
+}
+export function parseReleaseVersion(output){
+ const ids=[...String(output).matchAll(/^Current Version ID:\s*([0-9a-f-]+)\s*$/gm)].map(m=>m[1]);
+ check(ids.length===1&&uuid(ids[0])&&ids[0]!==VERSION,'RELEASE_VERSION_OUTPUT');
+ return ids[0];
+}
+function newActive(v,version){
+ const result=envelope(v),d=result.deployments?.[0];
+ check(Array.isArray(result.deployments)&&uuid(d?.id)&&d.id!==DEPLOYMENT&&Array.isArray(d.versions)&&d.versions.length===1&&d.versions[0]?.version_id===version&&d.versions[0]?.percentage===100,'RELEASE_POST_ACTIVE');
+ return d.id;
+}
+export async function runRelease({authorize,ci,get,deploy,postGet}){
+ await localStage('release-approval',authorize);
+ await localStage('release-ci',ci);
+ let beforeSettings,beforeVersion;
+ await verifyLive(async path=>{
+  const v=await get(path);
+  if(path==='/settings')beforeSettings=v;
+  if(path==='/versions/'+VERSION)beforeVersion=v;
+  return v;
+ });
+ let snapshot,versionBindings;
+ await localStage('release-settings',()=>{
+  snapshot=settingsSnapshot(envelope(beforeSettings));
+  versionBindings=bindingSnapshot(envelope(beforeVersion).resources.bindings);
+  check(sameMetadata(snapshot.bindings,versionBindings),'RELEASE_SETTINGS');
+ });
+ const version=await localStage('release-deploy',async()=>{const v=await deploy();check(uuid(v)&&v!==VERSION,'RELEASE_VERSION_OUTPUT');return v;});
+ const read=await localStage('release-postverify',()=>postGet(version));
+ const deployment=await remoteStage('release-postverify',read,'/deployments',v=>newActive(v,version));
+ await remoteStage('release-postverify',read,'/versions/'+version,v=>{
+  const item=envelope(v);check(item.id===version&&obj(item.resources),'VERSION_MISMATCH');
+  check(sameMetadata(bindingSnapshot(item.resources.bindings),versionBindings),'RELEASE_SETTINGS_DRIFT');
+ });
+ await remoteStage('release-postverify',read,'/settings',v=>check(sameMetadata(settingsSnapshot(envelope(v)),snapshot),'RELEASE_SETTINGS_DRIFT'));
+ await remoteStage('release-postverify',read,'/deployments',v=>check(newActive(v,version)===deployment,'RELEASE_POST_ACTIVE'));
+ return {ok:true,worker:'tasun-worker-staging',deployment,version,traffic:100,diagnosticsDisabled:true,bindingsAndSettingsMatch:true,rollbackVersion:VERSION,readOnly:false,deployAuthorized:true};
+}
+
 async function cli(){
  const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
  await localStage('checkout-clean',()=>check(git('status','--porcelain')==='','DIRTY_CHECKOUT'));
@@ -125,8 +201,47 @@ async function cli(){
  const changes=await localStage('checkout-delta',()=>git('diff','--name-only','--no-renames',BASE,'HEAD').split('\n').filter(Boolean));
  await localStage('dispatch',()=>verifyDispatch(process.env,git('rev-parse','HEAD'),changes,{staging:git('hash-object','tasun-api/wrangler.staging.toml'),production:git('hash-object','tasun-api/wrangler.toml')}));
  const get=await localStage('credentials',()=>makeGet(process.env.CLOUDFLARE_ACCOUNT_ID,process.env.CLOUDFLARE_API_TOKEN,fetch));
- const result=await verifyLive(get);
- console.log(JSON.stringify(result));
- console.log('PASS: A19-9 metadata preflight only; deployment remains blocked');
+ if(process.argv.length===2){
+  const result=await verifyLive(get);
+  console.log(JSON.stringify(result));
+  console.log('PASS: A19-9 metadata preflight only; deployment remains blocked');
+  return;
+ }
+ await localStage('release-approval',()=>check(process.argv.length===3&&process.argv[2]==='--release','RELEASE_APPROVAL'));
+ const e=process.env,account=e.CLOUDFLARE_ACCOUNT_ID,token=e.CLOUDFLARE_API_TOKEN;
+ const wrangler=e.RUNNER_TEMP+'/a1914-wrangler/node_modules/wrangler/bin/wrangler.js';
+ const cleanEnv={PATH:e.PATH,HOME:e.HOME,CI:'true',NO_COLOR:'1',WRANGLER_SEND_METRICS:'false'};
+ let attempted=false;
+ try{
+  const result=await runRelease({
+   authorize:()=>{
+    git('merge-base','--is-ancestor',RELEASE_BASE,'HEAD');
+    verifyReleaseApproval(e,git('diff','--name-only','--no-renames',RELEASE_BASE,'HEAD').split('\n').filter(Boolean));
+    check(git('status','--porcelain')==='','DIRTY_CHECKOUT');
+    const version=execFileSync(process.execPath,[wrangler,'--version'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe'],env:cleanEnv});
+    check(/(?:^|\s)4\.177\.0(?:\s|$)/.test(version),'RELEASE_APPROVAL');
+   },
+   ci:async()=>{
+    check(typeof e.GH_TOKEN==='string'&&e.GH_TOKEN.length>0,'RELEASE_CI');
+    const url='https://api.github.com/repos/Wutasun/Tasun/actions/workflows/official-a198-staging-integration.yml/runs?head_sha='+e.GITHUB_SHA+'&event=pull_request&status=success&per_page=10';
+    const res=await fetch(url,{method:'GET',headers:{Authorization:'Bearer '+e.GH_TOKEN,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},redirect:'error',signal:AbortSignal.timeout(15000)});
+    check(res.status===200,'RELEASE_CI');
+    const body=await res.text();check(body.length<=2*1024*1024,'RELEASE_CI');verifyReleaseCI(JSON.parse(body),e.GITHUB_SHA);
+   },
+   get,
+   deploy:()=>{
+    attempted=true;
+    const output=execFileSync(process.execPath,[wrangler,'deploy','--config','wrangler.staging.toml','--keep-vars'],{cwd:'tasun-api',encoding:'utf8',timeout:120000,maxBuffer:2*1024*1024,stdio:['ignore','pipe','pipe'],env:{...cleanEnv,CLOUDFLARE_ACCOUNT_ID:account,CLOUDFLARE_API_TOKEN:token}});
+    return parseReleaseVersion(output);
+   },
+   postGet:version=>makeGet(account,token,fetch,version)
+  });
+  console.log(JSON.stringify(result));
+  console.log('PASS: single Staging deployment and metadata verification');
+ }catch(err){
+  console.error(JSON.stringify({...formatFailure(err),deploymentAttempted:attempted,manualInvestigationRequired:attempted}));
+  console.error('STOP: A19-14 release stopped; no retry or automatic rollback');
+  process.exitCode=1;
+ }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)cli().catch(e=>{console.error('STOP: A19-9 preflight failed; no deployment');console.error(JSON.stringify(formatFailure(e)));process.exitCode=1;});
