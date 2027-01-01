@@ -120,12 +120,42 @@ assert len(calls)==(big_pages+2 if big else 4) and 'page=2' in calls[2] and call
  }
 });
 
-test('A18-5 diagnostic is manually scoped, exclusive, and cannot deploy PR249',()=>{
+test('A18-7 deployment and A18-5 diagnostic remain mutually exclusive with exact manual gates',()=>{
  const diag=src.slice(src.indexOf('  diagnose-rollback-readonly:'));
  const deploy=src.slice(src.indexOf('  deploy-staging-preview:'),src.indexOf('  diagnose-rollback-readonly:'));
  const condition=deploy.split('\n').find(line=>line.includes('if:'));
- assert.ok(condition.includes("github.ref != '"+branch+"'")&&condition.includes('!inputs.diagnose_rollback_only'));
- assert.match(deploy,/A18_DIAGNOSTIC_DEPLOY_FREEZE/);
+ assert.ok(condition.includes('!inputs.diagnose_rollback_only'));
+ assert.doesNotMatch(deploy,/A18_DIAGNOSTIC_DEPLOY_FREEZE/);
+ const vm=require('node:vm');
+ const expression=condition.trim().slice(7,-2).trim().replaceAll('needs.check-preview-isolation.result','preflight');
+ const run=(patch={})=>{
+  const github={ref:branch,event_name:'workflow_dispatch',sha,...patch.github};
+  const inputs={confirm_staging:true,confirm_isolation:true,diagnose_rollback_only:false,expected_sha:sha,...patch.inputs};
+  return vm.runInNewContext(expression,{github,inputs,preflight:patch.preflight??'success',cancelled:()=>!!patch.cancelled},{timeout:100});
+ };
+ assert.equal(run(),true);
+ for(const confirm_staging of [false,true])
+ for(const confirm_isolation of [false,true])
+ for(const diagnose_rollback_only of [false,true])
+ for(const preflight of ['success','failure','skipped','cancelled'])
+ for(const cancelled of [false,true])
+ for(const event_name of ['push','workflow_dispatch'])
+ for(const sameSha of [false,true]){
+  const patch={github:{event_name},inputs:{confirm_staging,confirm_isolation,diagnose_rollback_only,expected_sha:sameSha?sha:'b'.repeat(40)},preflight,cancelled};
+  assert.equal(run(patch),confirm_staging&&confirm_isolation&&!diagnose_rollback_only&&preflight==='success'&&!cancelled&&event_name==='workflow_dispatch'&&sameSha,JSON.stringify(patch));
+ }
+ assert.equal(run({github:{ref:'refs/heads/main'}}),false);
+ assert.equal(run({github:{ref:'refs/heads/other'}}),false);
+ assert.equal(run({inputs:{expected_sha:''}}),false);
+ // Historical branch behavior stays unchanged; diagnostic mode always blocks deploy.
+ const legacy='refs/heads/fix/staging-auth-release-gate-20261203';
+ const pr243='refs/heads/fix/detail-sync-transport-projection-r1261';
+ assert.equal(run({github:{ref:legacy,event_name:'push'},inputs:{confirm_staging:false},preflight:'skipped'}),true);
+ assert.equal(run({github:{ref:legacy,event_name:'push'},inputs:{diagnose_rollback_only:true},preflight:'skipped'}),false);
+ assert.equal(run({github:{ref:pr243},preflight:'skipped'}),true);
+ assert.equal(run({github:{ref:pr243},inputs:{confirm_isolation:false}}),false);
+ assert.equal(run({github:{ref:pr243,event_name:'push'}}),false);
+ assert.equal(run({github:{ref:pr243},inputs:{diagnose_rollback_only:true}}),false);
  assert.match(diag,/github.run_attempt == 1/);assert.match(diag,/inputs.diagnose_rollback_only && !inputs.confirm_staging && inputs.confirm_isolation/);
  assert.match(diag,/permissions: \{\}/);assert.doesNotMatch(diag,/uses:|wrangler|subprocess|workers\.dev|\/api\/tasun|d1 execute/);
  const shell=diag.split('        run: |\n')[1].split('      - name: Read fixed')[0].split('\n').map(line=>line.slice(10)).join('\n');
