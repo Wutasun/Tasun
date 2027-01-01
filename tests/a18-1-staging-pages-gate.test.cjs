@@ -15,12 +15,12 @@ test('A18-1 requires read-only preflight before candidate deployment',()=>{
  assert.ok(pre.includes(branch)&&pre.includes('github.event_name == \'workflow_dispatch\'')&&pre.includes('github.sha == inputs.expected_sha')&&pre.includes('inputs.confirm_staging && inputs.confirm_isolation'));
  assert.match(pre,/permissions: \{\}/);assert.doesNotMatch(pre,/secrets\.|CLOUDFLARE_API_TOKEN/);
  assert.match(src,/needs: check-preview-isolation/);assert.match(src,/needs\.check-preview-isolation\.result == 'success'/);
- assert.match(pre,/autoVersionRelease/);assert.match(pre,/attachment preflight/);assert.match(pre,/Current alias does not match the approved #95 rollback manifest/);
+ assert.match(pre,/autoVersionRelease/);assert.match(pre,/attachment preflight/);assert.match(pre,/Current alias does not match the approved #100 rollback manifest/);
  assert.match(src,/Preview changed since approved rollback baseline/);
  assert.ok(src.indexOf('Preview changed since approved rollback baseline')<src.indexOf('npx --yes wrangler@4 pages deploy'));
 });
 test('A18-1 preserves approved business bytes and excludes diagnostic artifacts',()=>{
- assert.ok(gate.includes('de98f0b825b84f142627a099e7d0efcac209f64a'));assert.match(gate,/git merge-base --is-ancestor/);
+ assert.ok(gate.includes('eb290256f0ee53cd69d831c61005482baec85bb3'));assert.match(gate,/git merge-base --is-ancestor/);
  assert.ok(gate.includes("git diff --exit-code")&&gate.includes(":(exclude).github/workflows/deploy-tasun-pages-staging.yml")&&gate.includes(":(exclude)tests/a18-1-staging-pages-gate.test.cjs"));
  assert.ok(src.includes('|tools/)'));assert.ok(src.includes("assert not (root / 'tools').exists()"));
  assert.match(src,/publish-version_tasun_project_autoscan\.mjs --verify-only/);
@@ -39,8 +39,8 @@ import copy, io, json, os, sys, urllib.parse, urllib.request
 mode=sys.argv[1]
 os.environ.update(CLOUDFLARE_ACCOUNT_ID='fixture',PAGES_PROJECT='tasun-g3-pr104-preview',PREVIEW_BRANCH='tasun-auth-roster-preview',CLOUDFLARE_API_TOKEN='fixture-only',GITHUB_REF='refs/heads/test/r1263-attachment-delta-scope')
 branch=os.environ['PREVIEW_BRANCH']; project=os.environ['PAGES_PROJECT']
-ident='e70d0008-bd3d-4169-8378-1f6c99d1701b'
-target={'id':ident,'environment':'preview','project_name':project,'created_on':'2026-12-30T07:19:16Z','deployment_trigger':{'metadata':{'branch':branch,'commit_hash':'38431862843484e66f96a52372d76e9487d24ccb'}},'latest_stage':{'status':'success'},'is_skipped':False,'aliases':[f'https://{branch}.{project}.pages.dev']}
+ident='c337b4eb-e43f-4d8e-9bf4-da37b785a748'
+target={'id':ident,'environment':'preview','project_name':project,'created_on':'2027-01-01T03:09:36Z','deployment_trigger':{'metadata':{'branch':branch,'commit_hash':'c099bfc98a3f1e4bdd4993a3cd036857b1145879'}},'latest_stage':{'status':'success'},'is_skipped':False,'aliases':[f'https://{branch}.{project}.pages.dev']}
 other=[{**copy.deepcopy(target),'id':f'fixture-{i}','deployment_trigger':{'metadata':{'branch':'unrelated-preview','commit_hash':'f'*40}}} for i in range(25)]
 first,second=other,[copy.deepcopy(target)]
 detail=copy.deepcopy(target)
@@ -48,9 +48,12 @@ big=mode.startswith('big-')
 big_count=1600 if mode=='big-limit' else 1140
 big_pages=(big_count+24)//25
 if mode=='newer':
-    first[0]=copy.deepcopy(target); first[0]['id']='newer'; first[0]['created_on']='2026-12-31T07:19:16Z'
+    first[0]=copy.deepcopy(target); first[0]['id']='newer'; first[0]['created_on']='2027-01-01T04:09:36Z'
 if mode=='wrong-sha': second[0]['deployment_trigger']['metadata']['commit_hash']='f'*40
 if mode=='wrong-id': second[0]['id']='wrong'
+if mode=='old-baseline':
+    second[0]['id']='e70d0008-bd3d-4169-8378-1f6c99d1701b'
+    second[0]['deployment_trigger']['metadata']['commit_hash']='38431862843484e66f96a52372d76e9487d24ccb'
 if mode=='wrong-project': second[0]['project_name']='other'
 if mode=='failed': second[0]['latest_stage']['status']='failure'
 if mode=='wrong-alias': detail['aliases']=[]
@@ -76,7 +79,7 @@ def handle(req,timeout=20):
             rows=[{**copy.deepcopy(other[0]),'id':f'big-{i}'} for i in range((page-1)*25,min(page*25,big_count))]
             if page==4: rows[5]=copy.deepcopy(target)
             if mode=='big-newer' and page==big_pages:
-                rows[0]=copy.deepcopy(target); rows[0]['id']='later'; rows[0]['created_on']='2026-12-31T07:19:16Z'
+                rows[0]=copy.deepcopy(target); rows[0]['id']='later'; rows[0]['created_on']='2027-01-01T04:09:36Z'
             if mode=='big-duplicate' and page==big_pages: rows[0]['id']='big-0'
             if mode=='big-short-last' and page==big_pages: rows.pop()
             info={'page':page,'per_page':25,'count':len(rows),'total_pages':big_pages,'total_count':big_count}
@@ -114,7 +117,7 @@ assert len(calls)==(big_pages+2 if big else 4) and 'page=2' in calls[2] and call
   const r=run(mode);assert.equal(r.status,0,mode+': '+r.stderr);
   assert.match(r.stdout,mode==='big-good'?/46 page\(s\), 1140 unique records/:/64 page\(s\), 1600 unique records/);
  }
- for(const mode of ['newer','wrong-sha','wrong-id','wrong-project','failed','wrong-alias','wrong-detail-sha','missing','duplicate','short-first','wrong-page','over-limit','changed-pages','missing-info','api-failure','big-newer','big-duplicate','big-short-last','big-count-changed','big-inconsistent','big-missing-count','big-boolean','big-float','big-zero','big-over','big-timeout']){
+ for(const mode of ['newer','wrong-sha','wrong-id','old-baseline','wrong-project','failed','wrong-alias','wrong-detail-sha','missing','duplicate','short-first','wrong-page','over-limit','changed-pages','missing-info','api-failure','big-newer','big-duplicate','big-short-last','big-count-changed','big-inconsistent','big-missing-count','big-boolean','big-float','big-zero','big-over','big-timeout']){
   const result=run(mode);assert.equal(result.status,1,mode+': '+result.stdout+' '+result.stderr);
   assert.doesNotMatch(result.stdout,/exact ID and alias confirmed/);
  }
@@ -218,5 +221,53 @@ assert len(fixture_calls)==(6 if mode=='full' else 4)
  }
  for(const mode of ['wrong-project','failure']){
   const r=run(mode);assert.equal(r.status,1,r.stderr);assert.doesNotMatch(r.stdout+r.stderr,/fixture-secret-never-print|fixture-private-branch|A185_RESULT/);
+ }
+});
+
+
+test('A19-2 pins both #100 manifest origins and retains #95 diagnostic history',()=>{
+ const expected='f34b8ca779ea1ca89e63b65e66fb84c99addfbd2825b3c5a98650f0f50021bb1';
+ const code=pre.split("          python3 - <<'PY'\n")[1].split('\n          PY')[0].split('\n').map(line=>line.slice(10)).join('\n');
+ assert.equal(code.split(expected).length,3,'both origins require the independently observed digest');
+ assert.match(code,/immutable != manifest/);
+ assert.match(pre,/https:\/\/c337b4eb\.tasun-g3-pr104-preview\.pages\.dev\/tasun-version\.json/);
+ assert.ok(pre.includes('e526e54da09768e35a0adcb0788d3f266e28c7415526dfb7d279eabc50aceab0'));
+ const diagnostic=src.slice(src.indexOf('  diagnose-rollback-readonly:'));
+ assert.ok(diagnostic.includes("rollback_id = 'e70d0008-bd3d-4169-8378-1f6c99d1701b'"));
+ assert.ok(diagnostic.includes("rollback_sha = '38431862843484e66f96a52372d76e9487d24ccb'"));
+ const fixture=String.raw`
+import hashlib,json,subprocess,sys,types
+mode=sys.argv[1]
+body=b'{"version":"fixture"}'
+digest=hashlib.sha256(body).hexdigest()
+calls=[]
+def run(args,**kwargs):
+    url=args[-1]; calls.append(url)
+    headers={}
+    response=b''
+    status=200
+    if url.endswith('/tasun-version.json'):
+        response=body
+        immutable=url.startswith('https://c337b4eb.')
+        if mode=='alias-drift' and not immutable: response=b'changed'
+        if mode=='immutable-drift' and immutable: response=b'changed'
+        if mode=='redirect' and immutable: status=302
+    elif url.endswith('/health'):
+        response=json.dumps({'ok':True,'service':'tasun-worker','autoVersionRelease':False,'workerRevision':'auth-roster-session-identity-cors-releaseguard-20261204-r6'}).encode()
+    elif url.endswith('/attachment/upload'):
+        status=204
+        headers={'access-control-allow-origin':['https://tasun-auth-roster-preview.tasun-g3-pr104-preview.pages.dev'],'access-control-allow-headers':['content-type']}
+    return types.SimpleNamespace(returncode=0,stdout=response,stderr=str(status).encode()+b'\n'+json.dumps(headers).encode())
+subprocess.run=run
+# Replace only the two pinned expected hashes with a synthetic digest;
+# exercise the actual workflow body without network or credentials.
+code=sys.stdin.read().replace('f34b8ca779ea1ca89e63b65e66fb84c99addfbd2825b3c5a98650f0f50021bb1',digest)
+exec(compile(code,'actual-preflight','exec'),{'__name__':'__main__'})
+assert len(calls)==7
+`;
+ for(const mode of ['good','alias-drift','immutable-drift','redirect']){
+  const r=spawnSync('python3',['-c',fixture,mode],{input:code,encoding:'utf8',timeout:10000});
+  assert.equal(r.status,mode==='good'?0:1,mode+': '+r.stdout+' '+r.stderr);
+  if(mode!=='good')assert.doesNotMatch(r.stdout,/Staging alias reachable/);
  }
 });
