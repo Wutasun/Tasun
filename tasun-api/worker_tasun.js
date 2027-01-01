@@ -85,6 +85,20 @@ export default {
         return json(result.body,result.status,headers);
       }
 
+
+      // A-19-7 isolated candidate. Default disabled; intercept before any schema/bootstrap.
+      if (path === '/api/tasun/official-documents/projection-readonly-a197' || path.startsWith('/api/tasun/official-documents/projection-readonly-a197/')) {
+        const headers = new Headers(cors);
+        headers.set('Cache-Control','no-store');
+        try {
+          const {handleA197Candidate}=await import('./official-projection-readonly-a197-candidate.mjs');
+          const adapter=await import('./official-projection-a197-static.mjs');
+          const result=await handleA197Candidate({request,env,hydrateRow,dedupeHydratedRows,adapter,
+            requireSession:()=>requireSession(request,env,{requireAdmin:true,allowAccessHeader:false,allowBrowserSessionBridge:false})});
+          return json(result.body,result.status,headers);
+        } catch (_) { return json({ok:false,error:'DIAGNOSTIC_UNAVAILABLE'},503,headers); }
+      }
+
       // r86：正式同步端點先自動確認 D1 基本表存在，避免 GitHub Pages 前端正常但雲端 read/merge 失敗。
       await ensureSchema(env);
 

@@ -1,4 +1,4 @@
-// A-19-7 diagnostic contract only. NOT registered in Worker; no live adapter.
+// A-19-7 independent candidate; exact static projector, default disabled.
 import {explicitOfficialDocumentGrant} from './official-document-attachment-bindings-candidate.mjs';
 export const SOURCE_SHA='945bdab52ccc1615e0852ebcf5134eda25c875b0',SOURCE_BLOB='e0a2cfcca93e2aae66effb27038d39fac1fa1e01';
 export const PATH='/api/tasun/official-documents/projection-readonly-a197';
@@ -61,7 +61,7 @@ export async function handleA197Candidate({request,env,requireSession,hydrateRow
   if(url.pathname!==PATH||request.method!=='POST')return fail(405,'METHOD');
   if(request.headers.get('Origin')!==ORIGIN)return fail(403,'FORBIDDEN');
   if(url.search||!await emptyBody(request))return fail(400,'BAD_INPUT');
-  // Adapter metadata is a fixture contract, NOT evidence of Worker-safe source equivalence.
+  // Runtime adapter is statically extracted from the fixed frontend; pin checks remain mandatory.
   if(adapter?.sourceSha!==SOURCE_SHA||adapter?.sourceBlob!==SOURCE_BLOB||typeof adapter.replay!=='function'||typeof hydrateRow!=='function'||typeof dedupeHydratedRows!=='function'||typeof requireSession!=='function')return fail(503,'PROJECTOR_UNAVAILABLE');
   async function authorize(){
    if(!active())return false;
@@ -90,7 +90,7 @@ export async function handleA197Candidate({request,env,requireSession,hydrateRow
   if(!await authorize())return fail(403,'AUTHORITY_CHANGED');
   const raw=dedupeHydratedRows(copy(first).map(hydrateRow)),rm=rowMap(raw),original=new Map(first.map(r=>[r.uid,r]));
   if(rm.size!==8||raw.some(r=>r.resourceKey!==DOC||r.deleted!==false||r.rev!==original.get(r.uid)?.rev||r.updatedAt!==original.get(r.uid)?.updatedAt))return fail(409,'HYDRATION_IDENTITY');
-  const baseline=copy(raw),projection=await adapter.replay(copy(baseline)),output=report(baseline,projection);
+  const baseline=copy(raw),projection=await adapter.replay(copy(baseline),now()),output=report(baseline,projection);
   if(!same(raw,baseline)||!active()||!await authorize())return fail(403,'AUTHORITY_CHANGED');
   return {status:200,headers:{'Cache-Control':'no-store'},body:{ok:true,readOnly:true,scope:'A197_OFFICIAL_DOCUMENTS_ONLY',snapshotsEqual:true,sourceSha:SOURCE_SHA,sourceBlob:SOURCE_BLOB,...output}};
  }catch{return fail(503,'DIAGNOSTIC_UNAVAILABLE');}
