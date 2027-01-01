@@ -88,7 +88,7 @@ async function runPending(mode){
   cut('function r710ReadOne(','function r710AfterPaint(')+
   cut('function rOfficialMutationScope(','function rOfficialSyncSubsetJournalHold(')+
   cut('let rOfficialColdReadOnlyHold=false;','async function r792AttemptAuthoritativeRoundTrip(')+
-  cut('async function authoritySyncCoreR710(','function r837EnsureTerminalSyncState(');
+  cut('function rA15RawLocalStamp(','function r837EnsureTerminalSyncState(');
  const ok=await vm.runInNewContext(code+'\nauthoritySyncCoreR710("open",1)',ctx);
  if(mode==='reload'){
   assert.equal(ok,true);
@@ -197,11 +197,11 @@ test('P1 initial cloud read failure preserves same-session first-send eligibilit
   r774CollectKnownLocalRows:()=>structuredClone(preview),r774ActiveCount:a=>a.length,
   r865PureWorkerRows:identity,r792PrepareSyncRows:identity,r835CollapseKnownLocalRows:identity,
   r1078InitialCloudRead:async()=>{throw Error('fixture offline before send');}};
- for(const name of 'r774DatasetDigest r894ReadVerifiedDigest r1092ReusableVerifiedReceipt r894BackgroundReason r858SetDuplicateCloudAuthoritative r774ClearDeviceCloudEndpointOverrides r774ClearFalseConfirmedMarkers r774SetRoundTripState r792SetStatusForRun r792AssertRun r865LooksLikeR506ConcatenatedGeneration r836FindTestHydrationMarker r876DetailTestInvocationMarker rOfficialSyncBaseRejected'.split(' '))ctx[name]=noop;
+ for(const name of 'r774DatasetDigest r894ReadVerifiedDigest r1092ReusableVerifiedReceipt r894BackgroundReason r858SetDuplicateCloudAuthoritative r774ClearDeviceCloudEndpointOverrides r774ClearFalseConfirmedMarkers r774SetRoundTripState r792SetStatusForRun r792AssertRun r865LooksLikeR506ConcatenatedGeneration r836FindTestHydrationMarker r876DetailTestInvocationMarker rOfficialSyncBaseRejected r792RecordSyncDiagnostic'.split(' '))ctx[name]=noop;
  const code=source.slice(stableStart,stableEnd)+cut('function r1092ClearLocalMutation(','function r519CloudConfirmStorageKey(')+
   cut('function r710ReadOne(','function r710AfterPaint(')+cut('function rOfficialMutationScope(','function rOfficialSyncExactCloudSubset(')+
   cut('let rOfficialColdReadOnlyHold=false;','async function r792AttemptAuthoritativeRoundTrip(')+
-  cut('async function authoritySyncCoreR710(','function r837EnsureTerminalSyncState(');
+  cut('function rA15RawLocalStamp(','function r837EnsureTerminalSyncState(');
  vm.runInNewContext(code,ctx);
  await vm.runInNewContext('rOfficialFreshMutation={text:sessionStorage.getItem("marker"),user:"fixture",role:"write"};authoritySyncCoreR710("open",1)',ctx);
  assert.equal(vm.runInNewContext('rOfficialFreshMutation?.text',ctx),marker);
