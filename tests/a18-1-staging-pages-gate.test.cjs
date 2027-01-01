@@ -91,3 +91,74 @@ assert len(calls)==4 and 'page=2' in calls[2] and calls[3].endswith('/'+ident+'?
   assert.doesNotMatch(result.stdout,/exact ID and alias confirmed/);
  }
 });
+
+test('A18-5 diagnostic is manually scoped, exclusive, and cannot deploy PR249',()=>{
+ const diag=src.slice(src.indexOf('  diagnose-rollback-readonly:'));
+ const deploy=src.slice(src.indexOf('  deploy-staging-preview:'),src.indexOf('  diagnose-rollback-readonly:'));
+ const condition=deploy.split('\n').find(line=>line.includes('if:'));
+ assert.ok(condition.includes("github.ref != '"+branch+"'")&&condition.includes('!inputs.diagnose_rollback_only'));
+ assert.match(deploy,/A18_DIAGNOSTIC_DEPLOY_FREEZE/);
+ assert.match(diag,/github.run_attempt == 1/);assert.match(diag,/inputs.diagnose_rollback_only && !inputs.confirm_staging && inputs.confirm_isolation/);
+ assert.match(diag,/permissions: \{\}/);assert.doesNotMatch(diag,/uses:|wrangler|subprocess|workers\.dev|\/api\/tasun|d1 execute/);
+ const shell=diag.split('        run: |\n')[1].split('      - name: Read fixed')[0].split('\n').map(line=>line.slice(10)).join('\n');
+ const env={...process.env,GITHUB_REF:branch,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_RUN_ATTEMPT:'1',DIAGNOSE_ONLY:'true',CONFIRM_STAGING:'false',CONFIRM_ISOLATION:'true',EXPECTED_SHA:sha,GITHUB_SHA:sha};
+ const go=patch=>spawnSync('bash',['-c',shell],{env:{...env,...patch},encoding:'utf8'}).status;
+ assert.equal(go({}),0);
+ for(const patch of [{GITHUB_REF:'refs/heads/main'},{GITHUB_EVENT_NAME:'push'},{GITHUB_RUN_ATTEMPT:'2'},{DIAGNOSE_ONLY:'false'},{CONFIRM_STAGING:'true'},{CONFIRM_ISOLATION:'false'},{EXPECTED_SHA:'bad'},{EXPECTED_SHA:'b'.repeat(40)}])assert.notEqual(go(patch),0);
+});
+test('A18-5 actual diagnostic code captures bounded scalar metadata without leaking payloads',()=>{
+ const diag=src.slice(src.indexOf('  diagnose-rollback-readonly:'));
+ const code=diag.split("          python3 - <<'PY'\n")[1].split('\n          PY')[0].split('\n').map(line=>line.slice(10)).join('\n');
+ const fixture=String.raw`
+import copy,io,json,os,sys,urllib.parse,urllib.request
+mode=sys.argv[1]
+os.environ.update(CLOUDFLARE_ACCOUNT_ID='a'*32,CLOUDFLARE_API_TOKEN='fixture-secret-never-print')
+project='tasun-g3-pr104-preview'; branch='tasun-auth-roster-preview'; ident='e70d0008-bd3d-4169-8378-1f6c99d1701b'
+target={'id':ident,'environment':'preview','project_name':project,'created_on':'2026-12-30T07:19:16Z','deployment_trigger':{'metadata':{'branch':branch,'commit_hash':'38431862843484e66f96a52372d76e9487d24ccb'}},'latest_stage':{'status':'success'},'aliases':[branch+'.'+project+'.pages.dev'],'env_vars':{'private':'fixture-secret-never-print'}}
+class Response(io.BytesIO):
+    status=200
+calls=[]
+def handle(req,timeout=15):
+    assert req.get_method()=='GET'
+    u=urllib.parse.urlsplit(req.full_url); assert u.scheme=='https' and u.netloc=='api.cloudflare.com'
+    calls.append(u.path+'?'+u.query)
+    if u.path.endswith('/projects/'+project):
+        result={'name':project,'production_branch':'other' if mode=='wrong-project' else 'main'}
+        value={'success':True,'result':result,'env_vars':{'private':'fixture-secret-never-print'}}
+    elif u.path.endswith('/deployments/'+ident):
+        value={'success':True,'result':copy.deepcopy(target)}
+    else:
+        assert u.path.endswith('/deployments')
+        q=urllib.parse.parse_qs(u.query); assert q['env']==['preview'] and q['per_page']==['25']
+        p=int(q['page'][0]); assert 1<=p<=4
+        rows=[{**copy.deepcopy(target),'id':f'fixture-{p}-{i}','deployment_trigger':{'metadata':{'branch':'fixture-private-branch','commit_hash':'f'*40}}} for i in range(25)]
+        if p==2 and mode!='full': rows=[copy.deepcopy(target)]
+        info={'page':p,'per_page':25,'count':len(rows),'total_count':26,'private':'fixture-secret-never-print'}
+        if mode=='string': info['total_pages']='fixture-secret-never-print'
+        if mode=='float': info['total_pages']=2.0
+        if mode=='missing-info': info=None
+        value={'success':mode!='failure','result':rows,'result_info':info}
+    return Response(json.dumps(value).encode())
+class Client:
+    open=staticmethod(handle)
+urllib.request.build_opener=lambda *args:Client()
+exec(compile(sys.stdin.read(),'actual-diagnostic','exec'))
+assert len(calls)==(6 if mode=='full' else 4)
+`;
+ const run=mode=>spawnSync('python3',['-c',fixture,mode],{input:code,encoding:'utf8',timeout:10000});
+ for(const mode of ['missing','string','float','missing-info','full']){
+  const r=run(mode);assert.equal(r.status,0,mode+': '+r.stderr);
+  assert.doesNotMatch(r.stdout+r.stderr,/fixture-secret-never-print|fixture-private-branch|env_vars/);
+  const get=label=>r.stdout.split('\n').filter(l=>l.startsWith(label+' ')).map(l=>JSON.parse(l.slice(label.length+1)));
+  const detail=get('A185_DETAIL')[0],page=get('A185_PAGE')[0],result=get('A185_RESULT')[0];
+  assert.equal(detail.id_match,true);assert.equal(detail.sha_match,true);assert.equal(detail.alias_host_match,true);assert.equal(detail.alias_url_match,false);
+  assert.equal(result.authorizes_deployment,false);assert.equal(result.list_completeness_proven,false);
+  assert.equal(result.requests,mode==='full'?6:4);
+  if(mode==='missing')assert.equal(page.pagination.total_pages.present,false);
+  if(mode==='string'){assert.equal(page.pagination.total_pages.type,'string');assert.equal('value' in page.pagination.total_pages,false);}
+  if(mode==='float'){assert.equal(page.pagination.total_pages.type,'number');assert.equal(page.pagination.total_pages.value,2);}
+ }
+ for(const mode of ['wrong-project','failure']){
+  const r=run(mode);assert.equal(r.status,1,r.stderr);assert.doesNotMatch(r.stdout+r.stderr,/fixture-secret-never-print|fixture-private-branch|A185_RESULT/);
+ }
+});

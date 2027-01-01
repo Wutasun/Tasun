@@ -19,6 +19,11 @@ on:
         required: false
         default: false
         type: boolean
+      diagnose_rollback_only:
+        description: "A18-5: one approved read-only rollback metadata diagnostic; never deploy"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -29,7 +34,7 @@ concurrency:
 
 jobs:
   check-preview-isolation:
-    if: ${{ github.ref == 'refs/heads/test/r1263-attachment-delta-scope' && github.event_name == 'workflow_dispatch' && github.sha == inputs.expected_sha && inputs.confirm_staging && inputs.confirm_isolation }}
+    if: ${{ github.ref == 'refs/heads/test/r1263-attachment-delta-scope' && github.event_name == 'workflow_dispatch' && github.sha == inputs.expected_sha && inputs.confirm_staging && inputs.confirm_isolation && !inputs.diagnose_rollback_only }}
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 3
@@ -95,7 +100,8 @@ jobs:
 
   deploy-staging-preview:
     needs: check-preview-isolation
-    if: ${{ !cancelled() && ((github.ref != 'refs/heads/test/r1263-attachment-delta-scope' && ((github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || (github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' && github.event_name == 'workflow_dispatch' && inputs.confirm_staging && inputs.confirm_isolation))) || (github.ref == 'refs/heads/test/r1263-attachment-delta-scope' && github.event_name == 'workflow_dispatch' && github.sha == inputs.expected_sha && inputs.confirm_staging && inputs.confirm_isolation && needs.check-preview-isolation.result == 'success')) }}
+    # A18_DIAGNOSTIC_DEPLOY_FREEZE: PR249 cannot deploy at this candidate, even if inputs are wrong.
+    if: ${{ !cancelled() && !inputs.diagnose_rollback_only && github.ref != 'refs/heads/test/r1263-attachment-delta-scope' && ((github.ref != 'refs/heads/test/r1263-attachment-delta-scope' && ((github.ref == 'refs/heads/fix/staging-auth-release-gate-20261203' && (github.event_name == 'push' || inputs.confirm_staging)) || (github.ref == 'refs/heads/fix/detail-sync-transport-projection-r1261' && github.event_name == 'workflow_dispatch' && inputs.confirm_staging && inputs.confirm_isolation))) || (github.ref == 'refs/heads/test/r1263-attachment-delta-scope' && github.event_name == 'workflow_dispatch' && github.sha == inputs.expected_sha && inputs.confirm_staging && inputs.confirm_isolation && needs.check-preview-isolation.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -424,4 +430,169 @@ jobs:
                   time.sleep(5)
               else:
                   raise SystemExit('Live preview differs from remapped artifact: ' + name)
+          PY
+
+  diagnose-rollback-readonly:
+    if: ${{ github.ref == 'refs/heads/test/r1263-attachment-delta-scope' && github.event_name == 'workflow_dispatch' && github.sha == inputs.expected_sha && inputs.diagnose_rollback_only && !inputs.confirm_staging && inputs.confirm_isolation && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 4
+    steps:
+      - name: Verify exact A18-5 diagnostic-only invocation
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          DIAGNOSE_ONLY: ${{ inputs.diagnose_rollback_only }}
+          CONFIRM_STAGING: ${{ inputs.confirm_staging }}
+          CONFIRM_ISOLATION: ${{ inputs.confirm_isolation }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = 'refs/heads/test/r1263-attachment-delta-scope'
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$DIAGNOSE_ONLY" = true
+          test "$CONFIRM_STAGING" = false
+          test "$CONFIRM_ISOLATION" = true
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" = "$GITHUB_SHA" ]]
+      - name: Read fixed Staging Pages rollback metadata only
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PAGES_PREVIEW_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import datetime, json, math, os, re, urllib.error, urllib.request
+          project = 'tasun-g3-pr104-preview'
+          branch = 'tasun-auth-roster-preview'
+          rollback_id = 'e70d0008-bd3d-4169-8378-1f6c99d1701b'
+          rollback_sha = '38431862843484e66f96a52372d76e9487d24ccb'
+          alias_host = f'{branch}.{project}.pages.dev'
+          account = os.environ.get('CLOUDFLARE_ACCOUNT_ID', '')
+          token = os.environ.get('CLOUDFLARE_API_TOKEN', '')
+          if not re.fullmatch(r'[0-9a-f]{32}', account) or not token:
+              raise SystemExit('A185 credential configuration missing or invalid')
+          base = f'https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/{project}'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          client = urllib.request.build_opener(NoRedirect)
+          calls = 0
+          def emit(label, values):
+              print(label + ' ' + json.dumps(values, sort_keys=True, allow_nan=False), flush=True)
+          def read(label, suffix):
+              global calls
+              # Exact fixed endpoints only, no caller-supplied URLs or methods.
+              if suffix not in ('', '/deployments/' + rollback_id) and suffix not in tuple(f'/deployments?env=preview&page={p}&per_page=25' for p in range(1, 5)):
+                  raise SystemExit('A185 endpoint denied')
+              if calls >= 6:
+                  raise SystemExit('A185 request bound exceeded')
+              calls += 1
+              req = urllib.request.Request(base + suffix, headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json'}, method='GET')
+              try:
+                  with client.open(req, timeout=15) as response:
+                      status = response.status
+                      raw = response.read(8 * 1024 * 1024 + 1)
+                  if status != 200 or len(raw) > 8 * 1024 * 1024:
+                      emit('A185_HTTP', {'probe': label, 'status': status, 'valid': False})
+                      raise SystemExit('A185 response rejected')
+                  value = json.loads(raw)
+              except urllib.error.HTTPError as exc:
+                  emit('A185_HTTP', {'probe': label, 'status': exc.code, 'valid': False})
+                  raise SystemExit('A185 HTTP rejected') from None
+              except Exception:
+                  raise SystemExit('A185 request or response invalid') from None
+              if not isinstance(value, dict) or value.get('success') is not True:
+                  raise SystemExit('A185 API response not successful')
+              emit('A185_HTTP', {'probe': label, 'status': 200, 'valid': True})
+              return value
+          def obj(value):
+              return value if isinstance(value, dict) else {}
+          def kind(value):
+              return {type(None):'null',bool:'boolean',int:'integer',float:'number',str:'string',list:'array',dict:'object'}.get(type(value),'other')
+          def field(source, key):
+              value = source.get(key)
+              answer = {'present': key in source, 'type': kind(value)}
+              if type(value) is int and 0 <= value <= 10000000:
+                  answer['value'] = value
+              elif type(value) is float and math.isfinite(value) and 0 <= value <= 10000000:
+                  answer['value'] = value
+              return answer
+          def meta(row):
+              return obj(obj(row.get('deployment_trigger')).get('metadata'))
+          def moment(row):
+              try:
+                  value = datetime.datetime.fromisoformat(row['created_on'].replace('Z','+00:00'))
+                  return value.astimezone(datetime.timezone.utc) if value.tzinfo else None
+              except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+                  return None
+          def flags(row):
+              m = meta(row)
+              aliases = row.get('aliases')
+              return {'id_match': row.get('id') == rollback_id,
+                      'sha_match': m.get('commit_hash') == rollback_sha,
+                      'branch_match': m.get('branch') == branch,
+                      'preview_match': row.get('environment') == 'preview',
+                      'project_match': row.get('project_name') == project,
+                      'project_present': 'project_name' in row,
+                      'success_match': obj(row.get('latest_stage')).get('status') == 'success',
+                      'skipped': row.get('is_skipped') is True,
+                      'aliases_type': kind(aliases),
+                      'alias_url_match': isinstance(aliases,list) and 'https://' + alias_host in aliases,
+                      'alias_host_match': isinstance(aliases,list) and alias_host in aliases,
+                      'timestamp_valid': moment(row) is not None}
+          proj = obj(read('project','').get('result'))
+          project_ok = proj.get('name') == project and proj.get('production_branch') == 'main'
+          emit('A185_PROJECT', {'project_match': proj.get('name') == project, 'production_branch_match': proj.get('production_branch') == 'main'})
+          if not project_ok:
+              raise SystemExit('A185 Staging project scope mismatch')
+          detail = obj(read('rollback_detail','/deployments/' + rollback_id).get('result'))
+          emit('A185_DETAIL', flags(detail))
+          baseline_time = moment(detail)
+          seen = set()
+          duplicates = matched_ids = matched_branches = newer = unknown_times = 0
+          pages = 0
+          for p in range(1,5):
+              listing = read(f'preview_page_{p}',f'/deployments?env=preview&page={p}&per_page=25')
+              items = listing.get('result')
+              info = obj(listing.get('result_info'))
+              if not isinstance(items,list) or len(items) > 25:
+                  emit('A185_PAGE', {'requested_page':p, 'result_type':kind(items), 'result_info_type':kind(listing.get('result_info'))})
+                  raise SystemExit('A185 listing shape invalid')
+              counts = {'rows':len(items), 'preview_rows':0, 'branch_rows':0, 'rollback_rows':0, 'missing_branch_rows':0, 'skipped_rows':0, 'duplicate_rows':0, 'newer_branch_rows':0, 'unknown_branch_time_rows':0, 'rollback_flags':None}
+              for value in items:
+                  row = obj(value)
+                  ident = row.get('id')
+                  if isinstance(ident,str) and ident:
+                      if ident in seen:
+                          counts['duplicate_rows'] += 1
+                      seen.add(ident)
+                  if row.get('environment') == 'preview':
+                      counts['preview_rows'] += 1
+                  if row.get('is_skipped') is True:
+                      counts['skipped_rows'] += 1
+                  m = meta(row)
+                  if not isinstance(m.get('branch'),str) or not m['branch']:
+                      counts['missing_branch_rows'] += 1
+                  if m.get('branch') == branch:
+                      counts['branch_rows'] += 1
+                      at = moment(row)
+                      if at is None or baseline_time is None:
+                          counts['unknown_branch_time_rows'] += 1
+                      elif at > baseline_time:
+                          counts['newer_branch_rows'] += 1
+                  if ident == rollback_id:
+                      counts['rollback_rows'] += 1
+                      counts['rollback_flags'] = flags(row)
+              emit('A185_PAGE', {'requested_page':p,'result_info_type':kind(listing.get('result_info')), 'pagination':{k:field(info,k) for k in ('page','per_page','count','total_count','total_pages')}, **counts})
+              pages += 1
+              duplicates += counts['duplicate_rows']
+              matched_ids += counts['rollback_rows']
+              matched_branches += counts['branch_rows']
+              newer += counts['newer_branch_rows']
+              unknown_times += counts['unknown_branch_time_rows']
+              # Sample bounded pages, not a claim of a complete deployment list.
+              if len(items) < 25:
+                  break
+          emit('A185_RESULT', {'diagnostic_complete':True,'requests':calls,'pages_sampled':pages,'rollback_rows':matched_ids,'branch_rows':matched_branches,'duplicate_rows':duplicates,'newer_branch_rows':newer,'unknown_branch_time_rows':unknown_times,'list_completeness_proven':False,'authorizes_deployment':False})
           PY
